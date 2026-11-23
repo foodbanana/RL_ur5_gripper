@@ -308,3 +308,13 @@ MLP + FK + 입력 10스텝, 1500 it, 256회 × seed 1·2 평균, mid hover
   → 실물에서는 마커 측정값, Stewart FK 변화율 + IMU로 계산하도록 바꾼다
 - 마커 기반 드론 속도 추정 개선(드론 움직임 모델을 넣은 칼만 필터 등): 잡는 점 근처 오차 중앙값 0.063 m/s
 - 학생이 FK 입력을 얼마나 쓰는지(민감도)와 Stewart 움직임 예측은 사용자의 floating base 시계열 예측 연구와 함께 진행
+
+## 11. 앞으로 할 것: Rainbow Robotics RB10 팔 버전 (사용자 요청 2026-11-23)
+- UR5 대신 **Rainbow Robotics RB10**(6축)을 쓰는 버전을 추가한다. 같은 그리퍼(RH-P12-RN)와 손목 D435i 마운트 가정, 실물 구성은 사용자 확인
+- 할 일
+  1. RB10 URDF·메시 확보(공식 description, 라이선스 확인) → 레포 안으로 복사, `scripts/convert_assets.py`로 USD(PhysX / MuJoCo variant)
+  2. 그리퍼·카메라 마운트 연결, 관절 이름·한계·속도, 드라이브 게인(실물 제어기 값 또는 추정), protective stop 기준
+  3. 태스크 설정: `config/ur5/`처럼 `config/rb10/`(행동·관측은 관절 이름으로 고르므로 팔 관절 목록·TCP·마운트만 바꿈), 작업 공간에 맞게
+     드론 기준 위치 25곳 확인
+  4. 움직이는 베이스: `scripts/build_mounted_robot_usd.py`의 `MOUNTS`에 `rb10_on_stewart`, `rb10_on_husky_rail` 항목 추가
+  5. 선생 학습 → 학생 증류 → VLA 데이터 녹화(데이터 스키마의 state·action 7은 그대로: 6관절 + 그리퍼)
