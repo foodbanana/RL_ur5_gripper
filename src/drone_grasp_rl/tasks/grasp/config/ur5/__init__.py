@@ -113,3 +113,27 @@ gym.register(
         "rsl_rl_student_ppo_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:StudentPPORunnerCfg",
     },
 )
+
+gym.register(
+    id="DroneGraspRl-Grasp-UR5-ImageStudent",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:UR5GraspImageStudentEnvCfg",
+        "default_agent": "rsl_rl",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:ImageDistillationRunnerCfg",
+        "rsl_rl_distillation_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:ImageDistillationRunnerCfg",
+    },
+)
+
+gym.register(
+    id="DroneGraspRl-Grasp-UR5-Stewart-ImageStudent",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:UR5GraspStewartImageStudentEnvCfg",
+        "default_agent": "rsl_rl",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:ImageDistillationRunnerCfg",
+        "rsl_rl_distillation_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:ImageDistillationRunnerCfg",
+    },
+)

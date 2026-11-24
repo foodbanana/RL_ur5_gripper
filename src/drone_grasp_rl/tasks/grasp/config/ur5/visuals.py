@@ -134,3 +134,16 @@ def randomize_visuals(env, rng: random.Random) -> dict:
             _set_color(stage, f"{root}/Table", table)
         look["envs"].append({"ceiling_color": ceiling, "ceiling_height": height, "table_color": table})
     return look
+
+
+_EVENT_RNG = random.Random(0)
+
+
+def randomize_visuals_event(env, env_ids, seed: int | None = None):
+    """Event wrapper of :func:`randomize_visuals` (startup / interval, global): a new look for all environments, as
+    between recording rounds; used while training the image student."""
+    global _EVENT_RNG
+    if seed is not None and getattr(env, "_drone_grasp_visual_seeded", False) is False:
+        _EVENT_RNG = random.Random(seed)
+        env._drone_grasp_visual_seeded = True
+    randomize_visuals(env, _EVENT_RNG)

@@ -415,3 +415,25 @@ class marker_drone_pose_b(ManagerTermBase):
         self._prev_w = torch.where(fresh[:, None], pos_w, self._prev_w)
         self._since_prev = torch.where(fresh, torch.zeros_like(self._since_prev), self._since_prev)
         self._prev_ok |= fresh
+
+
+# --- image student: the wrist camera image as a policy input ---
+IMAGE_STUDENT_WIDTH = 128
+IMAGE_STUDENT_HEIGHT = 96
+"""Wrist image size for the image student [px]: the 640x480 D435i color view (same field of view) downsampled 5x."""
+IMAGE_DEPTH_MAX = 2.0
+"""[m] Depth range of the image student's depth channel (the drone is within ~0.6 m during the approach)."""
+
+
+def wrist_rgbd_image(env, sensor_name: str = "wrist_cam") -> torch.Tensor:
+    """Wrist camera RGB and depth as a (N, 4, H, W) image for a CNN: RGB in [0, 1], depth in [0, 1] over
+    [``DEPTH_MIN``, ``IMAGE_DEPTH_MAX``] with 0 where the real camera reads nothing (closer than ``DEPTH_MIN`` or
+    no return)."""
+    out = env.scene[sensor_name].data.output
+    rgb = out["rgb"]
+    rgb = getattr(rgb, "torch", rgb)[..., :3].float() / 255.0  # (N, H, W, 3)
+    depth = out["distance_to_image_plane"]
+    depth = getattr(depth, "torch", depth)[..., :1].float()  # (N, H, W, 1)
+    valid = torch.isfinite(depth) & (depth >= DEPTH_MIN) & (depth <= IMAGE_DEPTH_MAX)
+    depth = torch.where(valid, depth / IMAGE_DEPTH_MAX, torch.zeros_like(depth))
+    return torch.cat([rgb, depth], dim=-1).permute(0, 3, 1, 2).contiguous()

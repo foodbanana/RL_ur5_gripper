@@ -392,3 +392,63 @@ class UR5GraspHuskyStudentEnvCfg(UR5GraspHuskyEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         _add_student_obs(self)
+
+
+def _setup_image_student(cfg, num_envs: int = 128):
+    """The image student: the wrist camera's RGB + depth (``student_image``, (4, 96, 128)) and the student's
+    proprioception without the marker drone pose (``student_proprio``: joints, gripper, TCP, last action, close
+    command, and the base IMU / Stewart FK on moving bases, with the student's history). The marker group stays for
+    the deployable slowdown (distance and drone velocity from the marker readings), not as a policy input. Visual
+    randomization (lights, ceiling, colors) at startup and every 20-40 s, as between recording rounds."""
+    import copy
+
+    from isaaclab.managers import ObservationGroupCfg as ObsGroup
+    from isaaclab.managers import ObservationTermCfg as ObsTerm
+
+    from .camera import IMAGE_STUDENT_HEIGHT, IMAGE_STUDENT_WIDTH, wrist_camera_cfg, wrist_rgbd_image
+    from .visuals import ceiling_cfg, key_light_cfg, randomize_visuals_event
+
+    cfg.scene.wrist_cam = wrist_camera_cfg(["rgb", "distance_to_image_plane"]).replace(
+        width=IMAGE_STUDENT_WIDTH, height=IMAGE_STUDENT_HEIGHT
+    )
+    cfg.scene.ceiling = ceiling_cfg()
+    cfg.scene.key_light = key_light_cfg()
+    cfg.scene.num_envs = num_envs
+    cfg.scene.replicate_physics = False  # per-environment colors (see _setup_recording)
+    proprio = copy.deepcopy(cfg.observations.student)
+    proprio.drone_pose = None
+    cfg.observations.student_proprio = proprio
+
+    @configclass
+    class ImageCfg(ObsGroup):
+        image = ObsTerm(func=wrist_rgbd_image)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    cfg.observations.student_image = ImageCfg()
+    cfg.events.visuals_startup = EventTerm(func=randomize_visuals_event, mode="startup", params={"seed": 0})
+    cfg.events.visuals = EventTerm(
+        func=randomize_visuals_event, mode="interval", interval_range_s=(20.0, 40.0), is_global_time=True
+    )
+    # deployable slowdown: distance to the grasp point from the marker readings
+    cfg.actions.arm_action.grasp_distance = "marker"
+
+
+@configclass
+class UR5GraspImageStudentEnvCfg(UR5GraspStudentEnvCfg):
+    """Fixed base: the student that sees the wrist camera image (``student_image`` + ``student_proprio``)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _setup_image_student(self)
+
+
+@configclass
+class UR5GraspStewartImageStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
+    """Stewart platform: the image student (image + proprioception incl. base IMU and FK)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _setup_image_student(self)
