@@ -366,7 +366,14 @@ class marker_drone_pose_b(ManagerTermBase):
         return (tcp_b - grasp_b).norm(dim=-1, keepdim=True)
 
     def _update_velocity_kalman(
-        self, env, fresh: torch.Tensor, accel_std: float = 0.8, min_pos_std: float = 0.003, gate: float = 4.0
+        self,
+        env,
+        fresh: torch.Tensor,
+        accel_std: float = 0.8,
+        min_pos_std: float = 0.003,
+        gate: float = 4.0,
+        vel_tau: float = 1.0,
+        max_speed: float = 0.6,
     ):
         """Constant-velocity Kalman filter on the drone position in the world (per axis, white acceleration
         ``accel_std`` [m/s^2]); measurement noise from the reading's expected error (distance and marker size).
@@ -374,7 +381,11 @@ class marker_drone_pose_b(ManagerTermBase):
         robot = env.scene["robot"]
         z = base_pos_w(robot) + math_utils.quat_apply(base_quat_w(robot), self._last[:, :3])
         dt = env.step_dt
-        f = torch.tensor([[1.0, dt], [0.0, 1.0]], device=self.device)
+        # the velocity decays toward 0 with ``vel_tau`` (a hovering drone): without readings (marker hidden for a
+        # while, e.g. right at the gripper) a stale velocity does not persist; capped at ``max_speed`` (drone following
+        # limit 0.5 m/s). Without these the student failed to learn (the estimate jumped after long gaps).
+        alpha = math.exp(-dt / vel_tau)
+        f = torch.tensor([[1.0, dt], [0.0, alpha]], device=self.device)
         q = accel_std**2 * torch.tensor([[dt**4 / 4, dt**3 / 2], [dt**3 / 2, dt**2]], device=self.device)
         x = self._kf_x @ f.T  # (N, 3, 2)
         p = f @ self._kf_p @ f.T + q
@@ -400,6 +411,8 @@ class marker_drone_pose_b(ManagerTermBase):
         self._kf_x = torch.where(init[:, None, None], x0, x)
         self._kf_p = torch.where(init[:, None, None], p0, p)
         self._kf_ok |= fresh
+        speed = self._kf_x[..., 1].norm(dim=-1, keepdim=True)
+        self._kf_x[..., 1] = self._kf_x[..., 1] * (max_speed / speed.clamp(min=1e-6)).clamp(max=1.0)
         self.drone_vel_w_est = torch.where(self._kf_ok[:, None], self._kf_x[..., 1], torch.zeros_like(z))
 
     def _update_velocity(self, env, fresh: torch.Tensor, smoothing: float = 0.3):

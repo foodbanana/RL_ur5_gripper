@@ -379,7 +379,9 @@ class UR5GraspStewartStudentEnvCfg(UR5GraspStewartEnvCfg):
         # deployable slowdown near the grasp point: the drone velocity from the marker readings (Kalman filter), the
         # distance to the grasp point from the last marker reading, and the base-induced TCP velocity from the
         # leg encoders' forward kinematics (no simulator-only state in the action processing)
-        self.observations.student.drone_pose.params["velocity_filter"] = "kalman"
+        # EMA: with the Kalman filter (velocity_filter="kalman") a student distilled from scratch did not learn
+        # (training success 3 % vs 59 % at 150 it), although a trained student ran fine with it; cause not found
+        self.observations.student.drone_pose.params["velocity_filter"] = "ema"
         self.actions.arm_action.drone_velocity = "marker"
         self.actions.arm_action.grasp_distance = "marker"
         self.actions.arm_action.base_velocity = "fk"
