@@ -327,6 +327,13 @@ class stewart_fk_state(ManagerTermBase):
         self._pose = torch.zeros(env.num_envs, 6, device=env.device)
         self._prev = torch.zeros(env.num_envs, 6, device=env.device)
         self._valid = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        # top-plate center position and velocities in the world from the FK (for the arm action's deployable
+        # relative-speed slowdown, ``base_velocity="fk"``); the plate center is the robot mount
+        self.plate_pos_w = torch.zeros(env.num_envs, 3, device=env.device)
+        self.plate_lin_vel_w = torch.zeros(env.num_envs, 3, device=env.device)
+        self.plate_ang_vel_w = torch.zeros(env.num_envs, 3, device=env.device)
+        self._rot_prev = torch.eye(3, device=env.device).repeat(env.num_envs, 1, 1)
+        env.__dict__["_drone_grasp_fk_term"] = self
 
     def reset(self, env_ids: Sequence[int] | None = None):
         ids = _to_index(env_ids, self.device)
@@ -345,6 +352,17 @@ class stewart_fk_state(ManagerTermBase):
         guess = torch.where(self._valid[:, None], self._pose, torch.zeros_like(self._pose))
         self._pose = st.forward_kinematics(lengths, self._b, self._p, guess=guess)
         rate = torch.where(self._valid[:, None], (self._pose - self._prev) / env.step_dt, torch.zeros_like(self._pose))
+        rot = st.rotation(self._pose[:, 3:])
+        # angular velocity from the change of the plate rotation over the policy step (world = platform base frame)
+        d = rot @ self._rot_prev.transpose(1, 2)
+        skew = 0.5 * (d - d.transpose(1, 2))
+        ang = torch.stack([skew[:, 2, 1], skew[:, 0, 2], skew[:, 1, 0]], dim=-1) / env.step_dt
+        self.plate_ang_vel_w = torch.where(self._valid[:, None], ang, torch.zeros_like(ang))
+        self.plate_lin_vel_w = rate[:, :3]
+        self.plate_pos_w = (
+            env.scene.env_origins + torch.tensor([0.0, 0.0, st.HEIGHT], device=env.device) + self._pose[:, :3]
+        )
+        self._rot_prev = rot
         self._prev = self._pose.clone()
         self._valid[:] = True
         return torch.cat([self._pose, rate], dim=-1)

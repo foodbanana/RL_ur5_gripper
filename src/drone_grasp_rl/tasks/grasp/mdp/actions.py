@@ -126,7 +126,13 @@ class InterpolatedRelativeJointPositionAction(ActionTerm):
         if self.cfg.slow_distance is not None:
             from .rewards import tcp_in_grasp_frame  # noqa: PLC0415 (rewards imports this module)
 
-            distance = tcp_in_grasp_frame(self._env).norm(dim=-1, keepdim=True)
+            marker = self._env.__dict__.get("_drone_grasp_marker_term")
+            if self.cfg.grasp_distance == "marker" and marker is not None:
+                from .rewards import GRASP_OFFSET  # noqa: PLC0415
+
+                distance = marker.grasp_distance(self._env, GRASP_OFFSET)
+            else:
+                distance = tcp_in_grasp_frame(self._env).norm(dim=-1, keepdim=True)
             scale = (distance / self.cfg.slow_distance).clamp(self.cfg.min_step_scale, 1.0)
             if self.cfg.slow_mode == "relative":
                 step = self._limit_relative_speed(step, self.cfg.max_relative_speed * scale)
@@ -161,7 +167,13 @@ class InterpolatedRelativeJointPositionAction(ActionTerm):
         jv = jac[:, :3] - torch.linalg.cross(r.unsqueeze(-1).expand(-1, -1, jac.shape[-1]), jac[:, 3:], dim=1)
         dt = env.step_dt
         qd = robot.data.joint_vel.torch[:, self._joint_ids_torch]
-        v_base = frame_lin_vel_w(env, "tcp") - (jv @ qd.unsqueeze(-1)).squeeze(-1)
+        fk = env.__dict__.get("_drone_grasp_fk_term")
+        if self.cfg.base_velocity == "fk" and fk is not None:
+            # deployable: the platform's motion from its leg encoders (FK), at the TCP lever arm
+            tcp_w = robot.data.body_link_pose_w.torch[:, self._tcp_body, :3] + r
+            v_base = fk.plate_lin_vel_w + torch.linalg.cross(fk.plate_ang_vel_w, tcp_w - fk.plate_pos_w, dim=-1)
+        else:
+            v_base = frame_lin_vel_w(env, "tcp") - (jv @ qd.unsqueeze(-1)).squeeze(-1)
         if self.cfg.drone_velocity == "marker":
             marker = env.__dict__.get("_drone_grasp_marker_term")
             v_drone = marker.drone_vel_w_est if marker is not None else torch.zeros_like(v_base)
@@ -234,6 +246,14 @@ class InterpolatedRelativeJointPositionActionCfg(ActionTermCfg):
     drone_velocity: str = "true"
     """Drone velocity for ``slow_mode="relative"``: ``"true"`` (simulator, teacher) or ``"marker"`` (estimated from the
     wrist camera's ArUco readings, ``camera.marker_drone_pose_b.drone_vel_w_est``; deployable student)."""
+
+    grasp_distance: str = "true"
+    """Distance to the grasp point for the slowdown: ``"true"`` (simulator) or ``"marker"`` (last ArUco reading and the
+    TCP by forward kinematics; deployable)."""
+
+    base_velocity: str = "true"
+    """TCP velocity the moving base causes (``slow_mode="relative"``): ``"true"`` (simulator) or ``"fk"`` (Stewart
+    top-plate velocities from the leg encoders' forward kinematics, ``mdp.stewart_fk_state``; deployable)."""
 
     hold_after_grasp: bool = False
     """Freeze the goal once the grasp judge has the grasp."""

@@ -273,6 +273,11 @@ class marker_drone_pose_b(ManagerTermBase):
         self._prev_w = torch.zeros(n, 3, device=dev)
         self._since_prev = torch.zeros(n, device=dev)
         self._prev_ok = torch.zeros(n, dtype=torch.bool, device=dev)
+        # constant-velocity Kalman filter per axis (world frame), shared 2x2 covariance per env
+        self._kf_x = torch.zeros(n, 3, 2, device=dev)  # position, velocity
+        self._kf_p = torch.zeros(n, 2, 2, device=dev)
+        self._kf_ok = torch.zeros(n, dtype=torch.bool, device=dev)
+        self._pos_std = torch.full((n,), 0.01, device=dev)
         env.__dict__["_drone_grasp_marker_term"] = self
 
     def reset(self, env_ids=None):
@@ -290,6 +295,7 @@ class marker_drone_pose_b(ManagerTermBase):
         self.drone_vel_w_est[ids] = 0.0
         self._prev_ok[ids] = False
         self._since_prev[ids] = 0.0
+        self._kf_ok[ids] = False
 
     def __call__(
         self,
@@ -299,6 +305,7 @@ class marker_drone_pose_b(ManagerTermBase):
         pos_bias: float = 0.002,
         rot_bias_deg: float = 0.5,
         max_age: float = 1.0,
+        velocity_filter: str = "ema",
     ) -> torch.Tensor:
         drone = env.scene["drone"].data
         d_pos, d_quat = drone.root_pos_w.torch, drone.root_quat_w.torch
@@ -343,8 +350,57 @@ class marker_drone_pose_b(ManagerTermBase):
         self._age = torch.where(any_det, torch.zeros_like(self._age), self._age + env.step_dt).clamp(max=max_age)
         self._valid |= True
         self.visible_rate = any_det.float().mean()
-        self._update_velocity(env, any_det)
+        self._pos_std = torch.where(any_det, pos_std, self._pos_std)
+        if velocity_filter == "kalman":
+            self._update_velocity_kalman(env, any_det)
+        else:
+            self._update_velocity(env, any_det)
         return torch.cat([self._last, self._age[:, None]], dim=-1)
+
+    def grasp_distance(self, env, grasp_offset) -> torch.Tensor:
+        """Distance from the TCP to the grasp point [m], (N, 1), from the last marker reading and the TCP by the arm's
+        forward kinematics (both in the robot base frame): what the real robot can compute."""
+        tcp_b = frame_pose_b(env, "tcp")[0]
+        offset = torch.tensor(grasp_offset, device=env.device).expand_as(tcp_b)
+        grasp_b = self._last[:, :3] + math_utils.quat_apply(self._last[:, 3:7], offset)
+        return (tcp_b - grasp_b).norm(dim=-1, keepdim=True)
+
+    def _update_velocity_kalman(
+        self, env, fresh: torch.Tensor, accel_std: float = 0.8, min_pos_std: float = 0.003, gate: float = 4.0
+    ):
+        """Constant-velocity Kalman filter on the drone position in the world (per axis, white acceleration
+        ``accel_std`` [m/s^2]); measurement noise from the reading's expected error (distance and marker size).
+        Predicts every policy step, updates on fresh readings; ``drone_vel_w_est`` is the filtered velocity."""
+        robot = env.scene["robot"]
+        z = base_pos_w(robot) + math_utils.quat_apply(base_quat_w(robot), self._last[:, :3])
+        dt = env.step_dt
+        f = torch.tensor([[1.0, dt], [0.0, 1.0]], device=self.device)
+        q = accel_std**2 * torch.tensor([[dt**4 / 4, dt**3 / 2], [dt**3 / 2, dt**2]], device=self.device)
+        x = self._kf_x @ f.T  # (N, 3, 2)
+        p = f @ self._kf_p @ f.T + q
+        r = (self._pos_std.clamp(min=min_pos_std) ** 2)[:, None]  # (N, 1)
+        s = p[:, 0, 0:1] + r
+        k = p[:, :, 0] / s  # (N, 2)
+        innov = z - x[..., 0]  # (N, 3)
+        # a reading far off the prediction (marker switch, a jump after a gap) restarts the filter instead of
+        # kicking the velocity
+        outlier = (innov.norm(dim=-1) > gate * s[:, 0].sqrt()) & fresh & self._kf_ok
+        self._kf_ok &= ~outlier
+        upd = (fresh & self._kf_ok)[:, None, None]
+        x = torch.where(upd, x + innov[..., None] * k[:, None, :], x)
+        p_upd = p - k[:, :, None] * p[:, 0:1, :]
+        p = torch.where(upd, p_upd, p)
+        # start on the first fresh reading
+        init = fresh & ~self._kf_ok
+        # restart keeps the last velocity estimate (an outlier is usually a position jump, not a speed change)
+        x0 = torch.stack([z, torch.where(outlier[:, None], self.drone_vel_w_est, torch.zeros_like(z))], dim=-1)
+        p0 = torch.zeros_like(p)
+        p0[:, 0, 0] = r[:, 0]
+        p0[:, 1, 1] = 0.25
+        self._kf_x = torch.where(init[:, None, None], x0, x)
+        self._kf_p = torch.where(init[:, None, None], p0, p)
+        self._kf_ok |= fresh
+        self.drone_vel_w_est = torch.where(self._kf_ok[:, None], self._kf_x[..., 1], torch.zeros_like(z))
 
     def _update_velocity(self, env, fresh: torch.Tensor, smoothing: float = 0.3):
         """Drone velocity in the world from successive fresh readings (base pose from the robot's own state, as the

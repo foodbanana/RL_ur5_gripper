@@ -376,8 +376,13 @@ class UR5GraspStewartStudentEnvCfg(UR5GraspStewartEnvCfg):
         self.observations.student.stewart_fk = ObsTerm(
             func=mdp.stewart_fk_state, params={"leg_joint_names": STEWART_LEG_JOINTS}, scale=5.0
         )
-        # deployable: the relative-speed slowdown uses the drone velocity estimated from the marker readings
+        # deployable slowdown near the grasp point: the drone velocity from the marker readings (Kalman filter), the
+        # distance to the grasp point from the last marker reading, and the base-induced TCP velocity from the
+        # leg encoders' forward kinematics (no simulator-only state in the action processing)
+        self.observations.student.drone_pose.params["velocity_filter"] = "kalman"
         self.actions.arm_action.drone_velocity = "marker"
+        self.actions.arm_action.grasp_distance = "marker"
+        self.actions.arm_action.base_velocity = "fk"
 
 
 @configclass
