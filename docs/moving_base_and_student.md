@@ -318,3 +318,7 @@ MLP + FK + 입력 10스텝, 1500 it, 256회 × seed 1·2 평균, mid hover
      드론 기준 위치 25곳 확인
   4. 움직이는 베이스: `scripts/build_mounted_robot_usd.py`의 `MOUNTS`에 `rb10_on_stewart`, `rb10_on_husky_rail` 항목 추가
   5. 선생 학습 → 학생 증류 → VLA 데이터 녹화(데이터 스키마의 state·action 7은 그대로: 6관절 + 그리퍼)
+- (2026-11-24) RH-P12-RN-UR 브래킷(FRP42-A120K) 실제 형상: 이전 레포에는 단순 형상(원판 + 사각 블록, 두께 실측 약 10 mm, 질량 0.08 kg 추정)만 있고,
+  ROBOTIS e-Manual RH-P12-RN-UR 페이지에는 도면·CAD가 없음(사용자 매뉴얼 no=1887, URCap no=1904만).
+  나중에: RH-P12-RN(A) 도면 묶음(no=740 PDF, no=741 STEP)과 UR 매뉴얼에 브래킷이 있는지 확인하거나 실물 측정(지름, 두께, 볼트 구멍, 무게).
+  그때까지는 지금 단순 형상을 씀
