@@ -136,6 +136,14 @@ class UR5GraspEnvCfg(grasp.GraspEnvCfg):
         )
         self.observations.critic.finger_contact.params["sensor_names"] = FINGER_CONTACT_SENSORS
         self.events.finger_material = grasp.contact_material(SceneEntityCfg("robot", body_names=FINGER_BODY_NAMES))
+        # keep an ArUco marker in the wrist camera's view while approaching (all bases; the real robot reads the drone
+        # pose from this camera): +visible, -lost for more than 0.2 s; not within 5 cm of the grasp point
+        from isaaclab.managers import RewardTermCfg as RewTerm
+
+        from .camera import marker_view
+
+        self.rewards.marker_visible = RewTerm(func=marker_view, weight=0.25, params={"kind": "visible"})
+        self.rewards.marker_lost = RewTerm(func=marker_view, weight=-0.5, params={"kind": "lost"})
         # domain randomization: arm drive stiffness and damping x0.8-1.25 (log-uniform) per environment
         self.events.arm_gains = EventTerm(
             func=mdp.randomize_actuator_gains,
@@ -286,10 +294,14 @@ def _add_student_obs(cfg):
         setattr(student, name, None)
     if getattr(student, "base_state", None) is not None:  # privileged base state (Stewart teacher)
         student.base_state = None
-    student.drone_pose = ObsTerm(func=marker_drone_pose_b)
+    # long marker losses (0.2-1 s, about every 3 s) besides the geometric visibility and finger occlusion, so the
+    # student learns what to do without a fresh reading
+    student.drone_pose = ObsTerm(func=marker_drone_pose_b, params={"blackout_rate": 0.01})
     student.history_length = STUDENT_HISTORY
     student.flatten_history_dim = True
     cfg.observations.student = student
+    # deployable safety rule: near the drone with a marker reading older than 0.2 s, slow down further
+    cfg.actions.arm_action.stale_marker_age = 0.2
 
 
 @configclass
@@ -404,10 +416,18 @@ def _setup_image_student(cfg, num_envs: int = 128):
     randomization (lights, ceiling, colors) at startup and every 20-40 s, as between recording rounds."""
     import copy
 
+    from isaaclab.managers import CurriculumTermCfg as CurrTerm
     from isaaclab.managers import ObservationGroupCfg as ObsGroup
     from isaaclab.managers import ObservationTermCfg as ObsTerm
 
-    from .camera import IMAGE_STUDENT_HEIGHT, IMAGE_STUDENT_WIDTH, wrist_camera_cfg, wrist_rgbd_image
+    from .camera import (
+        IMAGE_STUDENT_HEIGHT,
+        IMAGE_STUDENT_WIDTH,
+        ramp_image_noise,
+        wrist_camera_cfg,
+        wrist_rgbd_image,
+        wrist_rgbd_image_aug,
+    )
     from .visuals import ceiling_cfg, key_light_cfg, randomize_visuals_event
 
     cfg.scene.wrist_cam = wrist_camera_cfg(["rgb", "distance_to_image_plane"]).replace(
@@ -430,6 +450,11 @@ def _setup_image_student(cfg, num_envs: int = 128):
             self.concatenate_terms = True
 
     cfg.observations.student_image = ImageCfg()
+    cfg.observations.student_image.image = ObsTerm(func=wrist_rgbd_image_aug)
+    # camera noise, raised while the training success rate holds (level 0 = clean)
+    cfg.curriculum.image_noise = CurrTerm(
+        func=ramp_image_noise, params={"initial": 0.0, "final": 1.0, "resets_to_full": 60000.0, "min_success": 0.8}
+    )
     cfg.events.visuals_startup = EventTerm(func=randomize_visuals_event, mode="startup", params={"seed": 0})
     cfg.events.visuals = EventTerm(
         func=randomize_visuals_event, mode="interval", interval_range_s=(20.0, 40.0), is_global_time=True

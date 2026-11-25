@@ -134,6 +134,10 @@ class InterpolatedRelativeJointPositionAction(ActionTerm):
             else:
                 distance = tcp_in_grasp_frame(self._env).norm(dim=-1, keepdim=True)
             scale = (distance / self.cfg.slow_distance).clamp(self.cfg.min_step_scale, 1.0)
+            if self.cfg.stale_marker_age is not None and marker is not None:
+                # safety: near the drone with an old marker reading (marker lost), move slower still
+                stale = (marker._age > self.cfg.stale_marker_age)[:, None] & (distance < self.cfg.slow_distance)
+                scale = torch.where(stale, scale * self.cfg.stale_scale, scale)
             if self.cfg.slow_mode == "relative":
                 step = self._limit_relative_speed(step, self.cfg.max_relative_speed * scale)
             else:
@@ -254,6 +258,13 @@ class InterpolatedRelativeJointPositionActionCfg(ActionTermCfg):
     base_velocity: str = "true"
     """TCP velocity the moving base causes (``slow_mode="relative"``): ``"true"`` (simulator) or ``"fk"`` (Stewart
     top-plate velocities from the leg encoders' forward kinematics, ``mdp.stewart_fk_state``; deployable)."""
+
+    stale_marker_age: float | None = None
+    """Deployable safety rule: within ``slow_distance``, when the last ArUco reading is older than this [s] (marker
+    lost), the slowdown factor is multiplied by ``stale_scale``. None turns it off."""
+
+    stale_scale: float = 0.3
+    """Extra slowdown factor while the marker reading is stale (``stale_marker_age``)."""
 
     hold_after_grasp: bool = False
     """Freeze the goal once the grasp judge has the grasp."""

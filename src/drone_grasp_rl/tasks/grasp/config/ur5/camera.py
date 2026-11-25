@@ -236,6 +236,109 @@ def _interp(table, d):
     return y0 + (y1 - y0) * (d - x0) / (x1 - x0)
 
 
+MARKER_MAX_VIEW_ANGLE_DEG = 75.0
+"""Largest angle between the marker normal and the line to the camera at which ArUco still detects it (assumed)."""
+FINGER_OCCLUSION_MARGIN = 0.002
+"""[m] The finger links' boxes are inflated by this for the line-of-sight test."""
+
+
+class MarkerVisibility:
+    """Which ArUco markers (:data:`MARKER_LAYOUT`) the wrist camera can see, without rendering: all four corners in
+    the image in front of the camera, the marker facing the camera within :data:`MARKER_MAX_VIEW_ANGLE_DEG` (markers
+    face down, -z of the drone), and, with ``occlusion``, no gripper finger link on the line from the camera to any
+    corner (each finger link is its geometry's box in the link frame, read once from environment 0's USD).
+    Propellers and the drone's own arms are not checked (the markers are at the center of the underside)."""
+
+    def __init__(self, env, occlusion: bool = True):
+        dev = env.device
+        self.env, self.cam = env, WristCameraModel(env)
+        self.sides = torch.tensor([m[0] for m in MARKER_LAYOUT], device=dev)
+        self.centers = torch.tensor([[m[1], m[2], MARKER_Z] for m in MARKER_LAYOUT], device=dev)
+        half = torch.tensor([[-1, -1], [1, -1], [1, 1], [-1, 1]], device=dev, dtype=torch.float32) * 0.5
+        corners = self.centers[:, None, :2] + half * self.sides[:, None, None]
+        self.corners = torch.cat([corners, torch.full_like(corners[..., :1], MARKER_Z)], -1)  # (M, 4, 3)
+        self.cos_max = math.cos(math.radians(MARKER_MAX_VIEW_ANGLE_DEG))
+        self.occlusion = occlusion
+        if occlusion:
+            self._finger_boxes(env)
+
+    def _finger_boxes(self, env):
+        from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+        import isaaclab.sim as sim_utils
+
+        from drone_grasp_rl.assets.robots import BODY_PRIM_PATHS, FINGER_BODY_NAMES
+
+        stage = sim_utils.get_current_stage()
+        cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
+        robot = env.scene["robot"]
+        lo, hi, ids = [], [], []
+        for name in FINGER_BODY_NAMES:
+            body = stage.GetPrimAtPath("/World/envs/env_0/Robot/" + BODY_PRIM_PATHS[name])
+            rng = Gf.Range3d()
+            for child in body.GetChildren():
+                if child.HasAPI(UsdPhysics.RigidBodyAPI):  # the next finger link has its own box
+                    continue
+                box = cache.ComputeRelativeBound(child, body).ComputeAlignedRange()
+                if not box.IsEmpty():
+                    rng.UnionWith(box)
+            if rng.IsEmpty():
+                continue
+            lo.append(list(rng.GetMin()))
+            hi.append(list(rng.GetMax()))
+            ids.append(robot.body_names.index(name))
+        dev = env.device
+        self.box_lo = torch.tensor(lo, device=dev) - FINGER_OCCLUSION_MARGIN  # (F, 3) in the link frame
+        self.box_hi = torch.tensor(hi, device=dev) + FINGER_OCCLUSION_MARGIN
+        self.box_body = ids
+
+    def compute(self, d_pos: torch.Tensor, r_d: torch.Tensor):
+        """Visible (N, M) bool, corner points in the camera frame (N, M, 4, 3), pixel (u, v) (N, M, 4, 2) and the
+        finger-occluded flag (N, M), for the drone at ``d_pos`` (N, 3) with rotation ``r_d`` (N, 3, 3)."""
+        cam_pos, cam_rot = self.cam.pose()
+        corners_w = d_pos[:, None, None] + torch.einsum("nij,mcj->nmci", r_d, self.corners)
+        pc = torch.einsum("nji,nmcj->nmci", cam_rot, corners_w - cam_pos[:, None, None])
+        k = self.cam.k
+        u = k["fx"] * pc[..., 0] / pc[..., 2] + k["cx"]
+        v = k["fy"] * pc[..., 1] / pc[..., 2] + k["cy"]
+        in_view = (
+            (pc[..., 2] > 0.02) & (u >= 0) & (u < WRIST_CAMERA_WIDTH) & (v >= 0) & (v < WRIST_CAMERA_HEIGHT)
+        ).all(-1)
+        centers_w = d_pos[:, None] + torch.einsum("nij,mj->nmi", r_d, self.centers)
+        to_cam = cam_pos[:, None] - centers_w
+        normal = -r_d[:, None, :, 2]  # markers face down (drone -z)
+        facing = (to_cam * normal).sum(-1) > self.cos_max * to_cam.norm(dim=-1)
+        occluded = torch.zeros_like(in_view)
+        if self.occlusion:
+            occluded = segment_hits_boxes(
+                self.env.scene["robot"].data.body_link_pose_w.torch[:, self.box_body],
+                self.box_lo,
+                self.box_hi,
+                cam_pos,
+                corners_w,
+            )
+        return in_view & facing & ~occluded, pc, torch.stack([u, v], -1), occluded
+
+
+def segment_hits_boxes(box_pose, box_lo, box_hi, start, ends):
+    """Whether the segments from ``start`` (N, 3) to any of the points ``ends`` (N, M, C, 3) pass through any of the
+    boxes ``[box_lo, box_hi]`` (F, 3) given in the frames ``box_pose`` (N, F, 7: position, quaternion x, y, z, w);
+    (N, M) bool (slab test)."""
+    import isaaclab.utils.math as math_utils
+
+    rot = math_utils.matrix_from_quat(box_pose[..., 3:7])  # (N, F, 3, 3)
+    a = torch.einsum("nfji,nfj->nfi", rot, start[:, None] - box_pose[..., :3])[:, :, None, None]
+    b = torch.einsum("nfji,nfmcj->nfmci", rot, ends[:, None] - box_pose[..., None, None, :3])
+    d = b - a
+    d = torch.where(d.abs() < 1e-9, torch.full_like(d, 1e-9), d)
+    lo, hi = box_lo[None, :, None, None], box_hi[None, :, None, None]
+    t1, t2 = (lo - a) / d, (hi - a) / d
+    t_in = torch.minimum(t1, t2).amax(-1)
+    t_out = torch.maximum(t1, t2).amin(-1)
+    hit = (t_out >= t_in.clamp(min=0.0)) & (t_in <= 1.0)  # (N, F, M, C)
+    return hit.any(dim=1).any(dim=-1)
+
+
 class marker_drone_pose_b(ManagerTermBase):
     """Drone pose in the robot base frame as the wrist camera's ArUco detection reports it, shape (N, 8):
     x, y, z, qx, qy, qz, qw, age [s] of the reading (0 = fresh, clipped at ``max_age``).
@@ -254,12 +357,10 @@ class marker_drone_pose_b(ManagerTermBase):
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
         n, dev = env.num_envs, env.device
-        self.cam = WristCameraModel(env)
-        self.sides = torch.tensor([m[0] for m in MARKER_LAYOUT], device=dev)
-        self.centers = torch.tensor([[m[1], m[2], MARKER_Z] for m in MARKER_LAYOUT], device=dev)
-        half = torch.tensor([[-1, -1], [1, -1], [1, 1], [-1, 1]], device=dev, dtype=torch.float32) * 0.5
-        corners = self.centers[:, None, :2] + half * self.sides[:, None, None]
-        self.corners = torch.cat([corners, torch.full_like(corners[..., :1], MARKER_Z)], -1)  # (M, 4, 3)
+        self.vis = MarkerVisibility(env, occlusion=cfg.params.get("occlusion", True))
+        self.cam, self.sides = self.vis.cam, self.vis.sides
+        self._blackout = torch.zeros(n, device=dev)
+        self.occluded_rate = torch.zeros((), device=dev)
         self._pos_bias = torch.zeros(n, 3, device=dev)
         self._rot_bias = torch.zeros(n, 4, device=dev)
         self._rot_bias[:, 3] = 1.0
@@ -292,6 +393,7 @@ class marker_drone_pose_b(ManagerTermBase):
         )
         self._valid[ids] = False
         self._age[ids] = 0.0
+        self._blackout[ids] = 0.0
         self.drone_vel_w_est[ids] = 0.0
         self._prev_ok[ids] = False
         self._since_prev[ids] = 0.0
@@ -306,20 +408,23 @@ class marker_drone_pose_b(ManagerTermBase):
         rot_bias_deg: float = 0.5,
         max_age: float = 1.0,
         velocity_filter: str = "ema",
+        occlusion: bool = True,
+        blackout_rate: float = 0.0,
+        blackout_duration: tuple[float, float] = (0.2, 1.0),
     ) -> torch.Tensor:
         drone = env.scene["drone"].data
         d_pos, d_quat = drone.root_pos_w.torch, drone.root_quat_w.torch
         r_d = math_utils.matrix_from_quat(d_quat)
-        cam_pos, cam_rot = self.cam.pose()
-        corners_w = d_pos[:, None, None] + torch.einsum("nij,mcj->nmci", r_d, self.corners)
-        pc = torch.einsum("nji,nmcj->nmci", cam_rot, corners_w - cam_pos[:, None, None])
-        k = self.cam.k
-        u = k["fx"] * pc[..., 0] / pc[..., 2] + k["cx"]
-        v = k["fy"] * pc[..., 1] / pc[..., 2] + k["cy"]
-        in_view = (
-            (pc[..., 2] > 0.02) & (u >= 0) & (u < WRIST_CAMERA_WIDTH) & (v >= 0) & (v < WRIST_CAMERA_HEIGHT)
-        ).all(-1)
+        in_view, pc, _, occluded = self.vis.compute(d_pos, r_d)
+        self.occluded_rate = occluded.any(-1).float().mean()
         detected = in_view & (torch.rand_like(in_view, dtype=torch.float32) >= MARKER_MISS_IN_VIEW)
+        # long losses (training robustness): a blackout starts with ``blackout_rate`` per step and hides the markers
+        # for ``blackout_duration`` [s]
+        if blackout_rate > 0.0:
+            start = (torch.rand_like(self._blackout) < blackout_rate) & (self._blackout <= 0.0)
+            length = torch.empty_like(self._blackout).uniform_(*blackout_duration)
+            self._blackout = torch.where(start, length, self._blackout - env.step_dt)
+            detected = detected & (self._blackout <= 0.0)[:, None]
         dist = pc.mean(dim=2).norm(dim=-1)  # (N, M) camera to marker center
         quality = torch.where(detected, self.sides / dist.square(), torch.zeros_like(dist))
         best = quality.argmax(dim=-1)
@@ -450,3 +555,215 @@ def wrist_rgbd_image(env, sensor_name: str = "wrist_cam") -> torch.Tensor:
     valid = torch.isfinite(depth) & (depth >= DEPTH_MIN) & (depth <= IMAGE_DEPTH_MAX)
     depth = torch.where(valid, depth / IMAGE_DEPTH_MAX, torch.zeros_like(depth))
     return torch.cat([rgb, depth], dim=-1).permute(0, 3, 1, 2).contiguous()
+
+
+class marker_view(ManagerTermBase):
+    """Teacher reward for keeping an ArUco marker in the wrist camera's view while approaching, shape (N,).
+
+    ``kind="visible"``: 1 when a marker is visible (:class:`MarkerVisibility`: in the image, facing the camera, not
+    hidden by a finger) with all corners at least ``edge_margin_px`` inside the 640x480 image, 0.5 when visible
+    closer to the edge, else 0. ``kind="lost"``: 1 while no marker has been visible for more than ``lost_time`` [s].
+    Both only during the approach (judge phase APPROACH) and farther than ``min_distance`` [m] from the grasp point:
+    in the last centimeters the fingers may hide the markers, and the student has its last reading then. The real
+    robot's marker readings come from this camera, so a teacher that keeps them in view gives the deployable
+    student (and the VLA data) fewer gaps.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.vis = MarkerVisibility(env)
+        self._lost = torch.zeros(env.num_envs, device=env.device)
+
+    def reset(self, env_ids=None):
+        self._lost[slice(None) if env_ids is None else env_ids] = 0.0
+
+    def __call__(
+        self,
+        env,
+        kind: str = "visible",
+        min_distance: float = 0.05,
+        lost_time: float = 0.2,
+        edge_margin_px: float = 20.0,
+    ) -> torch.Tensor:
+        from ...mdp.judge import APPROACH, get_judge
+        from ...mdp.rewards import tcp_in_grasp_frame
+
+        drone = env.scene["drone"].data
+        r_d = math_utils.matrix_from_quat(drone.root_quat_w.torch)
+        visible, _, uv, _ = self.vis.compute(drone.root_pos_w.torch, r_d)
+        m = edge_margin_px
+        inside = (
+            (uv[..., 0] >= m)
+            & (uv[..., 0] < WRIST_CAMERA_WIDTH - m)
+            & (uv[..., 1] >= m)
+            & (uv[..., 1] < WRIST_CAMERA_HEIGHT - m)
+        ).all(-1)
+        any_visible = visible.any(-1)
+        self._lost = torch.where(any_visible, torch.zeros_like(self._lost), self._lost + env.step_dt)
+        gate = (get_judge(env).phase == APPROACH) & (tcp_in_grasp_frame(env).norm(dim=-1) > min_distance)
+        if kind == "lost":
+            return ((self._lost > lost_time) & gate).float()
+        score = torch.where((visible & inside).any(-1), 1.0, torch.where(any_visible, 0.5, 0.0))
+        return score * gate.float()
+
+
+# --- image noise for the image student (ranges from ViserDex Table XV and the D435 depth model; to be replaced by
+# measurements of the real D435i), scaled by the curriculum level in [0, 1] ---
+IMAGE_NOISE = {
+    "photometric_prob": 0.5,  # brightness, contrast, saturation, gamma: each x[1 - r, 1 + r], r = 0.5 * level
+    "photometric_range": 0.5,
+    "color_prob": 0.2,  # per-channel gain x[1 - 0.2 * level, 1 + 0.2 * level]
+    "color_range": 0.2,
+    "sensor_prob": 0.25,  # Gaussian pixel noise, std up to 0.03 * level
+    "sensor_std": 0.03,
+    "motion_prob": 0.5,  # rolling-shutter / motion blur along x or y, up to 3 px * level (640 px: 3-17 px)
+    "motion_px": 3,
+    "focus_prob": 0.3,  # Gaussian blur sigma up to 1 px * level
+    "focus_sigma": 1.0,
+    "cutout_prob": 0.2,  # one gray rectangle up to 25 % x 25 % of the image * level
+    "cutout_frac": 0.25,
+    "depth_hole": 0.1,  # fraction of 8x8 px blocks without depth * level
+}
+
+
+def _set_image_noise_level(env, level: float):
+    env.__dict__["_drone_grasp_image_noise"] = float(level)
+
+
+def _image_noise_level(env) -> float:
+    return env.__dict__.get("_drone_grasp_image_noise", 0.0)
+
+
+class wrist_rgbd_image_aug(ManagerTermBase):
+    """:func:`wrist_rgbd_image` with camera noise for the image student, (N, 4, H, W). The strength is the curriculum
+    level (:class:`ramp_image_noise`, 0 = clean). Per episode: brightness, contrast, saturation, gamma, channel gains.
+    Per frame: Gaussian sensor noise, motion blur, focus blur, a cutout; depth: the D435 noise model
+    (``DEPTH_SUBPIXEL`` z^2 / (focal x baseline)), missing blocks and missing pixels at depth edges."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        n, dev = env.num_envs, env.device
+        self._photo = torch.ones(n, 4, device=dev)  # brightness, contrast, saturation, gamma
+        self._gain = torch.ones(n, 3, device=dev)
+
+    def reset(self, env_ids=None):
+        ids = slice(None) if env_ids is None else env_ids
+        num = self._photo[ids].shape[0]
+        level, c = _image_noise_level(self._env), IMAGE_NOISE
+        r = c["photometric_range"] * level
+        on = (torch.rand(num, 4, device=self.device) < c["photometric_prob"]).float()
+        self._photo[ids] = 1.0 + on * torch.empty(num, 4, device=self.device).uniform_(-r, r)
+        g = c["color_range"] * level
+        on = (torch.rand(num, 1, device=self.device) < c["color_prob"]).float()
+        self._gain[ids] = 1.0 + on * torch.empty(num, 3, device=self.device).uniform_(-g, g)
+
+    def __call__(self, env, sensor_name: str = "wrist_cam") -> torch.Tensor:
+        img = wrist_rgbd_image(env, sensor_name)
+        level = _image_noise_level(env)
+        if level <= 0.0:
+            return img
+        return augment_rgbd(img, self._photo, self._gain, level)
+
+
+def augment_rgbd(img: torch.Tensor, photo: torch.Tensor, gain: torch.Tensor, level: float) -> torch.Tensor:
+    """Camera noise on an (N, 4, H, W) RGB-D image (see :class:`wrist_rgbd_image_aug`). Depth noise per pixel at the
+    native stream's scale (std 1 cm at 1.5 m, 0.8 mm at 0.4 m), edges taken from the clean depth."""
+    import torch.nn.functional as F  # noqa: N812
+
+    c = IMAGE_NOISE
+    n, _, h, w = img.shape
+    dev = img.device
+    rgb, depth = img[:, :3], img[:, 3:4]
+    b, ct, sat, gam = (photo[:, i].view(n, 1, 1, 1) for i in range(4))
+    rgb = rgb * b
+    mean = rgb.mean(dim=(1, 2, 3), keepdim=True)
+    rgb = (rgb - mean) * ct + mean
+    gray = rgb.mean(dim=1, keepdim=True)
+    rgb = gray + (rgb - gray) * sat
+    rgb = rgb.clamp(0.0, 1.0) ** gam
+    rgb = rgb * gain.view(n, 3, 1, 1)
+
+    def pick(p):
+        return torch.rand(n, 1, 1, 1, device=dev) < p
+
+    # motion blur: average of the image shifted 0..L px along x or y
+    length = max(1, round(c["motion_px"] * level))
+    variants = [rgb]
+    for dim in (3, 2):
+        acc = rgb.clone()
+        for k in range(1, length + 1):
+            acc = acc + torch.roll(rgb, shifts=k, dims=dim)
+        variants.append(acc / (length + 1))
+    choice = torch.randint(0, 3, (n,), device=dev) * pick(c["motion_prob"]).view(n).long()
+    rgb = torch.stack(variants)[choice, torch.arange(n, device=dev)]
+    # focus blur
+    sigma = c["focus_sigma"] * level
+    if sigma > 0.05:
+        x = torch.arange(-2, 3, device=dev, dtype=rgb.dtype)
+        k1 = torch.exp(-(x**2) / (2 * sigma**2))
+        k1 = k1 / k1.sum()
+        k2 = (k1[:, None] * k1[None, :]).expand(3, 1, 5, 5)
+        blurred = F.conv2d(F.pad(rgb, (2, 2, 2, 2), mode="replicate"), k2, groups=3)
+        rgb = torch.where(pick(c["focus_prob"]), blurred, rgb)
+    # sensor noise
+    std = torch.rand(n, 1, 1, 1, device=dev) * c["sensor_std"] * level * pick(c["sensor_prob"]).float()
+    rgb = rgb + std * torch.randn_like(rgb)
+    # cutout
+    frac = c["cutout_frac"] * level
+    if frac > 0.0:
+        cw = (torch.rand(n, device=dev) * frac * w).long().view(n, 1, 1)
+        chh = (torch.rand(n, device=dev) * frac * h).long().view(n, 1, 1)
+        x0 = (torch.rand(n, device=dev) * w).long().view(n, 1, 1)
+        y0 = (torch.rand(n, device=dev) * h).long().view(n, 1, 1)
+        yy = torch.arange(h, device=dev).view(1, h, 1)
+        xx = torch.arange(w, device=dev).view(1, 1, w)
+        box = (xx >= x0) & (xx < x0 + cw) & (yy >= y0) & (yy < y0 + chh)
+        box = box[:, None] & pick(c["cutout_prob"])
+        rgb = torch.where(box, torch.rand(n, 1, 1, 1, device=dev), rgb)
+    rgb = rgb.clamp(0.0, 1.0)
+    # depth: D435 stereo noise (focal scaled to this width), missing blocks, missing pixels at depth edges
+    z = depth * IMAGE_DEPTH_MAX
+    valid = z > 0
+    # edges from the clean depth (geometry), then the stereo noise at the native 640 px stream's focal length
+    pad = F.pad(z, (1, 1, 1, 1), mode="replicate")
+    jump = torch.maximum(
+        (pad[..., 1:-1, 2:] - pad[..., 1:-1, :-2]).abs(), (pad[..., 2:, 1:-1] - pad[..., :-2, 1:-1]).abs()
+    )
+    edge = jump > DEPTH_EDGE_JUMP * z.clamp(min=1e-3)
+    z = z + level * DEPTH_SUBPIXEL * z.square() / (DEPTH_FOCAL_PX * DEPTH_BASELINE) * torch.randn_like(z)
+    holes = torch.rand(n, 1, (h + 7) // 8, (w + 7) // 8, device=dev) < c["depth_hole"] * level
+    holes = F.interpolate(holes.float(), size=(h, w), mode="nearest") > 0.5
+    ok = valid & ~holes & ~edge & (z >= DEPTH_MIN) & (z <= IMAGE_DEPTH_MAX)
+    depth = torch.where(ok, z / IMAGE_DEPTH_MAX, torch.zeros_like(z))
+    return torch.cat([rgb, depth], dim=1)
+
+
+class ramp_image_noise(ManagerTermBase):
+    """Curriculum: raise the image noise level from ``initial`` to ``final`` while the training success rate (judge
+    HELD at reset, EMA) stays at least ``min_success``, like ``mdp.ramp_base_motion``."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self._success = 0.0
+        self._level = cfg.params.get("initial", 0.0)
+        _set_image_noise_level(env, self._level)
+
+    def __call__(
+        self,
+        env,
+        env_ids,
+        initial: float = 0.0,
+        final: float = 1.0,
+        resets_to_full: float = 60000.0,
+        min_success: float = 0.8,
+    ):
+        from ...mdp.judge import HELD, get_judge
+
+        phase = get_judge(env).phase[env_ids]
+        if phase.numel() > 0:
+            held = (phase == HELD).float().mean().item()
+            self._success = 0.95 * self._success + 0.05 * held
+            if self._success >= min_success:
+                self._level = min(final, self._level + (final - initial) * phase.numel() / resets_to_full)
+        _set_image_noise_level(env, self._level)
+        return self._level
