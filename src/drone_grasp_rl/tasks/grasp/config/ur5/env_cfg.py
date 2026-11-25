@@ -142,8 +142,9 @@ class UR5GraspEnvCfg(grasp.GraspEnvCfg):
 
         from .camera import marker_view
 
-        self.rewards.marker_visible = RewTerm(func=marker_view, weight=0.25, params={"kind": "visible"})
-        self.rewards.marker_lost = RewTerm(func=marker_view, weight=-0.5, params={"kind": "lost"})
+        self.rewards.marker_view = RewTerm(
+            func=marker_view, weight=1.0, params={"visible_weight": 0.25, "lost_weight": 0.5}
+        )
         # domain randomization: arm drive stiffness and damping x0.8-1.25 (log-uniform) per environment
         self.events.arm_gains = EventTerm(
             func=mdp.randomize_actuator_gains,

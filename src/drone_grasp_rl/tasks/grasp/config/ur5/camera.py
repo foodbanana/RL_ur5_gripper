@@ -260,9 +260,10 @@ class MarkerVisibility:
         self.cos_max = math.cos(math.radians(MARKER_MAX_VIEW_ANGLE_DEG))
         self.occlusion = occlusion
         if occlusion:
-            self._finger_boxes(env)
+            self._finger_geometry(env)
 
-    def _finger_boxes(self, env):
+    def _finger_geometry(self, env):
+        """Per finger link: the box of its visual meshes (prefilter) and their triangles, in the link frame."""
         from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
         import isaaclab.sim as sim_utils
@@ -270,23 +271,45 @@ class MarkerVisibility:
         from drone_grasp_rl.assets.robots import BODY_PRIM_PATHS, FINGER_BODY_NAMES
 
         stage = sim_utils.get_current_stage()
-        cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
         robot = env.scene["robot"]
-        lo, hi, ids = [], [], []
+        xc = UsdGeom.XformCache()
+        lo, hi, ids, tris = [], [], [], []
         for name in FINGER_BODY_NAMES:
             body = stage.GetPrimAtPath("/World/envs/env_0/Robot/" + BODY_PRIM_PATHS[name])
-            rng = Gf.Range3d()
-            for child in body.GetChildren():
-                if child.HasAPI(UsdPhysics.RigidBodyAPI):  # the next finger link has its own box
+            to_body = xc.GetLocalToWorldTransform(body).GetInverse()
+            rng, faces = Gf.Range3d(), []
+            it = iter(Usd.PrimRange(body, Usd.TraverseInstanceProxies()))
+            for prim in it:
+                if prim != body and prim.HasAPI(UsdPhysics.RigidBodyAPI):  # the next finger link: its own entry
+                    it.PruneChildren()
                     continue
-                box = cache.ComputeRelativeBound(child, body).ComputeAlignedRange()
-                if not box.IsEmpty():
-                    rng.UnionWith(box)
-            if rng.IsEmpty():
+                if not prim.IsA(UsdGeom.Mesh):
+                    continue
+                if UsdGeom.Imageable(prim).ComputePurpose() not in (UsdGeom.Tokens.default_, UsdGeom.Tokens.render):
+                    continue  # collision meshes are "guide"; the camera sees the visual ones
+                mesh = UsdGeom.Mesh(prim)
+                m = xc.GetLocalToWorldTransform(prim) * to_body
+                pts = [m.Transform(Gf.Vec3d(*pt)) for pt in mesh.GetPointsAttr().Get()]
+                idx = list(mesh.GetFaceVertexIndicesAttr().Get())
+                k = 0
+                for count in mesh.GetFaceVertexCountsAttr().Get():
+                    face = idx[k : k + count]
+                    k += count
+                    for j in range(1, count - 1):  # fan triangulation
+                        faces.append([list(pts[face[0]]), list(pts[face[j]]), list(pts[face[j + 1]])])
+                for pt in pts:
+                    rng.UnionWith(pt)
+            if not faces:
                 continue
             lo.append(list(rng.GetMin()))
             hi.append(list(rng.GetMax()))
             ids.append(robot.body_names.index(name))
+            tris.append(faces)
+        tmax = max(len(t) for t in tris)
+        tri = torch.zeros(len(tris), tmax, 3, 3)
+        for f, faces in enumerate(tris):
+            tri[f, : len(faces)] = torch.tensor(faces)
+        self.tri = tri.to(env.device)  # (F, T, 3 vertices, 3); padding triangles are degenerate (never hit)
         dev = env.device
         self.box_lo = torch.tensor(lo, device=dev) - FINGER_OCCLUSION_MARGIN  # (F, 3) in the link frame
         self.box_hi = torch.tensor(hi, device=dev) + FINGER_OCCLUSION_MARGIN
@@ -310,20 +333,54 @@ class MarkerVisibility:
         facing = (to_cam * normal).sum(-1) > self.cos_max * to_cam.norm(dim=-1)
         occluded = torch.zeros_like(in_view)
         if self.occlusion:
-            occluded = segment_hits_boxes(
-                self.env.scene["robot"].data.body_link_pose_w.torch[:, self.box_body],
-                self.box_lo,
-                self.box_hi,
-                cam_pos,
-                corners_w,
-            )
+            occluded = self._occluded(cam_pos, corners_w)
         return in_view & facing & ~occluded, pc, torch.stack([u, v], -1), occluded
 
+    def _occluded(self, cam_pos: torch.Tensor, corners_w: torch.Tensor) -> torch.Tensor:
+        """(N, M): a finger link's visual mesh lies on the line from the camera to any corner of the marker. Boxes
+        first; the triangles only for the environments where a segment crosses a box."""
+        import isaaclab.utils.math as math_utils
 
-def segment_hits_boxes(box_pose, box_lo, box_hi, start, ends):
+        n, m, c, _ = corners_w.shape
+        pose = self.env.scene["robot"].data.body_link_pose_w.torch[:, self.box_body]  # (N, F, 7)
+        box_hit = segment_hits_boxes(pose, self.box_lo, self.box_hi, cam_pos, corners_w, reduce=False)
+        out = torch.zeros(n, m * c, dtype=torch.bool, device=cam_pos.device)
+        envs = torch.nonzero(box_hit.flatten(1).any(-1)).flatten()
+        if envs.numel() == 0:
+            return out.view(n, m, c).any(-1)
+        rot = math_utils.matrix_from_quat(pose[envs, :, 3:7])  # (E, F, 3, 3)
+        a = torch.einsum("efji,efj->efi", rot, cam_pos[envs, None] - pose[envs, :, :3])  # (E, F, 3)
+        ends = corners_w[envs].reshape(len(envs), 1, m * c, 3) - pose[envs, :, None, :3]
+        b = torch.einsum("efji,efsj->efsi", rot, ends)  # (E, F, S, 3)
+        hit = torch.zeros(len(envs), m * c, dtype=torch.bool, device=cam_pos.device)
+        for f in range(self.tri.shape[0]):
+            hit |= segment_hits_triangles(a[:, f], b[:, f], self.tri[f])
+        out[envs] = hit
+        return out.view(n, m, c).any(-1)
+
+
+def segment_hits_triangles(start: torch.Tensor, ends: torch.Tensor, tri: torch.Tensor) -> torch.Tensor:
+    """Whether the segments ``start`` (E, 3) -> ``ends`` (E, S, 3) cross any triangle of ``tri`` (T, 3, 3);
+    (E, S) bool (Moller-Trumbore, segment parameter in (0, 1))."""
+    v0, e1, e2 = tri[:, 0], tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]  # (T, 3)
+    d = (ends - start[:, None])[:, None]  # (E, 1, S, 3)
+    pvec = torch.linalg.cross(d, e2[None, :, None].expand_as(d.expand(-1, e2.shape[0], -1, -1)), dim=-1)
+    det = (e1[None, :, None] * pvec).sum(-1)  # (E, T, S)
+    ok = det.abs() > 1e-12
+    inv = 1.0 / torch.where(ok, det, torch.ones_like(det))
+    tvec = (start[:, None] - v0[None])[:, :, None]  # (E, T, 1, 3)
+    u = (tvec * pvec).sum(-1) * inv
+    qvec = torch.linalg.cross(tvec, e1[None, :, None].expand_as(tvec), dim=-1)  # (E, T, 1, 3)
+    v = (d * qvec).sum(-1) * inv
+    t = (e2[None, :, None] * qvec).sum(-1) * inv
+    hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-4) & (t < 1 - 1e-4)
+    return hit.any(dim=1)
+
+
+def segment_hits_boxes(box_pose, box_lo, box_hi, start, ends, reduce: bool = True):
     """Whether the segments from ``start`` (N, 3) to any of the points ``ends`` (N, M, C, 3) pass through any of the
     boxes ``[box_lo, box_hi]`` (F, 3) given in the frames ``box_pose`` (N, F, 7: position, quaternion x, y, z, w);
-    (N, M) bool (slab test)."""
+    (N, M) bool, or (N, F, M, C) with ``reduce=False`` (slab test)."""
     import isaaclab.utils.math as math_utils
 
     rot = math_utils.matrix_from_quat(box_pose[..., 3:7])  # (N, F, 3, 3)
@@ -336,7 +393,7 @@ def segment_hits_boxes(box_pose, box_lo, box_hi, start, ends):
     t_in = torch.minimum(t1, t2).amax(-1)
     t_out = torch.maximum(t1, t2).amin(-1)
     hit = (t_out >= t_in.clamp(min=0.0)) & (t_in <= 1.0)  # (N, F, M, C)
-    return hit.any(dim=1).any(dim=-1)
+    return hit.any(dim=1).any(dim=-1) if reduce else hit
 
 
 class marker_drone_pose_b(ManagerTermBase):
@@ -558,21 +615,20 @@ def wrist_rgbd_image(env, sensor_name: str = "wrist_cam") -> torch.Tensor:
 
 
 class marker_view(ManagerTermBase):
-    """Teacher reward for keeping an ArUco marker in the wrist camera's view while approaching, shape (N,).
-
-    ``kind="visible"``: 1 when a marker is visible (:class:`MarkerVisibility`: in the image, facing the camera, not
+    """Teacher reward for keeping an ArUco marker in the wrist camera's view while approaching, shape (N,):
+    ``visible_weight`` x (1 when a marker is visible (:class:`MarkerVisibility`: in the image, facing the camera, not
     hidden by a finger) with all corners at least ``edge_margin_px`` inside the 640x480 image, 0.5 when visible
-    closer to the edge, else 0. ``kind="lost"``: 1 while no marker has been visible for more than ``lost_time`` [s].
-    Both only during the approach (judge phase APPROACH) and farther than ``min_distance`` [m] from the grasp point:
-    in the last centimeters the fingers may hide the markers, and the student has its last reading then. The real
-    robot's marker readings come from this camera, so a teacher that keeps them in view gives the deployable
-    student (and the VLA data) fewer gaps.
-    """
+    closer to the edge) - ``lost_weight`` while no marker has been visible for more than ``lost_time`` [s]. Only
+    during the approach (judge phase APPROACH) and farther than ``min_distance`` [m] from the grasp point: in the last
+    centimeters the fingers may hide the markers, and the student has its last reading then. The real robot reads
+    the drone pose from this camera, so a teacher that keeps the markers in view gives the deployable student (and
+    the VLA data) fewer gaps. Use with weight 1 (the weights are parameters, so the visibility is computed once)."""
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
         self.vis = MarkerVisibility(env)
         self._lost = torch.zeros(env.num_envs, device=env.device)
+        self.visible_rate = torch.zeros((), device=env.device)
 
     def reset(self, env_ids=None):
         self._lost[slice(None) if env_ids is None else env_ids] = 0.0
@@ -580,7 +636,8 @@ class marker_view(ManagerTermBase):
     def __call__(
         self,
         env,
-        kind: str = "visible",
+        visible_weight: float = 0.25,
+        lost_weight: float = 0.5,
         min_distance: float = 0.05,
         lost_time: float = 0.2,
         edge_margin_px: float = 20.0,
@@ -601,10 +658,10 @@ class marker_view(ManagerTermBase):
         any_visible = visible.any(-1)
         self._lost = torch.where(any_visible, torch.zeros_like(self._lost), self._lost + env.step_dt)
         gate = (get_judge(env).phase == APPROACH) & (tcp_in_grasp_frame(env).norm(dim=-1) > min_distance)
-        if kind == "lost":
-            return ((self._lost > lost_time) & gate).float()
+        self.visible_rate = any_visible[gate].float().mean() if gate.any() else self.visible_rate
         score = torch.where((visible & inside).any(-1), 1.0, torch.where(any_visible, 0.5, 0.0))
-        return score * gate.float()
+        lost = (self._lost > lost_time).float()
+        return (visible_weight * score - lost_weight * lost) * gate.float()
 
 
 # --- image noise for the image student (ranges from ViserDex Table XV and the D435 depth model; to be replaced by
