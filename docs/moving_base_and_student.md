@@ -388,3 +388,19 @@ MLP + FK + 입력 10스텝, 1500 it, 256회 × seed 1·2 평균, mid hover
 - **Stewart 이미지 학생 `is3`** (선생 try28s, 256 env, 실제 배치 512, 잡음 커리큘럼, 3000 it): 잡음 없음 88.3 / 82.8 / 60.9,
   최대 잡음 68.8 / 61.7 / 42.2 (128회, seed 1, 새 조건). 커리큘럼은 성공률 EMA ≥ 0.8에서만 올라가는데 학습 성공률이 75 % 근처라
   잡음 단계가 0.19까지만 오름 → 다음에는 기준을 낮추거나(0.7) 더 길게, 범위는 실제 D435i로
+
+## 14. 앞으로 할 것: NuRec 실제 장소 배경 (사용자 요청 2026-11-26)
+NuRec(NVIDIA Neural Reconstruction): 실제 장소 사진 → COLMAP(카메라 자세) → 3DGUT(`nv-tlabs/3dgrut`, 3D Gaussian) → USDZ →
+Isaac Sim 배경(`OmniNuRecVolumeAPI`). 카메라 이미지에만 영향(이미지 학생, VLA 녹화). 드론·로봇은 기존 USD, NuRec은 배경만.
+- **👤 촬영 준비**: 실험 장소에서 사진 200~500장 또는 천천히 찍은 영상(JPEG, HEIC 아님), 이웃 사진 60~80 % 겹침, **로봇 작업 높이
+  (0.5~1.5 m)에서 위를 올려다보는 장면 위주**(손목 카메라는 위를 봄: 배경은 천장·조명·벽 위쪽), 흐림 없이(천천히/삼각대, 노출·초점
+  고정), 촬영 중 장면·조명 고정, **크기 기준 물체**(ArUco 보드·줄자)와 **로봇 base 위치 표시** 함께 촬영, (선택) 조명 조건별 추가 촬영
+- 함께 받을 정보: 기준 물체 실제 크기, 로봇 base 위치·방향, 드론 높이
+- **재구성**: COLMAP(PINHOLE / SIMPLE_PINHOLE) → 3DGUT(`apps/colmap_3dgut_mcmc.yaml`, Linux, CUDA 11.8, GCC ≤ 11) →
+  `export_usdz.enabled=true`, `apply_normalizing_transform=true`. **프로젝트 환경과 분리된 별도 환경에 설치(설치 전 사용자 확인)**
+- **프로젝트 연결**: 배경 에셋으로 넣고 기준 물체·로봇 표시로 크기·위치·방향을 로봇 좌표계에 맞춤 → 녹화·이미지 학생 태스크에 배경 옵션
+  (천장·조명 무작위화와 교체/혼합) → Isaac RTX 렌더러 NuRec 설정(DLSS, 노이즈 제거; G1 locomanipulation SDG 예제와 같은 방식) →
+  시뮬레이션 손목 이미지와 실제 D435i 이미지 비교
+- 주의: 조명이 장면에 구워짐(조명 무작위화 효과 감소 → 조명별 촬영), 렌더링 비용(이미지 학생 256 env에서 확인 필요), 물이 움직이는
+  바다·야외(WAM-V)는 재구성이 어려움, NuRec USD 형식은 아직 표준 아님(할 때 최신 문서 확인)
+- 참고: NVIDIA 블로그 "Reconstruct a Scene in NVIDIA Isaac Sim Using Only a Smartphone", NuRec 문서 docs.nvidia.com/nurec
