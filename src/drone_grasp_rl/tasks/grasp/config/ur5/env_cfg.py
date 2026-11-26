@@ -301,8 +301,13 @@ def _add_student_obs(cfg):
     student.history_length = STUDENT_HISTORY
     student.flatten_history_dim = True
     cfg.observations.student = student
-    # deployable safety rule: near the drone with a marker reading older than 0.2 s, slow down further
+    # deployable safety rule: within 25 cm of the drone (but not the last 5 cm, where the fingers hide the markers) and
+    # before the close command, a marker reading older than 0.2 s slows the arm to 0.3x. Stopping instead, or keeping
+    # the rule while closing, cost success (Stewart ss8b mid / big with marker losses: no rule 78.9 / 57.8, this
+    # 88.3 / 55.5, stop at 0.2 s 77.7 / 48.4); without losses it changes nothing (89.8 / 71.9)
     cfg.actions.arm_action.stale_marker_age = 0.2
+    cfg.actions.arm_action.stale_min_distance = 0.05
+    cfg.actions.arm_action.stale_before_close = True
 
 
 @configclass

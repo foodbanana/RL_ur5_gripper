@@ -137,6 +137,9 @@ class InterpolatedRelativeJointPositionAction(ActionTerm):
             if self.cfg.stale_marker_age is not None and marker is not None:
                 # safety: near the drone with an old marker reading (marker lost), move slower still
                 stale = (marker._age > self.cfg.stale_marker_age)[:, None] & (distance < self.cfg.slow_distance)
+                stale &= distance > self.cfg.stale_min_distance  # the fingers hide the markers right at the grasp
+                if self.cfg.stale_before_close:
+                    stale &= ~self._env.action_manager.get_term("gripper_action").closing[:, None]
                 scale = torch.where(stale, scale * self.cfg.stale_scale, scale)
             if self.cfg.slow_mode == "relative":
                 step = self._limit_relative_speed(step, self.cfg.max_relative_speed * scale)
@@ -265,6 +268,12 @@ class InterpolatedRelativeJointPositionActionCfg(ActionTermCfg):
 
     stale_scale: float = 0.3
     """Extra slowdown factor while the marker reading is stale (``stale_marker_age``)."""
+
+    stale_min_distance: float = 0.0
+    """The stale rule applies only farther than this from the grasp point [m] (closer, the fingers hide the markers)."""
+
+    stale_before_close: bool = False
+    """The stale rule applies only before the gripper close command (while closing the arm must follow the drone)."""
 
     hold_after_grasp: bool = False
     """Freeze the goal once the grasp judge has the grasp."""
