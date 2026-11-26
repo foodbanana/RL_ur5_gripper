@@ -404,3 +404,23 @@ Isaac Sim 배경(`OmniNuRecVolumeAPI`). 카메라 이미지에만 영향(이미�
 - 주의: 조명이 장면에 구워짐(조명 무작위화 효과 감소 → 조명별 촬영), 렌더링 비용(이미지 학생 256 env에서 확인 필요), 물이 움직이는
   바다·야외(WAM-V)는 재구성이 어려움, NuRec USD 형식은 아직 표준 아님(할 때 최신 문서 확인)
 - 참고: NVIDIA 블로그 "Reconstruct a Scene in NVIDIA Isaac Sim Using Only a Smartphone", NuRec 문서 docs.nvidia.com/nurec
+
+## 15. 분석: Stewart 다리 힘 PhysX vs Newton, 팔이 드론을 칠 때 (2026-11-26)
+하나의 articulation(UR5 + Stewart), big 움직임·팔 정지 / 정지 플랫폼·팔을 드론 쪽으로 움직임, env 4개
+| 값 (big, 6개 다리 합) | PhysX | Newton |
+|---|---|---|
+| Isaac Lab `applied_torque` (PD 식 추정: kp·(목표−위치) + kd·(0−속도)) | 554 ± 1542 N (−2350 ~ 4372) | 587 ± 375 N |
+| 실제 관절 힘 (joint wrench 센서 / PhysX `dof_projected_joint_forces`) | 74 ± 12 N (**덜 나옴**) | 551 ± 148 N |
+| 다리가 판을 위로 미는 순힘 (실제) | 62 N | 467 ± 121 N |
+| 판 + 팔을 지탱하는 데 필요한 힘 m(g + a) | 418 ± 7 N | 419 ± 6 N |
+| 다리 위치 추종 오차 | 1.9 mm | 1.6 mm |
+- **이전에 본 "다리 힘이 PhysX와 Newton에서 크게 다름(RMS 500~1000 N)"은 측정값 문제**: 비교한 값이 `applied_torque`(Isaac Lab이 PD 식으로
+  계산한 추정치)로, 솔버가 실제로 낸 힘이 아님. 다리 강성 2e5 N/m, 감쇠 5e3 N·s/m라 1~2 mm, 0.1 m/s 차이도 수백 N이 되고, 닫힌 고리에서
+  다리마다 오차 방향이 달라 서로 상쇄되는 큰 값이 나옴. 실제 움직임은 두 엔진이 거의 같음(판 추종 오차 RMS 3.1 / 2.95 mm)
+- **PhysX의 관절 힘 API는 닫힌 고리 다리에 못 씀**: 고리를 articulation 밖 구면 조인트로 닫은 다리 1~5는 7~9 N, 트리 안 조인트인 다리 0만
+  31 N → articulation 밖 조인트를 지나는 힘이 빠지는 것으로 보임(합 74 N ≪ 필요 418 N)
+- Newton 센서 값은 물리적으로 맞음(순힘 467 N ≈ 필요 419 N + 막대 무게). 다리끼리 미는 내부 힘 평균 83 N(부드러운 고리 구속)
+- **팔이 드론을 칠 때 다리 힘 튐**: 이전에 본 것은 삭제한 한 방향 연결 구조에서였고, 에피소드 리셋(다리 상태 재설정) 직전·직후였음.
+  지금 구조에서 약한 접촉(드론 1.5~3.4 mm/스텝 밀림)에서는 두 엔진 모두 튐 없음. 강한 충돌은 시험하지 않음
+- 영향: RL·데이터(PhysX)는 영향 없음. Stewart 다리 하중이 필요하면(실물 액추에이터 선정 등) `applied_torque`와 PhysX 관절 힘 API는 쓰지 말고
+  Newton joint wrench 센서나 역동역학으로 계산
