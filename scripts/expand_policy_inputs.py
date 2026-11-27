@@ -13,7 +13,8 @@ rate in the first updates, and the policy stopped approaching the drone within 1
 Usage (from the repository root):
 
     uv run python scripts/expand_policy_inputs.py --checkpoint logs/.../model_12691.pt \\
-        --out logs/.../model_12691_teacher.pt --old_policy_dim 30 --new_policy_dim 52 --std 0.3
+        --out logs/.../model_12691_teacher.pt --old_policy_dim 30 --new_policy_dim 52 --std 0.3 \\
+        --new_stats <mean/std of the new entries>.pt
     # then train with --checkpoint <out> (the optimizer state is kept)
 """
 
@@ -27,11 +28,22 @@ parser.add_argument("--out", required=True)
 parser.add_argument("--old_policy_dim", type=int, required=True)
 parser.add_argument("--new_policy_dim", type=int, required=True)
 parser.add_argument("--std", type=float, default=None, help="Reset the action noise std to this value.")
+parser.add_argument(
+    "--new_stats",
+    type=str,
+    default=None,
+    help="Torch file {'mean': (k,), 'std': (k,)} of the new entries, measured in the task (recommended).",
+)
 args = parser.parse_args()
 
 
-def insert_inputs(state: dict, prefix: str, at: int, count: int):
-    """Insert ``count`` zero-weight inputs at column ``at`` of ``prefix``'s first layer and normalizer."""
+def insert_inputs(state: dict, prefix: str, at: int, count: int, stats: dict | None = None):
+    """Insert ``count`` zero-weight inputs at column ``at`` of ``prefix``'s first layer and normalizer.
+
+    The normalizer of a long-trained checkpoint has seen ~1e9 samples, so it practically no longer adapts to the new
+    entries: without ``stats`` they stay at mean 0 / std 1, and new entries much smaller than 1 are nearly invisible
+    to the network (the Stewart future-pose baseline B1 learned almost nothing from them). Pass the measured stats.
+    """
     weight = state[f"{prefix}mlp.0.weight"]
     zeros = torch.zeros(weight.shape[0], count, dtype=weight.dtype)
     state[f"{prefix}mlp.0.weight"] = torch.cat([weight[:, :at], zeros, weight[:, at:]], dim=1)
@@ -40,6 +52,9 @@ def insert_inputs(state: dict, prefix: str, at: int, count: int):
         if name in state:
             old = state[name]
             new = torch.full((old.shape[0], count), fill, dtype=old.dtype)
+            if stats is not None:
+                value = {"_mean": stats["mean"], "_var": stats["std"] ** 2, "_std": stats["std"]}[key]
+                new[:] = value.to(old.dtype)
             state[name] = torch.cat([old[:, :at], new, old[:, at:]], dim=1)
     print(f"[expand] {prefix}first layer {tuple(weight.shape)} -> {tuple(state[f'{prefix}mlp.0.weight'].shape)}")
 
@@ -49,8 +64,11 @@ def main():
     count = args.new_policy_dim - args.old_policy_dim
     actor, critic = ckpt["actor_state_dict"], ckpt["critic_state_dict"]
     assert actor["mlp.0.weight"].shape[1] == args.old_policy_dim, "checkpoint actor input does not match"
-    insert_inputs(actor, "", args.old_policy_dim, count)
-    insert_inputs(critic, "", args.old_policy_dim, count)
+    stats = torch.load(args.new_stats) if args.new_stats else None
+    if stats is None:
+        print("[expand] warning: no --new_stats, the new entries get mean 0 / std 1 in the (frozen) normalizer")
+    insert_inputs(actor, "", args.old_policy_dim, count, stats)
+    insert_inputs(critic, "", args.old_policy_dim, count, stats)
     if args.std is not None:
         old_std = actor["distribution.std_param"].clone()
         actor["distribution.std_param"].fill_(args.std)
