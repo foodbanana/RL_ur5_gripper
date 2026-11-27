@@ -538,3 +538,17 @@ class UR5GraspStewartPredictedFutureStudentEnvCfg(UR5GraspStewartFutureStudentEn
         self.observations.student.base_future = ObsTerm(
             func=mdp.stewart_predicted_future, params={"model_path": str(BASE_MOTION_PREDICTOR)}
         )
+
+
+@configclass
+class UR5GraspStewartPredictedFutureOnlyStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
+    """Baseline (deployable student): the Stewart marker student plus the learned predictor's future platform poses
+    (``mdp.stewart_predicted_future``); the teacher is the plain Stewart teacher (no future input, e.g. ``try28s``)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        from isaaclab.managers import ObservationTermCfg as ObsTerm
+
+        self.observations.student.base_future = ObsTerm(
+            func=mdp.stewart_predicted_future, params={"model_path": str(BASE_MOTION_PREDICTOR)}
+        )
