@@ -13,6 +13,9 @@ __all__ = [
     "ramp_base_motion",
     "stewart_fk_state",
     "stewart_future_pose",
+    "stewart_predicted_future",
+    "base_motion_features",
+    "BaseMotionPredictor",
     "FUTURE_HORIZONS",
     "HOVER_PRESETS",
     "DroneHoverController",
@@ -76,15 +79,18 @@ from .actions import (
 )
 from .base_motion import (
     FUTURE_HORIZONS,
+    BaseMotionPredictor,
     HuskyMotion,
     HuskyMotionCfg,
     StewartMotion,
     StewartMotionCfg,
     base_imu,
+    base_motion_features,
     base_state,
     ramp_base_motion,
     stewart_fk_state,
     stewart_future_pose,
+    stewart_predicted_future,
 )
 from .curriculums import ramp_reward_weight
 from .drone_control import HOVER_PRESETS, DroneHoverController, DroneHoverControllerCfg, drone_target_pos_b

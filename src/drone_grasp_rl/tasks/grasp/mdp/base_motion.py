@@ -227,6 +227,9 @@ class base_imu(ManagerTermBase):
         super().__init__(cfg, env)
         self._prev = torch.zeros(env.num_envs, 3, device=env.device)
         self._valid = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        self.last = torch.zeros(env.num_envs, 6, device=env.device)
+        """Last reading (for :func:`base_motion_features`; the last constructed IMU term registers itself)."""
+        env.__dict__["_drone_grasp_imu_term"] = self
 
     def reset(self, env_ids: Sequence[int] | None = None):
         self._valid[_to_index(env_ids, self.device)] = False
@@ -247,7 +250,8 @@ class base_imu(ManagerTermBase):
         gravity = torch.tensor(env.sim.cfg.gravity, device=env.device)
         f_b = math_utils.quat_apply_inverse(quat, acc - gravity)
         w_b = math_utils.quat_apply_inverse(quat, base_ang_vel_w(asset))
-        return torch.cat([w_b + gyro_std * torch.randn_like(w_b), f_b + accel_std * torch.randn_like(f_b)], dim=-1)
+        self.last = torch.cat([w_b + gyro_std * torch.randn_like(w_b), f_b + accel_std * torch.randn_like(f_b)], dim=-1)
+        return self.last
 
 
 class ramp_base_motion(ManagerTermBase):
@@ -333,6 +337,7 @@ class stewart_fk_state(ManagerTermBase):
         self.plate_lin_vel_w = torch.zeros(env.num_envs, 3, device=env.device)
         self.plate_ang_vel_w = torch.zeros(env.num_envs, 3, device=env.device)
         self._rot_prev = torch.eye(3, device=env.device).repeat(env.num_envs, 1, 1)
+        self.rate = torch.zeros(env.num_envs, 6, device=env.device)
         env.__dict__["_drone_grasp_fk_term"] = self
 
     def reset(self, env_ids: Sequence[int] | None = None):
@@ -365,6 +370,7 @@ class stewart_fk_state(ManagerTermBase):
         self._rot_prev = rot
         self._prev = self._pose.clone()
         self._valid[:] = True
+        self.rate = rate
         return torch.cat([self._pose, rate], dim=-1)
 
 
@@ -416,3 +422,69 @@ def stewart_future_pose(
         delta[:, 3:] = math_utils.wrap_to_pi(delta[:, 3:])
         out.append(delta)
     return torch.cat(out, dim=-1)
+
+
+def base_motion_features(env: ManagerBasedEnv) -> torch.Tensor:
+    """Deployable per-step input of the base-motion predictor, shape (N, 18): the Stewart FK pose and rates
+    (:class:`stewart_fk_state`, x5 like the student's ``stewart_fk``) and the base IMU (:class:`base_imu`, specific
+    force minus 9.81 on z). Read after those terms ran this step (they register themselves on the env)."""
+    fk = env.__dict__["_drone_grasp_fk_term"]
+    imu = env.__dict__["_drone_grasp_imu_term"].last.clone()
+    imu[:, 5] -= 9.81
+    return torch.cat([5.0 * fk._pose, 5.0 * fk.rate, imu], dim=-1)
+
+
+class BaseMotionPredictor(torch.nn.Module):
+    """MLP: the last ``history`` steps of :func:`base_motion_features` -> the future pose deltas of
+    :func:`stewart_future_pose` (x5, the student's ``base_future`` units), as a correction of the constant-velocity
+    extrapolation of the last FK rate. Trained by
+    ``scripts/train_base_motion_predictor.py`` on data of ``scripts/collect_base_motion.py``."""
+
+    def __init__(self, history: int, features: int = 18, outputs: int = 30, hidden: tuple[int, ...] = (512, 256)):
+        super().__init__()
+        self.history, self.features = history, features
+        # constant-velocity extrapolation of the last FK rate (features 6:12, x5) as the base the network corrects
+        self.register_buffer("horizons", torch.tensor(FUTURE_HORIZONS).repeat_interleave(6))
+        self.register_buffer("in_mean", torch.zeros(features))
+        self.register_buffer("in_std", torch.ones(features))
+        self.register_buffer("out_std", torch.ones(outputs))
+        layers, dim = [], history * features
+        for h in hidden:
+            layers += [torch.nn.Linear(dim, h), torch.nn.ELU()]
+            dim = h
+        layers.append(torch.nn.Linear(dim, outputs))
+        self.net = torch.nn.Sequential(*layers)
+
+    def forward(self, window: torch.Tensor) -> torch.Tensor:
+        """``window`` (B, history, features), oldest first -> (B, outputs)."""
+        x = (window - self.in_mean) / self.in_std
+        const_vel = window[:, -1, 6:12].repeat(1, len(FUTURE_HORIZONS)) * self.horizons
+        return const_vel + self.net(x.flatten(1)) * self.out_std
+
+
+class stewart_predicted_future(ManagerTermBase):
+    """Deployable counterpart of :func:`stewart_future_pose` (``source="fk"``, x5): a trained
+    :class:`BaseMotionPredictor` (``model_path``, frozen) predicts the future platform pose deltas from the last
+    steps of the FK and IMU (:func:`base_motion_features`). After a reset the history is padded with the first
+    reading. Place it after the ``stewart_fk`` and ``base_imu`` terms of the group (they must run first)."""
+
+    def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        state = torch.load(cfg.params["model_path"], map_location=env.device, weights_only=False)
+        self.model = BaseMotionPredictor(**state["config"]).to(env.device)
+        self.model.load_state_dict(state["model"])
+        self.model.eval()
+        self._buf = torch.zeros(env.num_envs, self.model.history, self.model.features, device=env.device)
+        self._fresh = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+
+    def reset(self, env_ids: Sequence[int] | None = None):
+        self._fresh[_to_index(env_ids, self.device)] = True
+
+    def __call__(self, env: ManagerBasedEnv, model_path: str) -> torch.Tensor:
+        f = base_motion_features(env)
+        self._buf = torch.roll(self._buf, -1, dims=1)
+        self._buf[:, -1] = f
+        self._buf[self._fresh] = f[self._fresh, None, :]
+        self._fresh[:] = False
+        with torch.no_grad():
+            return self.model(self._buf)

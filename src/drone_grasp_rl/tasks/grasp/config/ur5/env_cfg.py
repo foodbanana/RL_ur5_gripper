@@ -5,6 +5,8 @@
 
 """UR5 + RH-P12-RN(A) drone grasp environment, starting from ``under_drone`` below the drone."""
 
+from pathlib import Path
+
 from isaaclab.assets import ArticulationCfg
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import SceneEntityCfg
@@ -516,4 +518,23 @@ class UR5GraspStewartFutureStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
         )
         self.observations.student.base_future = ObsTerm(
             func=mdp.stewart_future_pose, params={"source": "fk"}, scale=5.0
+        )
+
+
+BASE_MOTION_PREDICTOR = Path(__file__).resolve().parents[6] / "outputs" / "base_motion" / "predictor_h60.pt"
+"""Trained base-motion predictor (``scripts/train_base_motion_predictor.py``; local training output, not in git)."""
+
+
+@configclass
+class UR5GraspStewartPredictedFutureStudentEnvCfg(UR5GraspStewartFutureStudentEnvCfg):
+    """Baseline (deployable student): :class:`UR5GraspStewartFutureStudentEnvCfg` whose future platform poses come
+    from a learned predictor on the last 2 s of FK and IMU readings (``mdp.stewart_predicted_future``) instead of the
+    exact command. The teacher keeps the exact future."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        from isaaclab.managers import ObservationTermCfg as ObsTerm
+
+        self.observations.student.base_future = ObsTerm(
+            func=mdp.stewart_predicted_future, params={"model_path": str(BASE_MOTION_PREDICTOR)}
         )
