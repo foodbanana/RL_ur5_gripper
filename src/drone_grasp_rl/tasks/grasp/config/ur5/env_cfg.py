@@ -485,3 +485,35 @@ class UR5GraspStewartImageStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         _setup_image_student(self)
+
+
+@configclass
+class UR5GraspStewartFutureEnvCfg(UR5GraspStewartEnvCfg):
+    """Baseline (teacher): :class:`UR5GraspStewartEnvCfg` whose policy also knows the platform's future poses exactly
+    (``mdp.stewart_future_pose``: commanded pose at 0.1 / 0.2 / 0.3 / 0.5 / 1.0 s minus the current plate pose, 30
+    entries appended at the end of the policy group, scaled to about unit size)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        from isaaclab.managers import ObservationTermCfg as ObsTerm
+
+        self.observations.policy.base_future = ObsTerm(
+            func=mdp.stewart_future_pose, params={"source": "true"}, scale=5.0
+        )
+
+
+@configclass
+class UR5GraspStewartFutureStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
+    """Baseline (student): the Stewart marker student plus the exact future platform poses relative to its FK pose
+    (a perfect predictor), distilled from the :class:`UR5GraspStewartFutureEnvCfg` teacher."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        from isaaclab.managers import ObservationTermCfg as ObsTerm
+
+        self.observations.policy.base_future = ObsTerm(
+            func=mdp.stewart_future_pose, params={"source": "true"}, scale=5.0
+        )
+        self.observations.student.base_future = ObsTerm(
+            func=mdp.stewart_future_pose, params={"source": "fk"}, scale=5.0
+        )

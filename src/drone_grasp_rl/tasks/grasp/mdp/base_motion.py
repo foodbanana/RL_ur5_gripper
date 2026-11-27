@@ -366,3 +366,53 @@ class stewart_fk_state(ManagerTermBase):
         self._prev = self._pose.clone()
         self._valid[:] = True
         return torch.cat([self._pose, rate], dim=-1)
+
+
+FUTURE_HORIZONS = (0.1, 0.2, 0.3, 0.5, 1.0)
+"""Future times [s] of the platform pose given to a policy by :func:`stewart_future_pose`."""
+
+
+def _rpy_from_rotation(rot: torch.Tensor) -> torch.Tensor:
+    """Roll, pitch, yaw of R = Rz(yaw) Ry(pitch) Rx(roll) (the platform's convention, ``assets/stewart.py``)."""
+    roll = torch.atan2(rot[:, 2, 1], rot[:, 2, 2])
+    pitch = -torch.asin(rot[:, 2, 0].clamp(-1.0, 1.0))
+    yaw = torch.atan2(rot[:, 1, 0], rot[:, 0, 0])
+    return torch.stack([roll, pitch, yaw], dim=-1)
+
+
+def stewart_future_pose(
+    env: ManagerBasedEnv,
+    horizons: tuple[float, ...] = FUTURE_HORIZONS,
+    source: str = "true",
+    asset_name: str = "robot",
+    motion_term: str = "base_motion",
+) -> torch.Tensor:
+    """Where the Stewart top plate will be: the commanded pose at ``t + h`` for each horizon minus the plate's current
+    pose (x, y, z [m], roll, pitch, yaw [rad] from the center pose), shape (N, 6 x len(horizons)).
+
+    The platform's motion is a known sine command (:class:`StewartMotion`), so its future is exact in simulation: the
+    baseline of a policy that knows the future base motion (a perfect predictor). ``source`` is the current pose:
+    ``"true"`` (the simulated plate, teacher) or ``"fk"`` (the leg encoders' forward kinematics,
+    :class:`stewart_fk_state`, what the real robot knows).
+    """
+    term = env.action_manager.get_term(motion_term)
+    if source == "fk":
+        now = env.__dict__["_drone_grasp_fk_term"]._pose
+    else:
+        robot = env.scene[asset_name]
+        plate = robot.body_names.index("top_plate")
+        base = robot.body_names.index("base_plate")
+        pp = robot.data.body_link_pose_w.torch[:, plate]
+        bp = robot.data.body_link_pose_w.torch[:, base]
+        r_b = math_utils.matrix_from_quat(bp[:, 3:7])
+        pos = math_utils.quat_apply_inverse(bp[:, 3:7], pp[:, :3] - bp[:, :3])
+        pos = pos - torch.tensor([0.0, 0.0, st.HEIGHT], device=env.device)
+        rot = r_b.transpose(1, 2) @ math_utils.matrix_from_quat(pp[:, 3:7])
+        now = torch.cat([pos, _rpy_from_rotation(rot)], dim=-1)
+    out = []
+    for h in horizons:
+        future = term.motion.pose(term._time + h) * term.amplitude_scale
+        delta = future - now
+        delta[:, 3:] = math_utils.wrap_to_pi(delta[:, 3:])
+        out.append(delta)
+    return torch.cat(out, dim=-1)

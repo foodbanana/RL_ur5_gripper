@@ -12,6 +12,8 @@ __all__ = [
     "base_state",
     "ramp_base_motion",
     "stewart_fk_state",
+    "stewart_future_pose",
+    "FUTURE_HORIZONS",
     "HOVER_PRESETS",
     "DroneHoverController",
     "DroneHoverControllerCfg",
@@ -73,6 +75,7 @@ from .actions import (
     ProfiledBinaryJointPositionActionCfg,
 )
 from .base_motion import (
+    FUTURE_HORIZONS,
     HuskyMotion,
     HuskyMotionCfg,
     StewartMotion,
@@ -81,6 +84,7 @@ from .base_motion import (
     base_state,
     ramp_base_motion,
     stewart_fk_state,
+    stewart_future_pose,
 )
 from .curriculums import ramp_reward_weight
 from .drone_control import HOVER_PRESETS, DroneHoverController, DroneHoverControllerCfg, drone_target_pos_b
