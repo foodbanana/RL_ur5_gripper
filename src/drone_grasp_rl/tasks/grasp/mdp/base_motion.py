@@ -121,7 +121,8 @@ class StewartMotionCfg(ActionTermCfg):
     """[s] fade-in after each reset (the data collection repo: 5 s). Each reset draws a new random phase, so the
     platform is in full motion, at a random point of it, after this time; with 5 s the grasp was over first."""
     replay_file: str | None = None
-    """Replay a recorded roll / pitch / yaw sequence (``scripts/build_replay_motion.py``) instead of the sine motion.
+    """Replay a recorded roll / pitch / yaw sequence (``scripts/build_replay_motion.py``, e.g.
+    ``assets/stewart.py`` ``POHANG00_REPLAY``) instead of the sine motion.
     The preset scale then multiplies the recording (``"big"`` = 1.0 = the recorded size)."""
     replay_split: str = "all"
     """``"train"`` / ``"test"`` (every 5th 60 s block of the recording) / ``"all"``."""

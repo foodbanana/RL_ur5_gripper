@@ -13,13 +13,14 @@ Z-Y-X Euler angles of the body FRD frame in NED, yaw unwrapped). Steps:
 3. Check the inverse kinematics (leg lengths and speeds within the platform's limits) and save float32 ``rpy`` (T, 3)
    [rad], ``fs_hz`` and the recording's ``zone`` labels.
 
-The Pohang Canal Dataset is CC BY-NC 4.0 (non-commercial, attribution): the output stays in ``outputs/`` (not in git).
+The Pohang Canal Dataset was recorded by the user's lab (use permitted); the output is a repo asset
+(``assets/data/base_motion/``, git LFS) so other PCs need no copy of the source data.
 
 Usage (from the repository root, no simulator needed):
 
     uv run --no-sync python scripts/build_replay_motion.py \\
         --src ~/moving_base_prediction/data/pohang/processed/pohang00.npz \\
-        --out outputs/base_motion/replay/pohang00_rpy.npz
+        --out src/drone_grasp_rl/assets/data/base_motion/pohang00_rpy.npz
 """
 
 import argparse

@@ -134,6 +134,9 @@ class SineMotion:
         return (self.pose(t + dt) - self.pose(t - dt)) / (2 * dt)
 
 
+POHANG00_REPLAY = DRONE_GRASP_RL_ASSETS_DIR / "base_motion" / "pohang00_rpy.npz"
+"""Pohang canal sequence 00 (the user's lab's data), roll / pitch / yaw for :class:`ReplayMotion`
+(``scripts/build_replay_motion.py``)."""
 REPLAY_BLOCK_S = 60.0
 """[s] blocks of a replayed recording; every ``REPLAY_TEST_EVERY``-th block is the test split (the rest: train)."""
 REPLAY_TEST_EVERY = 5
