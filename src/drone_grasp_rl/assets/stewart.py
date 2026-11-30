@@ -134,6 +134,71 @@ class SineMotion:
         return (self.pose(t + dt) - self.pose(t - dt)) / (2 * dt)
 
 
+REPLAY_BLOCK_S = 60.0
+"""[s] blocks of a replayed recording; every ``REPLAY_TEST_EVERY``-th block is the test split (the rest: train)."""
+REPLAY_TEST_EVERY = 5
+
+
+class ReplayMotion:
+    """Top-plate pose command replaying a recorded roll / pitch / yaw [rad] sequence
+    (``scripts/build_replay_motion.py``: a real ship's motion, here the Pohang canal data), translations zero.
+
+    Each reset starts every environment at a random point of the recording whose next ``window`` seconds lie inside
+    the chosen ``split`` (``"train"``, ``"test"``: every 5th 60 s block, or ``"all"``); ``ramp(t) * scale`` fades the
+    motion in as for :class:`SineMotion`.
+    """
+
+    def __init__(
+        self,
+        num_envs: int,
+        device,
+        file: str,
+        split: str = "all",
+        window: float = 15.0,
+        ramp_time: float = RAMP_TIME,
+        generator: torch.Generator | None = None,
+    ):
+        import numpy as np
+
+        data = np.load(file)
+        self.fs = float(data["fs_hz"])
+        self.rpy = torch.tensor(data["rpy"], dtype=torch.float32, device=device)  # (T, 3)
+        n_t = self.rpy.shape[0]
+        block = (torch.arange(n_t, device=device) / (REPLAY_BLOCK_S * self.fs)).long()
+        in_split = {
+            "all": torch.ones(n_t, dtype=torch.bool, device=device),
+            "test": block % REPLAY_TEST_EVERY == REPLAY_TEST_EVERY - 1,
+            "train": block % REPLAY_TEST_EVERY != REPLAY_TEST_EVERY - 1,
+        }[split]
+        w = int(window * self.fs)
+        # starts whose whole window is in the split: no excluded sample in [k, k + w]
+        bad = torch.cumsum((~in_split).int(), 0)
+        bad = torch.cat([torch.zeros(1, dtype=bad.dtype, device=device), bad])
+        k = torch.arange(max(n_t - w, 1), device=device)
+        self._starts = k[(bad[k + w] - bad[k]) == 0]
+        assert self._starts.numel() > 0, f"no {window} s window in the {split} split of {file}"
+        self.n, self.device, self.gen, self.ramp_time = num_envs, device, generator, ramp_time
+        self.scale = torch.zeros(num_envs, device=device)
+        self.start = torch.zeros(num_envs, device=device)
+
+    def reset(self, env_ids: torch.Tensor, scale: torch.Tensor):
+        pick = torch.randint(0, self._starts.numel(), (len(env_ids),), device=self.device, generator=self.gen)
+        self.start[env_ids] = self._starts[pick].float()
+        self.scale[env_ids] = scale
+
+    def pose(self, t: torch.Tensor) -> torch.Tensor:
+        """Pose command (N, 6) at time t (N,) [s] since the reset (linear interpolation of the recording)."""
+        x = (self.start + t * self.fs).clamp(0, self.rpy.shape[0] - 1.001)
+        i = x.floor().long()
+        f = (x - i)[:, None]
+        rpy = (1 - f) * self.rpy[i] + f * self.rpy[i + 1]
+        s = (ramp(t, self.ramp_time) * self.scale)[:, None]
+        return torch.cat([torch.zeros_like(rpy), s * rpy], dim=-1)
+
+    def velocity(self, t: torch.Tensor, dt: float = 1e-3) -> torch.Tensor:
+        return (self.pose(t + dt) - self.pose(t - dt)) / (2 * dt)
+
+
 def forward_kinematics(
     lengths: torch.Tensor, b: torch.Tensor, p: torch.Tensor, guess: torch.Tensor | None = None, iterations: int = 4
 ) -> torch.Tensor:

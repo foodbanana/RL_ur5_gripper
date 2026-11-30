@@ -57,7 +57,13 @@ class StewartMotion(ActionTerm):
         self._preset_probs = weights / weights.sum()
         self._preset_scale = torch.tensor([st.MOTION_PRESETS[k] for k in self.preset_names], device=dev)
         self._preset_index = torch.zeros(n, dtype=torch.long, device=dev)
-        self.motion = st.SineMotion(n, dev, ramp_time=cfg.ramp_time)
+        if cfg.replay_file is None:
+            self.motion = st.SineMotion(n, dev, ramp_time=cfg.ramp_time)
+        else:  # a recorded ship motion (roll, pitch, yaw), e.g. the Pohang canal data
+            window = env.cfg.episode_length_s + cfg.replay_margin
+            self.motion = st.ReplayMotion(
+                n, dev, cfg.replay_file, split=cfg.replay_split, window=window, ramp_time=cfg.ramp_time
+            )
         self.amplitude_scale = cfg.amplitude_scale
         self._time = torch.zeros(n, device=dev)
         self.command = torch.zeros(n, 6, device=dev)
@@ -114,6 +120,13 @@ class StewartMotionCfg(ActionTermCfg):
     ramp_time: float = 1.0
     """[s] fade-in after each reset (the data collection repo: 5 s). Each reset draws a new random phase, so the
     platform is in full motion, at a random point of it, after this time; with 5 s the grasp was over first."""
+    replay_file: str | None = None
+    """Replay a recorded roll / pitch / yaw sequence (``scripts/build_replay_motion.py``) instead of the sine motion.
+    The preset scale then multiplies the recording (``"big"`` = 1.0 = the recorded size)."""
+    replay_split: str = "all"
+    """``"train"`` / ``"test"`` (every 5th 60 s block of the recording) / ``"all"``."""
+    replay_margin: float = 3.0
+    """[s] recording kept after the episode end (the future-pose horizon reads ahead)."""
 
 
 class HuskyMotion(ActionTerm):

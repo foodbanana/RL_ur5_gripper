@@ -3,7 +3,8 @@
 Runs a policy on a Stewart student task (the arm moves and loads the platform as in the grasp task) and saves, per
 environment and policy step, the deployable predictor input (``mdp.base_motion_features``: FK pose and rates, base
 IMU) and the target (``mdp.stewart_future_pose`` relative to the FK pose, x5: the commanded future platform poses),
-plus the reset flags. Default motion mix and full motion size (the training conditions).
+plus the reset flags. Default motion mix and full motion size (the training conditions); a recorded ship motion with
+``env.actions.base_motion.replay_file=<file> env.actions.base_motion.replay_split=train --base_preset big``.
 
 Usage (from the repository root):
 
@@ -43,6 +44,7 @@ parser.add_argument("--num_envs", type=int, default=512)
 parser.add_argument("--steps", type=int, default=3000, help="Policy steps (30 Hz).")
 parser.add_argument("--student_history", type=int, default=10)
 parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--base_preset", type=str, default=None, help="One motion preset (big = recorded size on replay).")
 parser.add_argument("--out", type=str, required=True)
 add_launcher_args(parser)
 parser.set_defaults(device=None)
@@ -58,6 +60,8 @@ def main():
     env_cfg.scene.num_envs = args_cli.num_envs
     env_cfg.seed = args_cli.seed
     env_cfg.curriculum.base_motion.params["initial"] = 1.0
+    if args_cli.base_preset is not None:
+        env_cfg.actions.base_motion.preset_weights = {args_cli.base_preset: 1.0}
     if hasattr(env_cfg.observations, "student"):
         env_cfg.observations.student.history_length = args_cli.student_history
     if args_cli.device is not None:
