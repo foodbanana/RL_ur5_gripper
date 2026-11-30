@@ -552,3 +552,96 @@ class UR5GraspStewartPredictedFutureOnlyStudentEnvCfg(UR5GraspStewartStudentEnvC
         self.observations.student.base_future = ObsTerm(
             func=mdp.stewart_predicted_future, params={"model_path": str(BASE_MOTION_PREDICTOR)}
         )
+
+
+BASE_MOTION_ENSEMBLE = [
+    str(Path(__file__).resolve().parents[6] / "outputs" / "base_motion" / "ens" / f"mix_s{k}.pt") for k in range(5)
+]
+"""Base-motion predictor ensemble trained on the sine motion and the Pohang00 train split
+(``scripts/train_base_motion_predictor.py --data outputs/base_motion/train.pt outputs/base_motion/pohang00_train.pt
+--seed k``; local training output, not in git): mean = the future tokens, spread = the intercept uncertainty."""
+ATTENTION_HISTORY = 60
+"""Base-motion tokens of the attention structures: the last 2 s at 30 Hz."""
+ATTENTION_DRONE_TOKENS = 10
+"""Marker-reading tokens: the last 10 readings (0.33 s)."""
+
+
+def _setup_attention_obs(cfg, structure: str):
+    """Observation groups of the attention-based students (``docs/attention_grasp_structures.md`` 12), replacing the
+    flat ``student`` group (each stateful term, e.g. the marker model, must exist once: the arm action reads it).
+
+    - ``att_arm`` (A, B): the query, the arm state (joints, gripper, TCP, last action, close command), (N, 24)
+    - ``att_base`` (A): FK pose / rates and base IMU over the last 2 s, (N, 60, 18), oldest first
+    - ``att_future`` (A, B): the predictor ensemble's future platform poses, (N, 30) = 5 x 6
+    - ``att_drone`` (A, B): the last 10 marker readings (position, quaternion, age), (N, 10, 8)
+    - ``att_catch`` (B): the intercept candidates, (N, 10 x 13)
+    - ``bel_arm`` / ``bel_base`` / ``bel_drone`` (C): the same per step without history; ``bel_targets`` (C): the
+      privileged targets of the auxiliary decoders (not an input)
+    Group order matters: the FK, IMU and marker terms run before the predictor and the candidates.
+    """
+    import copy
+
+    from isaaclab.managers import ObservationGroupCfg as ObsGroup
+    from isaaclab.managers import ObservationTermCfg as ObsTerm
+
+    stu = cfg.observations.student
+
+    def group(terms: dict, history: int = 0, corrupt: bool = True) -> ObsGroup:
+        g = ObsGroup()
+        for name, term in terms.items():
+            setattr(g, name, copy.deepcopy(term))
+        g.enable_corruption = corrupt
+        g.concatenate_terms = True
+        if history:
+            g.history_length = history
+            g.flatten_history_dim = False
+        return g
+
+    arm = {k: getattr(stu, k) for k in ("arm_joint_pos", "arm_joint_vel", "gripper_pos", "tcp_pos", "actions")}
+    arm["gripper_closing"] = stu.gripper_closing
+    base = {"stewart_fk": stu.stewart_fk, "base_imu": stu.base_imu}
+    future = {"base_future": ObsTerm(func=mdp.stewart_predicted_future, params={"model_path": BASE_MOTION_ENSEMBLE})}
+    drone = {"drone_pose": stu.drone_pose}
+    obs = cfg.observations
+    obs.student = None
+    if structure in ("A", "B"):
+        obs.att_arm = group(arm)
+        obs.att_base = group(base, history=ATTENTION_HISTORY)
+        obs.att_future = group(future)
+        obs.att_drone = group(drone, history=ATTENTION_DRONE_TOKENS)
+        if structure == "B":
+            obs.att_catch = group({"candidates": ObsTerm(func=mdp.intercept_candidates, params={"source": "marker"})})
+    elif structure == "C":
+        obs.bel_arm = group(arm)
+        obs.bel_base = group(base)
+        obs.bel_drone = group(drone)
+        obs.bel_targets = group({"targets": ObsTerm(func=mdp.belief_targets)}, corrupt=False)
+    else:
+        raise ValueError(f"unknown attention structure {structure}")
+
+
+@configclass
+class UR5GraspStewartAttnAStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
+    """Structure A student (state-query cross-attention over base-motion time tokens and marker-reading tokens)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _setup_attention_obs(self, "A")
+
+
+@configclass
+class UR5GraspStewartAttnBStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
+    """Structure B student (intercept-point candidates attention, plus the marker-reading tokens)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _setup_attention_obs(self, "B")
+
+
+@configclass
+class UR5GraspStewartAttnCStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
+    """Structure C student (GRU belief encoder with a gate and auxiliary decoders)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _setup_attention_obs(self, "C")

@@ -21,7 +21,13 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-ap.add_argument("--data", default=None, help="Training data (collect_base_motion.py); omit with --eval_model.")
+ap.add_argument(
+    "--data",
+    nargs="*",
+    default=None,
+    help="Training data (collect_base_motion.py, same steps); omit with --eval_model.",
+)
+ap.add_argument("--seed", type=int, default=0, help="Initialization / shuffling seed (ensemble members).")
 ap.add_argument("--out", default=None)
 ap.add_argument("--test_data", nargs="*", default=[], help="Held-out data files to report on (e.g. another split).")
 ap.add_argument("--eval_model", default=None, help="Only evaluate this trained predictor on --test_data.")
@@ -51,8 +57,12 @@ def rmse(err):
 
 
 def load(path):
-    """Features, targets, episode start index per step and the usable samples (env, t) of a data file."""
-    d = torch.load(path)
+    """Features, targets, episode start index per step and the usable samples (env, t) of data files (a path or a
+    list, concatenated along the environments; all with the same number of steps)."""
+    ds = [torch.load(p) for p in ([path] if isinstance(path, str) else path)]
+    d = {"step_dt": ds[0]["step_dt"]}
+    for key in ("features", "targets", "fresh"):
+        d[key] = torch.cat([x[key] for x in ds], dim=0)
     feats, targets, fresh = d["features"].to(DEV), d["targets"].to(DEV), d["fresh"].to(DEV)
     n, steps, _ = feats.shape
     # fresh[k] marks that step k is a new episode's first reading
@@ -114,11 +124,13 @@ def main():
         model.load_state_dict(state["model"])
         model.eval()
     else:
+        torch.manual_seed(args.seed)
         feats, targets, start_index, usable = load(args.data)
         n, steps, nf = feats.shape
-        n_val = max(1, int(n * args.val_frac))
         env_ids, t_ids = usable.nonzero(as_tuple=True)
-        train = env_ids >= n_val
+        # validation: every 1 / val_frac-th environment (each data file contributes)
+        val_every = max(2, round(1.0 / args.val_frac))
+        train = env_ids % val_every != 0
         tr_e, tr_t, va_e, va_t = env_ids[train], t_ids[train], env_ids[~train], t_ids[~train]
         print(f"[pred] {n} envs x {steps} steps, train {tr_e.numel()} / val {va_e.numel()}, history {args.history}")
         model = BaseMotionPredictor(history=args.history, features=nf).to(DEV)

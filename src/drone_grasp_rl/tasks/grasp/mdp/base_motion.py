@@ -489,25 +489,41 @@ class stewart_predicted_future(ManagerTermBase):
     """Deployable counterpart of :func:`stewart_future_pose` (``source="fk"``, x5): a trained
     :class:`BaseMotionPredictor` (``model_path``, frozen) predicts the future platform pose deltas from the last
     steps of the FK and IMU (:func:`base_motion_features`). After a reset the history is padded with the first
-    reading. Place it after the ``stewart_fk`` and ``base_imu`` terms of the group (they must run first)."""
+    reading. Place it after the ``stewart_fk`` and ``base_imu`` terms of the group (they must run first).
+
+    ``model_path`` may be a list (an ensemble): the output is the members' mean and ``std`` (N, 30) their spread,
+    the prediction uncertainty of the intercept candidates (:func:`drone_grasp_rl.tasks.grasp.mdp.intercept`). The
+    last constructed term registers itself on the env (``_drone_grasp_predictor_term``)."""
 
     def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
         super().__init__(cfg, env)
-        state = torch.load(cfg.params["model_path"], map_location=env.device, weights_only=False)
-        self.model = BaseMotionPredictor(**state["config"]).to(env.device)
-        self.model.load_state_dict(state["model"])
-        self.model.eval()
+        paths = cfg.params["model_path"]
+        paths = [paths] if isinstance(paths, str) else list(paths)
+        self.models = []
+        for path in paths:
+            state = torch.load(path, map_location=env.device, weights_only=False)
+            model = BaseMotionPredictor(**state["config"]).to(env.device)
+            model.load_state_dict(state["model"])
+            model.eval()
+            self.models.append(model)
+        self.model = self.models[0]
         self._buf = torch.zeros(env.num_envs, self.model.history, self.model.features, device=env.device)
         self._fresh = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+        self.mean = torch.zeros(env.num_envs, 30, device=env.device)
+        self.std = torch.zeros(env.num_envs, 30, device=env.device)
+        env.__dict__["_drone_grasp_predictor_term"] = self
 
     def reset(self, env_ids: Sequence[int] | None = None):
         self._fresh[_to_index(env_ids, self.device)] = True
 
-    def __call__(self, env: ManagerBasedEnv, model_path: str) -> torch.Tensor:
+    def __call__(self, env: ManagerBasedEnv, model_path: str | list[str]) -> torch.Tensor:
         f = base_motion_features(env)
         self._buf = torch.roll(self._buf, -1, dims=1)
         self._buf[:, -1] = f
         self._buf[self._fresh] = f[self._fresh, None, :]
         self._fresh[:] = False
         with torch.no_grad():
-            return self.model(self._buf)
+            out = torch.stack([m(self._buf) for m in self.models])
+        self.mean = out.mean(0)
+        self.std = out.std(0) if len(self.models) > 1 else torch.zeros_like(self.mean)
+        return self.mean

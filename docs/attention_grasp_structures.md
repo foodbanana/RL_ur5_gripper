@@ -1,6 +1,6 @@
 # Attention 기반 드론 잡기 정책 구조와 base 움직임 예측 (설계안)
 
-작성일: 2026-11-30 · 상태: **설계안, 구현·학습 전** · 관련: [moving_base_and_student.md](moving_base_and_student.md) 17절(미래 정보 기준선),
+작성일: 2026-11-30 · 상태: **구현 완료(15절), 학습 전** · 관련: [moving_base_and_student.md](moving_base_and_student.md) 17절(미래 정보 기준선),
 `~/moving_base_prediction`(사용자 레포: 선박 운동 예측기 비교)
 
 목적: 움직이는 base(Stewart, 나중에 배) 위의 UR5가 떠 있는 드론을 아래에서 잡는 정책에 **attention 기반 encoder**와 **base 움직임 정보
@@ -517,3 +517,56 @@ GRU 1층(256)은 CPU 30 Hz로 충분. 주의: GRU가 학습한 움직임 리듬�
 - **주의**: attention 가중치는 정책이 무엇을 참고했는지를 보여 줄 뿐 완전한 인과 설명은 아님 → attention이 큰 토큰을 가렸을 때
   성능이 떨어지는지 보는 **가리기 실험(masking)**을 함께 넣어 주장을 강하게 함(예: A에서 미래 토큰만 가리기, B에서 α_k 최대 후보 가리기,
   C에서 gate를 1 또는 0으로 고정).
+
+## 15. 구현 (2026-11-30, 코드와 짧은 동작 확인만, 학습 전)
+
+### 파일
+| 파일 | 내용 |
+|---|---|
+| `src/drone_grasp_rl/rl/models.py` | `TokenAttentionModel`(A·B 공통: query 그룹 정규화 → Linear + LayerNorm → q, 토큰 그룹마다 1D CNN(길이 유지) 또는 MLP + τ, 블록마다 LayerNorm + MHA(d 64, head 16), MLP head), `BeliefModel`(C: 입력 encoder 3개 → GRU 256 → gate 결합 z_drone + z_base → MLP head, 보조 decoder 2개). 마지막 attention(`last_attention`, head 평균)·gate(`last_gate`)·보조 출력(`aux_out`) 보관 |
+| `src/drone_grasp_rl/rl/algorithms.py` | `BeliefDistillation`: RSL-RL 증류 + 보조 손실(드론 복원, 미래 base 예측), 정답은 관측 그룹 `bel_targets` |
+| `tasks/grasp/mdp/intercept.py` | `intercept_candidates`(B 후보 생성기, τ_k = 0.1 … 1.0 s 10개 × 13 특징, `source="marker"` 실물용 / `"true"` 선생용), `belief_targets`(C 보조 정답 36) |
+| `tasks/grasp/mdp/base_motion.py` | `stewart_predicted_future`: 예측기 앙상블(경로 목록) → 평균 + 퍼짐(`std`, B의 불확실성) |
+| `config/ur5/env_cfg.py` | `_setup_attention_obs`, `UR5GraspStewartAttn{A,B,C}StudentEnvCfg`, `BASE_MOTION_ENSEMBLE` |
+| `config/ur5/agents/rsl_rl_attention_cfg.py` | 모델·알고리즘 설정 클래스, `Attn{A,B,C}DistillationRunnerCfg`(0단계 증류), `Attn{A,B}PPORunnerCfg`(2단계 PPO) |
+| `scripts/record_attention.py` | attention·gate·보조 예측 기록(npz)과 heat map(PNG), `--plot_only`로 다시 그리기 |
+| `scripts/train_base_motion_predictor.py` | `--data` 여러 개(사인파 + Pohang), `--seed`(앙상블) |
+
+### 관측 그룹 (학생 = 실물용, 기존 평평한 `student` 그룹 대신)
+| 그룹 | 모양 | 구조 |
+|---|---|---|
+| `att_arm` / `bel_arm` | (N, 24) | A·B query / C 입력 |
+| `att_base` | (N, 60, 18) 오래된 것 먼저 | A |
+| `att_future` | (N, 30) = 5 × 6 | A(B는 후보 생성에 사용) |
+| `att_drone` | (N, 10, 8) | A·B |
+| `att_catch` | (N, 130) = 10 × 13 | B |
+| `bel_base` / `bel_drone` | (N, 18) / (N, 8) | C |
+| `bel_targets` | (N, 36) | C 보조 정답(입력 아님) |
+
+- 앙상블 예측기: `outputs/base_motion/ens/mix_s{0..4}.pt`(git 밖). 사인파 `train.pt` + Pohang `pohang00_train.pt`로 seed 5개 학습. Pohang test
+  roll / pitch / yaw skill 0.3 s 0.71 / 0.56 / 0.64(Pohang만으로 학습한 것과 같은 수준). 멤버 사이 차이가 작아 불확실성 특징은 작게 나옴
+- 설계와 다른 점: B의 후보는 0.1 … 1.0 s 10개(예측기 시점 0.1 / 0.2 / 0.3 / 0.5 / 1.0 s를 선형 보간), 도달 거리는 TCP 기준 약 1.0 m
+- 확인한 것: 토큰 순서(마지막 = 지금), 세 구조 증류 3 iteration, A·B PPO 2 iteration, 평가 스크립트(C의 GRU 리셋 포함), heat map 그림
+- 아직 안 한 것: 1단계 특권 정보 선생(attention), C의 PPO, actor·critic encoder 공유, JIT/ONNX 내보내기
+
+### 명령 (드론 잡기 레포 폴더에서)
+```bash
+T28=logs/rsl_rl/drone_grasp_ur5/2026-11-25_13-08-35_try28s_stewart_markerview/model_44088.pt
+# 0단계: 증류 (S = A, B, C), 사인파 + Pohang을 섞으려면 replay 설정을 별도로
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl_rl \
+  --task DroneGraspRl-Grasp-UR5-Stewart-AttnA-Student --num_envs 1024 --max_iterations 1500 --checkpoint $T28 \
+  env.curriculum.base_motion.params.initial=1.0 env.observations.att_drone.drone_pose.params.blackout_rate=0.0 \
+  agent.run_name=attnA_s42
+# 2단계: PPO 이어서 학습 (A, B)
+uv run --no-sync python scripts/student_to_ppo.py --student <증류 run>/model_1499.pt --teacher $T28 \
+  --out <증류 run>/model_1499_ppo.pt --std 0.1
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl_rl \
+  --task DroneGraspRl-Grasp-UR5-Stewart-AttnA-Student --agent rsl_rl_attention_ppo_cfg_entry_point \
+  --checkpoint <증류 run>/model_1499_ppo.pt --no-resume_optimizer_state ...
+# 평가 (--student_history는 쓰지 않음)
+uv run --extra isaacsim python scripts/eval_policy.py --task DroneGraspRl-Grasp-UR5-Stewart-AttnA-Student \
+  --agent rsl_rl_distillation_cfg_entry_point --checkpoint <run>/model_1499.pt --num_envs 256 --base_preset big
+# heat map
+uv run --extra isaacsim python scripts/record_attention.py --task DroneGraspRl-Grasp-UR5-Stewart-AttnA-Student \
+  --checkpoint <run>/model_1499.pt --steps 720 --out outputs/attention/attnA --plot
+```

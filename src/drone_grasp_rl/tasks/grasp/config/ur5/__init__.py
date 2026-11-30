@@ -184,3 +184,18 @@ gym.register(
         "rsl_rl_student_ppo_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:StudentPPORunnerCfg",
     },
 )
+for _s in ("A", "B", "C"):
+    _kwargs = {
+        "env_cfg_entry_point": f"{__name__}.env_cfg:UR5GraspStewartAttn{_s}StudentEnvCfg",
+        "default_agent": "rsl_rl",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_attention_cfg:Attn{_s}DistillationRunnerCfg",
+        "rsl_rl_distillation_cfg_entry_point": f"{agents.__name__}.rsl_rl_attention_cfg:Attn{_s}DistillationRunnerCfg",
+    }
+    if _s != "C":  # stage 2 PPO (the recurrent C is distillation only for now)
+        _kwargs["rsl_rl_attention_ppo_cfg_entry_point"] = f"{agents.__name__}.rsl_rl_attention_cfg:Attn{_s}PPORunnerCfg"
+    gym.register(
+        id=f"DroneGraspRl-Grasp-UR5-Stewart-Attn{_s}-Student",
+        entry_point="isaaclab.envs:ManagerBasedRLEnv",
+        disable_env_checker=True,
+        kwargs=_kwargs,
+    )
