@@ -501,3 +501,37 @@ Isaac Sim 배경(`OmniNuRecVolumeAPI`). 카메라 이미지에만 영향(이미�
   따라 하기 더 어려운 것으로 보임
 - 학습 seed 사이 차이 1~7 %p → 학생 비교는 학습 seed 2개 이상으로
 - 사용자 RL 구조의 비교 기준: `ss8b`(미래 없음) 69.3 / 55.9, B4(학습 예측기) 79.7 / 65.7 (big)
+
+
+## 18. Pohang 실제 배 움직임 재생 (2026-11-30)
+- `ReplayMotion`(`assets/stewart.py`): 기록된 roll·pitch·yaw를 윗판에서 재생(병진 0). 리셋마다 기록의 임의 지점에서 시작하고,
+  60 s 블록 5개 중 1개를 test, 나머지를 train으로 씀. `env.actions.base_motion.replay_file=<npz> replay_split=train|test`,
+  preset `big` = 기록 크기 그대로
+- 데이터: Pohang00(사용자 연구실 데이터, 37 분, 100 Hz), `scripts/build_replay_motion.py`로 변환 → `assets/data/base_motion/pohang00_rpy.npz`(LFS).
+  FRD → FLU(roll 그대로, pitch·yaw 부호 반대), roll·pitch는 30 s 이동평균(배의 정적 기울기), yaw는 10 s 이동평균(조타·선회) 제거.
+  heave·병진은 쓰지 않음(기록 정확도 낮음)
+- 크기: roll std 0.71° / p99 2.98° / 최대 7.2°, pitch 0.33 / 1.19 / 2.6°, yaw 1.30 / 5.95 / 11.4°. 다리 0.98~1.18 m, 속도 ≤ 0.18 m/s.
+  윗판 추종 오차 최대 0.18°
+- 주의: yaw 이동평균 제거는 선회 구간에서 되돌아가는 움직임을 일부 만듦(잡는 동안 배는 직진한다고 가정)
+
+### 사인파로만 학습한 정책의 Pohang test 성공률 (mid hover, 256회 × seed 0·1, 학생은 학습 seed 2개 평균)
+| 정책 | 긴 공백 없음 | 기본 조건(공백 1 %) |
+|---|---|---|
+| 선생 `try28s` | 97.1 | – |
+| `ss8b`(미래 없음) | 93.3 | 83.4 |
+| **B4**(MLP 예측기, 사인파로 학습) | **94.4** | **88.6** |
+- Pohang 각도가 사인파 big보다 작아서 잘 잡음. 공백이 있으면 B4가 +5.2 %p. 실패는 대부분 드론 밀림(기본 조건 `ss8b` 54·67회 → B4 37·41회)
+
+### 예측기 정확도, Pohang test (B4 학생이 잡기 하는 중의 FK·IMU, roll / pitch / yaw skill = 1 − RMSE / RMSE_persistence)
+| lead | 사인파로 학습한 MLP | **Pohang train으로 학습한 MLP** | 등속 외삽 |
+|---|---|---|---|
+| 0.1 s | 0.65 / 0.57 / 0.52 | **0.83 / 0.74 / 0.74** | 0.66 / 0.48 / 0.47 |
+| 0.2 s | 0.54 / 0.42 / 0.36 | **0.77 / 0.65 / 0.69** | 0.55 / 0.35 / 0.42 |
+| 0.3 s | 0.42 / 0.24 / 0.19 | **0.70 / 0.56 / 0.62** | 0.41 / 0.16 / 0.34 |
+| 0.5 s | 0.17 / −0.11 / −0.07 | **0.58 / 0.39 / 0.49** | 0.10 / −0.25 / 0.18 |
+| 1.0 s | −0.39 / −0.95 / −0.05 | **0.46 / 0.22 / 0.31** | −0.70 / −1.46 / −0.19 |
+- **사인파로 학습한 예측기는 실제 배 움직임에서 0.5 s 이후 persistence보다 나쁨**(사용자 레포 Gazebo의 "쉬운 데이터 착시"와 같음)
+- Pohang으로 학습하면 모든 lead에서 양수. RMSE 0.3 s roll 0.15°, pitch 0.10°, yaw 0.08°. 같은 train 구간 검증보다 test가 낮음(0.3 s roll 0.79 → 0.70)
+- 사용자 레포의 Pohang AR 계열(≤ 0.5 s 3채널 평균 약 0.78)과는 분할·yaw 정의·입력(여기는 FK·IMU 30 Hz)이 달라 직접 비교 불가 →
+  `docs/attention_grasp_structures.md` 7절의 후보(AR·하이브리드 등)를 같은 데이터로 비교할 것
+- 파일: `outputs/base_motion/pohang00_{train,test}.pt`(수집), `outputs/base_motion/predictor_pohang00_h60.pt`
