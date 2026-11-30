@@ -137,6 +137,8 @@ class SineMotion:
 POHANG00_REPLAY = DRONE_GRASP_RL_ASSETS_DIR / "base_motion" / "pohang00_rpy.npz"
 """Pohang canal sequence 00 (the user's lab's data), roll / pitch / yaw for :class:`ReplayMotion`
 (``scripts/build_replay_motion.py``)."""
+POHANG_ZONES = ("pier", "canal", "inner_port", "outer_port", "near_coastal", "unknown")
+"""Zone labels of the Pohang canal data (``zone`` of the replay file): calm canal / ports, wave-driven near coast."""
 REPLAY_BLOCK_S = 60.0
 """[s] blocks of a replayed recording; every ``REPLAY_TEST_EVERY``-th block is the test split (the rest: train)."""
 REPLAY_TEST_EVERY = 5
@@ -147,8 +149,8 @@ class ReplayMotion:
     (``scripts/build_replay_motion.py``: a real ship's motion, here the Pohang canal data), translations zero.
 
     Each reset starts every environment at a random point of the recording whose next ``window`` seconds lie inside
-    the chosen ``split`` (``"train"``, ``"test"``: every 5th 60 s block, or ``"all"``); ``ramp(t) * scale`` fades the
-    motion in as for :class:`SineMotion`.
+    the chosen ``split`` (``"train"``, ``"test"``: every 5th 60 s block, or ``"all"``) and, if given, the chosen
+    ``zones`` (:data:`POHANG_ZONES`); ``ramp(t) * scale`` fades the motion in as for :class:`SineMotion`.
     """
 
     def __init__(
@@ -158,6 +160,7 @@ class ReplayMotion:
         file: str,
         split: str = "all",
         window: float = 15.0,
+        zones: tuple[str, ...] | None = None,
         ramp_time: float = RAMP_TIME,
         generator: torch.Generator | None = None,
     ):
@@ -173,13 +176,21 @@ class ReplayMotion:
             "test": block % REPLAY_TEST_EVERY == REPLAY_TEST_EVERY - 1,
             "train": block % REPLAY_TEST_EVERY != REPLAY_TEST_EVERY - 1,
         }[split]
+        if isinstance(zones, str):  # a command-line override may arrive as "[a,b]" or "a,b"
+            zones = tuple(z.strip(" '\"") for z in zones.strip("[]").split(",") if z.strip())
+        if zones is not None:  # only windows inside these zones of the recording (POHANG_ZONES)
+            unknown = [z for z in zones if z not in POHANG_ZONES]
+            assert not unknown, f"unknown replay zones {unknown}, expected some of {POHANG_ZONES}"
+            zone = torch.tensor(data["zone"].astype("int64"), device=device)
+            ids = torch.tensor([POHANG_ZONES.index(z) for z in zones], device=device)
+            in_split &= torch.isin(zone, ids)
         w = int(window * self.fs)
         # starts whose whole window is in the split: no excluded sample in [k, k + w]
         bad = torch.cumsum((~in_split).int(), 0)
         bad = torch.cat([torch.zeros(1, dtype=bad.dtype, device=device), bad])
         k = torch.arange(max(n_t - w, 1), device=device)
         self._starts = k[(bad[k + w] - bad[k]) == 0]
-        assert self._starts.numel() > 0, f"no {window} s window in the {split} split of {file}"
+        assert self._starts.numel() > 0, f"no {window} s window in the {split} split / zones {zones} of {file}"
         self.n, self.device, self.gen, self.ramp_time = num_envs, device, generator, ramp_time
         self.scale = torch.zeros(num_envs, device=device)
         self.start = torch.zeros(num_envs, device=device)

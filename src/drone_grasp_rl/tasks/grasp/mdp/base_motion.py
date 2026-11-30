@@ -62,7 +62,13 @@ class StewartMotion(ActionTerm):
         else:  # a recorded ship motion (roll, pitch, yaw), e.g. the Pohang canal data
             window = env.cfg.episode_length_s + cfg.replay_margin
             self.motion = st.ReplayMotion(
-                n, dev, cfg.replay_file, split=cfg.replay_split, window=window, ramp_time=cfg.ramp_time
+                n,
+                dev,
+                cfg.replay_file,
+                split=cfg.replay_split,
+                window=window,
+                ramp_time=cfg.ramp_time,
+                zones=cfg.replay_zones,
             )
         self.amplitude_scale = cfg.amplitude_scale
         self._time = torch.zeros(n, device=dev)
@@ -126,6 +132,9 @@ class StewartMotionCfg(ActionTermCfg):
     The preset scale then multiplies the recording (``"big"`` = 1.0 = the recorded size)."""
     replay_split: str = "all"
     """``"train"`` / ``"test"`` (every 5th 60 s block of the recording) / ``"all"``."""
+    replay_zones: list[str] | None = None
+    """Only these zones of the recording (``assets/stewart.py`` ``POHANG_ZONES``, e.g. ``["near_coastal"]`` for the
+    wave-driven coast, ``["canal", "inner_port"]`` for calm water); ``None``: all."""
     replay_margin: float = 3.0
     """[s] recording kept after the episode end (the future-pose horizon reads ahead)."""
 
