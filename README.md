@@ -123,6 +123,7 @@ features (`rerun`, `wandb`, `skrl`, ...), pass the matching extra from `pyprojec
 | `DroneGraspRl-Grasp-UR5-Student` | + a deployable `student` observation (ArUco marker drone pose); distillation (`rsl_rl_distillation_cfg_entry_point`) and RL fine-tuning (`rsl_rl_student_ppo_cfg_entry_point`) |
 
 Design notes (Korean): [docs/moving_base_and_student.md](docs/moving_base_and_student.md),
+[docs/attention_grasp_structures.md](docs/attention_grasp_structures.md) (attention policy structures, plan),
 [docs/marker_study.md](docs/marker_study.md).
 
 <br>
