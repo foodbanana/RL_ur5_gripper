@@ -570,3 +570,120 @@ uv run --extra isaacsim python scripts/eval_policy.py --task DroneGraspRl-Grasp-
 uv run --extra isaacsim python scripts/record_attention.py --task DroneGraspRl-Grasp-UR5-Stewart-AttnA-Student \
   --checkpoint <run>/model_1499.pt --steps 720 --out outputs/attention/attnA --plot
 ```
+
+## 16. 0단계 결과 (2026-12-01): 증류한 A·B·C, 예측기 비교, 연속 Stewart
+
+### 16.1 학습
+- 세 구조 모두 선생 `try28s`(`model_44088.pt`)를 1500 iteration 증류. num_envs 1024, 사인파(small·mid·big 섞음), 처음부터 움직임 크기 1,
+  학습 중 긴 마커 공백 없음. 학습 seed 42·7.
+- **C 첫 학습 실패와 수정**: RSL-RL 증류는 truncated BPTT 창(`gradient_length`)의 손실을 **더해서** 역전파한다. 창 12에서 손실이 커져
+  매번 gradient clipping에 걸렸고(iteration마다 4번 갱신, lr 1e-4) 성공률이 거의 오르지 않았다.
+  - 수정: 손실을 창 길이로 나눠 평균(`BeliefDistillation.update`), 창 6, lr 5e-4, epoch 4, `max_grad_norm` 1.0, Huber 손실.
+  - 수정 후(v2)는 A와 비슷한 속도로 학습. 실패한 첫 run(`attnC_s42`)은 버림.
+
+| run | behavior loss(끝) | 학습 중 성공률 |
+|---|---|---|
+| A s42 / s7 | 0.197 / 0.203 | 0.45 / 0.48 |
+| B s42 / s7 | 0.205 / 0.211 | – / 0.45 |
+| C v2 s42 / s7 | 0.240 / 0.268 | 0.40 / 0.44 |
+| (B4, MLP) | 0.164 | – |
+
+### 16.2 평가 (성공률 %, 가림 없음 / 기본)
+- mid hover, 256회 × 평가 seed 2개 × 학습 seed 2개 평균.
+- 사인파는 `--base_preset small|mid|big`, Pohang은 `--base_preset big --base_amplitude 1|3`, `replay_split=test`.
+- B4·`ss8b`는 `--student_history 10`. 사인파 값은 2절 표, Pohang 값은 이번 평가.
+
+| 학생 | small | mid | big | Pohang ×1 | Pohang ×3 |
+|---|---|---|---|---|---|
+| A | 91.3 / 86.2 | 86.0 / 79.6 | 59.1 / 50.2 | 93.9 / 85.9 | 83.5 / 75.1 |
+| **B** | **94.7** / 82.8 | 90.2 / 79.7 | 62.9 / 52.2 | **95.6** / 85.7 | **88.5** / 77.0 |
+| C v2 | 87.2 / 84.0 | 85.0 / 79.5 | 64.4 / 54.8 | 88.9 / 82.7 | 81.2 / 75.9 |
+| B4 (MLP) | 94.0 / **87.8** | **92.5 / 85.2** | **79.7 / 65.7** | 94.3 / **88.6** | 84.8 / **79.5** |
+| `ss8b` (MLP) | 90.5 / 83.6 | 88.1 / 80.3 | 69.3 / 55.9 | 93.3 / 83.4 | 81.2 / 73.7 |
+
+- **Pohang ×3 가림 없음에서 B가 가장 좋다**: B 88.3 / 88.7(학습 seed 42 / 7) vs B4 84.6 / 85.0. 두 seed 모두 +3.5 %p 이상.
+- **사인파 big에서는 A·B·C 모두 B4보다 15~20 %p 낮다.** 실패의 대부분은 드론을 밀어냄(`drone_knocked`).
+  - 증류 손실이 B4보다 높아(0.20 vs 0.164) 선생을 덜 따라 한 것으로 보인다.
+  - 다음 후보: 증류를 더 길게, 또는 논문 방식의 2단계 PPO(8절).
+- 긴 마커 공백(기본 조건)에서는 MLP B4가 여전히 가장 강하다. C(GRU 기억)는 가림 없음과 기본 조건의 차이가 가장 작지만(big 9.6 %p), 전체 수준이 낮다.
+- Pohang 진폭이 작다:
+  - roll / pitch 표준편차 0.7° / 0.3°(near_coastal 1.19° / 0.41°), 사인파 big은 roll 6°.
+  - 그래서 ×3도 평가했다. ×3까지는 IK 다리 길이 범위 안이고, ×4부터 넘는다.
+
+### 16.3 해석 그림 (`scripts/record_attention.py`, 학습 seed 42, 사인파 big)
+그림: `outputs/attention/attn{A,B,C}/attention_env0_ep1.png`(git 밖). 기록의 첫 에피소드(`ep0`)는 시뮬레이터 시작 직후의 짧은 구간이라 제외.
+- **A**:
+  - base 블록은 대부분 **미래 +1.0 s 토큰**을 본다.
+  - 에피소드 초반에는 리셋 순간의 기록을 따라가는 대각선이 보인다: 시작 기준 자세를 기준점처럼 쓴다. 연속 Stewart(16.5)에서는 이 기준점이 없으므로 확인 필요.
+  - 마커 블록은 닫기 전에는 가장 새 측정을 보고, 측정이 끊기면 마지막 실제 측정을 따라간다.
+- **B**:
+  - 후보 중 **τ = 0.1 s**에 가장 모이고, 0.2~0.4 s도 본다.
+  - 마커 블록은 A와 같다.
+- **C**:
+  - 보조 예측(+0.3 s 윗판 높이 변화)은 실제와 위상이 맞고 진폭은 약 60 %.
+  - 측정 공백이 끝나고 새 측정이 오는 순간 gate 패턴이 한꺼번에 바뀐다.
+- 정책 입력에 이미지가 없으므로 이미지 위 heat map은 없다. 화면 위에 보일 수 있는 것은 B의 후보점(3D) 투영(14.2 ④). 넓게 퍼진 heat map에는
+  - 촘촘한 3D 후보 격자(논문 높이 지도와 같은 방식) 또는
+  - 손목 카메라 이미지 patch 토큰이 필요하다(재학습).
+
+### 16.4 예측기 비교 (7절 1단계, `scripts/compare_base_predictors.py`, RL 없음)
+- 지표: skill = 1 − RMSE / RMSE(persistence), roll·pitch, 모든 lead 평균.
+- 학습: 사인파 + Pohang train. 평가: Pohang test(과 진폭 ×3, ×5 복사본).
+
+| 후보 | Pohang ×1 | ×5 | 비고 |
+|---|---|---|---|
+| **MLP 앙상블(지금 사용)** | **0.636** | **0.608** | 사인파 0.949. 0.3 s roll / pitch +0.75 / +0.62 |
+| 등속 + GRU 잔차 | 0.64 | 0.40 | 진폭이 커지면 나빠짐 |
+| 등속 + TCN 잔차 | 0.63 | 0.56 | |
+| 하이브리드 AR + 선형 | 0.605 | 0.605 | 진폭에 무관 |
+| 이동 창 AR / RLS-AR / 다중 사인 | 0.53 / 0.14 / 0.05 | | 에피소드가 짧아(창 ≤ 5 s) 적응형이 약함 |
+| 사인파만 / Pohang만 학습한 MLP | 1.0 s에서 음수 / 사인파에서 크게 실패 | | 두 데이터를 섞어야 함 |
+
+- 앙상블 퍼짐은 실제 오차보다 작다. 2σ 안에 드는 오차가 37~71 %뿐이어서, B의 불확실성 특징으로 쓰려면 약 2.5~3배 보정이 필요하다.
+- **연속 Stewart 데이터에서 다시 비교**(16.5, Pohang test 연속, 평가 샘플은 움직임 시작 뒤 10 s 이상):
+
+| 후보 | 연속 ×1 | 연속 ×3 | 1.0 s roll / pitch |
+|---|---|---|---|
+| 이동 창 AR(20 s) | 0.611 | 0.611 | 0.48 / **0.34** |
+| 이동 창 AR(5 s, 같은 샘플) | 0.582 | 0.582 | 0.38 / 0.26 |
+| RLS-AR | 0.578 | 0.619 | 0.43 / 0.30 |
+| 등속 + TCN 잔차 | **0.648** | 0.591 | 0.54 / 0.26 |
+| **MLP 앙상블(과거 2 s)** | 0.644 | **0.625** | **0.56** / 0.25 |
+
+  - 과거가 길어지면 적응형(AR·RLS)이 크게 좋아진다. RLS-AR은 에피소드 단위 0.14에서 연속 0.58로 올랐고, 진폭에도 무관하다.
+  - 평균으로는 MLP 앙상블이 여전히 최고다. 1.0 s pitch는 AR이 낫다 → 다음 후보: MLP 입력에 긴 창 AR 예측을 더한 하이브리드.
+
+### 16.5 연속 Stewart 움직임 (옵션, 기본 꺼짐)
+배는 잡기 시도 사이에 멈추지 않는다. 지금은 리셋마다 윗판이 중앙 자세로 돌아가 새 움직임을 시작하므로, 기록이 최대 한 에피소드(≤ 12 s)다.
+- 켜기: `env.actions.base_motion.continuous=True`(`StewartMotionCfg`). 바꾸는 것은 명령 궤적뿐이고 FK·IK는 그대로다.
+- 리셋 때는 팔·그리퍼·드론만 초기화한다.
+  - `mdp.reset_scene_keep_base`가 Stewart 관절 상태를 유지한다.
+  - 명령 궤적이 이어진다.
+  - FK·IMU·예측기 입력 창, 그리고 `continuous_keep_obs` 항목(`stewart_fk`, `base_imu`, `base_future`)의 관측 history는 리셋하지 않는다.
+- 같은 움직임을 `continuous_segment_s`(기본 30 s)보다 오래 쓰게 되는 리셋에서 새 움직임(preset, 사인 위상 / 재생 시작점)으로 바꾼다.
+  - 바꿀 때는 `ramp_time` 동안 이전 움직임을 줄이고 새 움직임을 키운다(`StewartMotion.command_at`, 정확한 미래 `stewart_future_pose`도 같은 식).
+  - Pohang test 구간은 60 s 블록이므로 `continuous_segment_s + replay_margin` ≤ 60 s.
+- 확인(env 4개, 에피소드 2 s, big):
+  - 리셋 순간의 스텝당 명령·FK 변화가 평소와 같다(사인파·Pohang). 움직임을 바꾸는 순간에도 튀지 않고, `att_base` history가 유지된다.
+  - 꺼짐(기본)은 이전과 같이 리셋 때 0.10~0.15씩 중앙 자세로 점프한다.
+- 함께 고친 것: `ReplayMotion`이 기록 끝을 넘는 시간에서 범위 밖을 읽던 문제(float32에서 `T − 1.001`이 `T − 1`로 반올림). 기존 평가 창은 기록 끝에 닿지 않아 영향 없음.
+- `scripts/collect_base_motion.py`는 연속 모드에서 움직임이 바뀌는 순간만 `fresh`로 표시한다. 연속 데이터 수집 명령:
+
+```bash
+B4=logs/rsl_rl/drone_grasp_ur5_student/2026-11-28_02-12-59_b4_t28s_predfuture/model_1499.pt
+RP="env.actions.base_motion.replay_file=$PWD/src/drone_grasp_rl/assets/data/base_motion/pohang00_rpy.npz \
+  env.actions.base_motion.continuous=True env.actions.base_motion.continuous_segment_s=50.0"
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/collect_base_motion.py \
+  --task DroneGraspRl-Grasp-UR5-Stewart-PredFutureOnly-Student --checkpoint $B4 --num_envs 256 --steps 1500 --seed 4 \
+  --base_preset big --out outputs/base_motion/pohang00_cont_test.pt $RP env.actions.base_motion.replay_split=test
+uv run --no-sync python scripts/compare_base_predictors.py \
+  --train outputs/base_motion/train.pt outputs/base_motion/pohang00_cont_train.pt \
+  --test pohang_cont=outputs/base_motion/pohang00_cont_test.pt --amplify 3 --test_min_history 300 --ar_window 600 \
+  --out outputs/base_motion/compare_cont
+```
+
+### 16.6 다음 (결정 필요)
+1. 학습된 A·B·B4를 연속 모드로 평가(학습 없음). A가 리셋 기준점 없이도 되는지 확인.
+2. B의 2단계 PPO(사인파 + Pohang 섞기, 연속 모드), 또는 증류를 더 길게. 사인파 big의 차이를 줄이는 것이 목표.
+3. 예측기: MLP + 긴 창 AR 하이브리드, 앙상블 σ 보정.
+4. B 후보점을 손목 카메라 화면에 attention 색으로 투영(학습 없음). 넓은 heat map은 촘촘한 후보 격자 또는 이미지 patch 토큰(재학습).
