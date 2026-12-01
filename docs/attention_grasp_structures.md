@@ -782,7 +782,7 @@ critic: 특권 정보 MLP (지금과 같음)
 ### 20.2 G attention 영상 (`scripts/render_attention_overlay.py`, 학습 seed 42, 사인파 big)
 - `outputs/attention_overlay/attnG_wrist.mp4`, `attnG_scene.mp4`(git 밖). 270점을 손목 카메라 화면과 바깥 시점에 attention 크기(빨강·크기)로 그림.
 - 접근 중에는 점들이 화면에 넓게 퍼지고 가장 큰 attention이 평균(1/270 ≈ 0.004)의 약 3배(0.011~0.012)라서 B(10점)보다 고르게 본다.
-  닫기 직전에는 드론 아래 τ = 0.1~0.3 s 격자 쪽에 큰 점이 모인다.
+  드론에 가까워지면 큰 점이 짧은 τ(0.1~0.3 s) 격자로 모인다(영상 프레임의 최대 τ 표시). 격자 안 어느 쪽(위/아래·앞/뒤)을 고르는지는 숫자로 정리하지 않았다.
 
 ### 20.3 연속 Stewart 모드로 평가 (학습 없음, 16.5)
 - `env.actions.base_motion.continuous=True`, 가림 없음, 평가 seed 0, 학습 seed 2개 평균. 괄호는 리셋 모드(20.1, 16.2).
