@@ -48,6 +48,12 @@ parser.add_argument(
 )
 parser.add_argument("--base_preset", type=str, default=None, help="Moving-base tasks: one motion preset at full size.")
 parser.add_argument(
+    "--base_amplitude",
+    type=float,
+    default=1.0,
+    help="With --base_preset: multiply the motion (e.g. 3 for a rougher sea from the small Pohang roll / pitch).",
+)
+parser.add_argument(
     "--student_history", type=int, default=None, help="Student tasks: history length of the student group."
 )
 parser.add_argument("--no_dr", action="store_true", help="Evaluate without the domain randomization.")
@@ -113,7 +119,8 @@ def main():
     env_cfg.actions.drone_hover.preset_weights = {args_cli.hover: 1.0}
     if args_cli.base_preset is not None:  # one base motion preset at full amplitude, no ramp
         env_cfg.actions.base_motion.preset_weights = {args_cli.base_preset: 1.0}
-        env_cfg.curriculum.base_motion.params.update(initial=1.0, final=1.0)
+        env_cfg.curriculum.base_motion.params.update(initial=args_cli.base_amplitude, final=args_cli.base_amplitude)
+        env_cfg.actions.base_motion.amplitude_scale = args_cli.base_amplitude
     if args_cli.student_history is not None:
         env_cfg.observations.student.history_length = args_cli.student_history
     if args_cli.no_dr:
