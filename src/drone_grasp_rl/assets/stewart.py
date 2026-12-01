@@ -214,6 +214,43 @@ class ReplayMotion:
         return (self.pose(t + dt) - self.pose(t - dt)) / (2 * dt)
 
 
+class MixedMotion:
+    """Per environment either a :class:`SineMotion` or a :class:`ReplayMotion`, drawn at each reset: a fraction
+    ``replay_fraction`` of the resets replays the recording, at a scale drawn from ``replay_scale`` (uniform; ``None``:
+    the preset scale given to :meth:`reset`), the rest runs the sine motion at the preset scale (``sine=None``: replay
+    only, for the scale range alone)."""
+
+    def __init__(
+        self,
+        sine: SineMotion | None,
+        replay: ReplayMotion,
+        replay_fraction: float,
+        replay_scale: tuple[float, float] | None = None,
+    ):
+        self.sine, self.replay, self.fraction, self.replay_scale = sine, replay, replay_fraction, replay_scale
+        self.device = replay.device
+        self.use_replay = torch.zeros(replay.n, dtype=torch.bool, device=self.device)
+
+    def reset(self, env_ids: torch.Tensor, scale: torch.Tensor):
+        num = len(env_ids)
+        self.use_replay[env_ids] = torch.rand(num, device=self.device) < self.fraction
+        rs = scale
+        if self.replay_scale is not None:
+            lo, hi = self.replay_scale
+            rs = lo + (hi - lo) * torch.rand(num, device=self.device)
+        if self.sine is not None:
+            self.sine.reset(env_ids, scale)
+        self.replay.reset(env_ids, rs)
+
+    def pose(self, t: torch.Tensor) -> torch.Tensor:
+        if self.sine is None:
+            return self.replay.pose(t)
+        return torch.where(self.use_replay[:, None], self.replay.pose(t), self.sine.pose(t))
+
+    def velocity(self, t: torch.Tensor, dt: float = 1e-3) -> torch.Tensor:
+        return (self.pose(t + dt) - self.pose(t - dt)) / (2 * dt)
+
+
 def forward_kinematics(
     lengths: torch.Tensor, b: torch.Tensor, p: torch.Tensor, guess: torch.Tensor | None = None, iterations: int = 4
 ) -> torch.Tensor:

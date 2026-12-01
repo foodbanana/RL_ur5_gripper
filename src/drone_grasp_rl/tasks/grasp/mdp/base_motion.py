@@ -72,6 +72,11 @@ class StewartMotion(ActionTerm):
                 ramp_time=cfg.ramp_time,
                 zones=cfg.replay_zones,
             )
+            if cfg.replay_fraction < 1.0:  # sine motion in the other environments
+                sine = st.SineMotion(n, dev, ramp_time=cfg.ramp_time)
+                self.motion = st.MixedMotion(sine, self.motion, cfg.replay_fraction, cfg.replay_scale)
+            elif cfg.replay_scale is not None:
+                self.motion = st.MixedMotion(None, self.motion, 1.0, cfg.replay_scale)
         self.amplitude_scale = cfg.amplitude_scale
         self._time = torch.zeros(n, device=dev)
         self.command = torch.zeros(n, 6, device=dev)
@@ -131,9 +136,7 @@ class StewartMotion(ActionTerm):
             ids = ids[switch]
             self._started[ids] = True
             # the old motion goes on (fading out) from where it is: copy its state, remember its time
-            for name, value in vars(self.motion).items():
-                if isinstance(value, torch.Tensor) and value.shape[:1] == (self.num_envs,):
-                    getattr(self._prev_motion, name)[ids] = value[ids]
+            _copy_motion_state(self._prev_motion, self.motion, ids, self.num_envs)
             self._prev_time[ids] = self._time[ids]
         num = ids.numel()
         if num == 0:
@@ -155,6 +158,16 @@ class StewartMotion(ActionTerm):
             for name, buf in buffers.items():
                 if name in self.cfg.continuous_keep_obs and getattr(buf, "_num_pushes", None) is not None:
                     buf.reset = _keep_history(buf)
+
+
+def _copy_motion_state(dst, src, ids: torch.Tensor, n: int):
+    """Copy the per-environment state tensors (first dimension ``n``) of the motion ``src`` into ``dst`` for ``ids``,
+    also of the motions inside a :class:`drone_grasp_rl.assets.stewart.MixedMotion`."""
+    for name, value in vars(src).items():
+        if isinstance(value, torch.Tensor) and value.shape[:1] == (n,):
+            getattr(dst, name)[ids] = value[ids]
+        elif hasattr(value, "pose") and hasattr(value, "reset"):
+            _copy_motion_state(getattr(dst, name), value, ids, n)
 
 
 def _keep_history(buf):
@@ -193,6 +206,12 @@ class StewartMotionCfg(ActionTermCfg):
     wave-driven coast, ``["canal", "inner_port"]`` for calm water); ``None``: all."""
     replay_margin: float = 3.0
     """[s] recording kept after the episode end (the future-pose horizon reads ahead)."""
+    replay_fraction: float = 1.0
+    """With ``replay_file``: the fraction of resets that replay the recording; the others run the sine motion of the
+    drawn preset (sine + recorded ship motion in one training)."""
+    replay_scale: tuple[float, float] | None = None
+    """With ``replay_file``: the replay's amplitude drawn uniformly from this range per reset (e.g. ``(1.0, 3.0)``:
+    the Pohang roll / pitch are small; x3 is still inside the leg limits) instead of the preset scale."""
     continuous: bool = False
     """Keep the platform moving across episode resets, like a ship that does not stop between grasp attempts: only
     the arm, the gripper and the drone reset. The command trajectory goes on, the platform's joints
