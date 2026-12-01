@@ -592,8 +592,10 @@ class stewart_predicted_future(ManagerTermBase):
     reading. Place it after the ``stewart_fk`` and ``base_imu`` terms of the group (they must run first).
 
     ``model_path`` may be a list (an ensemble): the output is the members' mean and ``std`` (N, 30) their spread,
-    the prediction uncertainty of the intercept candidates (:func:`drone_grasp_rl.tasks.grasp.mdp.intercept`). The
-    last constructed term registers itself on the env (``_drone_grasp_predictor_term``)."""
+    the prediction uncertainty of the intercept candidates (:func:`drone_grasp_rl.tasks.grasp.mdp.intercept`), times
+    ``std_scale`` (the members agree more than their errors: ``scripts/compare_base_predictors.py`` reports the scale
+    that covers 95 % of the errors within 2 std). The last constructed term registers itself on the env
+    (``_drone_grasp_predictor_term``)."""
 
     def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
         super().__init__(cfg, env)
@@ -618,7 +620,7 @@ class stewart_predicted_future(ManagerTermBase):
             return
         self._fresh[_to_index(env_ids, self.device)] = True
 
-    def __call__(self, env: ManagerBasedEnv, model_path: str | list[str]) -> torch.Tensor:
+    def __call__(self, env: ManagerBasedEnv, model_path: str | list[str], std_scale: float = 1.0) -> torch.Tensor:
         f = base_motion_features(env)
         self._buf = torch.roll(self._buf, -1, dims=1)
         self._buf[:, -1] = f
@@ -627,5 +629,5 @@ class stewart_predicted_future(ManagerTermBase):
         with torch.no_grad():
             out = torch.stack([m(self._buf) for m in self.models])
         self.mean = out.mean(0)
-        self.std = out.std(0) if len(self.models) > 1 else torch.zeros_like(self.mean)
+        self.std = out.std(0) * std_scale if len(self.models) > 1 else torch.zeros_like(self.mean)
         return self.mean

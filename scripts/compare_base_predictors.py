@@ -334,6 +334,7 @@ LEARNED = {
     "cv+transformer": ("transformer", "cv"),
     "hybrid_ar+linear": ("linear", "ar"),
     "hybrid_ar+gru": ("gru", "ar"),
+    "hybrid_ar+mlp": ("mlp", "ar"),
 }
 
 
@@ -549,6 +550,13 @@ def main():
                             .float()
                             .mean()
                             .item(),
+                            # spread scale that puts 95 % of the errors within 2 (scaled) std
+                            "scale_for_95": (
+                                (err[:, 6 * j + 3 : 6 * j + 6] / std[:, 6 * j + 3 : 6 * j + 6].clamp_min(1e-9))
+                                .flatten()
+                                .quantile(0.95)
+                                / 2
+                            ).item(),
                         }
                         for j, h in enumerate(HORIZONS)
                     }
@@ -620,7 +628,7 @@ def write_summary(results, names, path):
                 "Ensemble spread (angles): "
                 + ", ".join(
                     f"{h} s: std {v['mean_std_deg']:.3f} deg vs RMSE {v['rmse_deg']:.3f} deg,"
-                    f" within 2 std {v['within_2std']:.2f}"
+                    f" within 2 std {v['within_2std']:.2f}, scale for 95 % {v.get('scale_for_95', float('nan')):.1f}"
                     for h, v in res["ensemble_spread"].items()
                 ),
             ]
