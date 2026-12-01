@@ -202,9 +202,10 @@ class ReplayMotion:
 
     def pose(self, t: torch.Tensor) -> torch.Tensor:
         """Pose command (N, 6) at time t (N,) [s] since the reset (linear interpolation of the recording)."""
-        x = (self.start + t * self.fs).clamp(0, self.rpy.shape[0] - 1.001)
-        i = x.floor().long()
-        f = (x - i)[:, None]
+        # hold the last sample past the end (in float32 ``T - 1.001`` rounds to ``T - 1``: clamp the index itself)
+        x = (self.start + t * self.fs).clamp(0, self.rpy.shape[0] - 1)
+        i = x.floor().long().clamp(max=self.rpy.shape[0] - 2)
+        f = (x - i).clamp(0.0, 1.0)[:, None]
         rpy = (1 - f) * self.rpy[i] + f * self.rpy[i + 1]
         s = (ramp(t, self.ramp_time) * self.scale)[:, None]
         return torch.cat([torch.zeros_like(rpy), s * rpy], dim=-1)
