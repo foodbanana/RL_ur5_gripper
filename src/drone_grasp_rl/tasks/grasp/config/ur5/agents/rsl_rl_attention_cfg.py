@@ -119,16 +119,17 @@ class AttnBDistillationRunnerCfg(DistillationRunnerCfg):
 
 @configclass
 class AttnCDistillationRunnerCfg(DistillationRunnerCfg):
-    """Structure C: teacher (``policy``) -> GRU belief student with auxiliary decoders (truncated BPTT over 12
-    steps)."""
+    """Structure C: teacher (``policy``) -> GRU belief student with auxiliary decoders (truncated BPTT over 6
+    steps, loss averaged over the window). With BPTT the student takes ``2 * 24 / gradient_length`` gradient steps
+    per learning epoch instead of 48 (A, B: ``gradient_length`` 1), so a higher rate and more epochs."""
 
     experiment_name = "drone_grasp_ur5_attention"
     obs_groups = {"student": ["bel_arm", "bel_base", "bel_drone"], "teacher": ["policy"]}
     student = BeliefModelCfg(distribution_cfg=_STUDENT_DIST)
     algorithm = BeliefDistillationAlgorithmCfg(
-        num_learning_epochs=2,
-        learning_rate=1.0e-4,
-        gradient_length=12,
+        num_learning_epochs=4,
+        learning_rate=5.0e-4,
+        gradient_length=6,
         max_grad_norm=1.0,
         loss_type="huber",
     )

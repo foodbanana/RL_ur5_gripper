@@ -28,7 +28,9 @@ class BeliefDistillation(Distillation):
         self.aux_drone_dim = aux_drone_dim
 
     def update(self) -> dict[str, float]:
-        """:meth:`Distillation.update` plus the auxiliary losses (same batches and gradient steps)."""
+        """:meth:`Distillation.update` plus the auxiliary losses (same batches and gradient steps). Unlike RSL-RL, the
+        loss of a truncated BPTT window is averaged, not summed: summed over 12 steps it was clipped by
+        ``max_grad_norm`` on every step and the student barely learned (first structure C run, success 0)."""
         self.num_updates += 1
         sums = {"behavior": 0.0, "aux_drone": 0.0, "aux_future": 0.0}
         loss = 0
@@ -52,7 +54,7 @@ class BeliefDistillation(Distillation):
                 cnt += 1
                 if cnt % self.gradient_length == 0:
                     self.optimizer.zero_grad()
-                    loss.backward()
+                    (loss / self.gradient_length).backward()  # mean over the truncated BPTT window
                     if self.is_multi_gpu:
                         self.reduce_parameters()
                     if self.max_grad_norm:
