@@ -184,7 +184,7 @@ gym.register(
         "rsl_rl_student_ppo_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:StudentPPORunnerCfg",
     },
 )
-for _s in ("A", "B", "C"):
+for _s in ("A", "B", "C", "G"):
     _kwargs = {
         "env_cfg_entry_point": f"{__name__}.env_cfg:UR5GraspStewartAttn{_s}StudentEnvCfg",
         "default_agent": "rsl_rl",

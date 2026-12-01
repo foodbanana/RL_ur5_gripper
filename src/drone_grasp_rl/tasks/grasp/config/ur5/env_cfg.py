@@ -578,6 +578,7 @@ def _setup_attention_obs(cfg, structure: str):
     - ``att_future`` (A, B): the predictor ensemble's future platform poses, (N, 30) = 5 x 6
     - ``att_drone`` (A, B): the last 10 marker readings (position, quaternion, age), (N, 10, 8)
     - ``att_catch`` (B): the intercept candidates, (N, 10 x 13)
+    - ``att_grid`` (G): the dense intercept grid, a 3 x 3 x 3 lattice around each candidate, (N, 270 x 17)
     - ``bel_arm`` / ``bel_base`` / ``bel_drone`` (C): the same per step without history; ``bel_targets`` (C): the
       privileged targets of the auxiliary decoders (not an input)
     Group order matters: the FK, IMU and marker terms run before the predictor and the candidates.
@@ -607,13 +608,15 @@ def _setup_attention_obs(cfg, structure: str):
     drone = {"drone_pose": stu.drone_pose}
     obs = cfg.observations
     obs.student = None
-    if structure in ("A", "B"):
+    if structure in ("A", "B", "G"):
         obs.att_arm = group(arm)
         obs.att_base = group(base, history=ATTENTION_HISTORY)
         obs.att_future = group(future)
         obs.att_drone = group(drone, history=ATTENTION_DRONE_TOKENS)
         if structure == "B":
             obs.att_catch = group({"candidates": ObsTerm(func=mdp.intercept_candidates, params={"source": "marker"})})
+        if structure == "G":
+            obs.att_grid = group({"grid": ObsTerm(func=mdp.intercept_grid, params={"source": "marker"})})
     elif structure == "C":
         obs.bel_arm = group(arm)
         obs.bel_base = group(base)
@@ -639,6 +642,16 @@ class UR5GraspStewartAttnBStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         _setup_attention_obs(self, "B")
+
+
+@configclass
+class UR5GraspStewartAttnGStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
+    """Structure G student (B with a dense 3D grid of intercept points instead of 10 candidates, plus the
+    marker-reading tokens): the attention over the grid points is a map of where the policy aims to grasp."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _setup_attention_obs(self, "G")
 
 
 @configclass

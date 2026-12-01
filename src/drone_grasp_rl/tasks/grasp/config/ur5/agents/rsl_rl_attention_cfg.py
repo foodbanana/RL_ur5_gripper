@@ -13,7 +13,12 @@ from isaaclab.utils import configclass
 from isaaclab_rl.rsl_rl import RslRlDistillationAlgorithmCfg, RslRlMLPModelCfg
 
 from drone_grasp_rl.tasks.grasp.mdp.base_motion import FUTURE_HORIZONS
-from drone_grasp_rl.tasks.grasp.mdp.intercept import CANDIDATE_FEATURES, CANDIDATE_TIMES
+from drone_grasp_rl.tasks.grasp.mdp.intercept import (
+    CANDIDATE_FEATURES,
+    CANDIDATE_TIMES,
+    GRID_FEATURES,
+    GRID_SIZE,
+)
 
 from ..env_cfg import ATTENTION_DRONE_TOKENS, ATTENTION_HISTORY
 from .rsl_rl_distillation_cfg import DistillationRunnerCfg
@@ -40,6 +45,17 @@ TOKENS_B = {
         "encoder": "conv",
         "kernel": 3,
         "tau": list(CANDIDATE_TIMES),
+    },
+    "att_drone": TOKENS_A["att_drone"],
+}
+_GRID_POINTS = GRID_SIZE[0] * GRID_SIZE[1] * GRID_SIZE[2]
+TOKENS_G = {
+    # per-point encoder (the grid points' features are already geometric; the lattice is small), tau per point
+    "att_grid": {
+        "tokens": len(CANDIDATE_TIMES) * _GRID_POINTS,
+        "features": GRID_FEATURES,
+        "encoder": "linear",
+        "tau": [t for t in CANDIDATE_TIMES for _ in range(_GRID_POINTS)],
     },
     "att_drone": TOKENS_A["att_drone"],
 }
@@ -118,6 +134,19 @@ class AttnBDistillationRunnerCfg(DistillationRunnerCfg):
 
 
 @configclass
+class AttnGDistillationRunnerCfg(DistillationRunnerCfg):
+    """Structure G: teacher (``policy``) -> dense intercept-grid attention student (+ marker-reading tokens)."""
+
+    experiment_name = "drone_grasp_ur5_attention"
+    obs_groups = {"student": ["att_arm", "att_grid", "att_drone"], "teacher": ["policy"]}
+    student = TokenAttentionModelCfg(
+        token_groups=TOKENS_G,
+        attention_blocks=[["att_grid"], ["att_drone"]],
+        distribution_cfg=_STUDENT_DIST,
+    )
+
+
+@configclass
 class AttnCDistillationRunnerCfg(DistillationRunnerCfg):
     """Structure C: teacher (``policy``) -> GRU belief student with auxiliary decoders (truncated BPTT over 6
     steps, loss averaged over the window). With BPTT the student takes ``2 * 24 / gradient_length`` gradient steps
@@ -161,5 +190,17 @@ class AttnBPPORunnerCfg(AttnAPPORunnerCfg):
     actor = TokenAttentionModelCfg(
         token_groups=TOKENS_B,
         attention_blocks=[["att_catch"], ["att_drone"]],
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.1),
+    )
+
+
+@configclass
+class AttnGPPORunnerCfg(AttnAPPORunnerCfg):
+    """Structure G, stage 2."""
+
+    obs_groups = {"actor": ["att_arm", "att_grid", "att_drone"], "critic": ["policy", "critic"]}
+    actor = TokenAttentionModelCfg(
+        token_groups=TOKENS_G,
+        attention_blocks=[["att_grid"], ["att_drone"]],
         distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.1),
     )

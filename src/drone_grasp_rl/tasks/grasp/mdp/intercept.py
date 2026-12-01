@@ -48,21 +48,11 @@ def _interp_weights(knots: tuple[float, ...], times: tuple[float, ...], device) 
     return w
 
 
-def intercept_candidates(
-    env: ManagerBasedEnv,
-    source: str = "marker",
-    times: tuple[float, ...] = CANDIDATE_TIMES,
-    max_tcp_speed: float = 0.5,
-    drone_speed_std: float = 0.05,
-) -> torch.Tensor:
-    """Intercept-point candidate tokens, shape (N, len(times) * :data:`CANDIDATE_FEATURES`).
-
-    ``source="marker"`` (deployable): the drone from the last ArUco reading (``_drone_grasp_marker_term``: grasp point
-    in the base frame, world velocity estimate, reading age), the platform now from the leg-encoder FK and its future
-    from the predictor (``_drone_grasp_predictor_term``, mean and ensemble spread, interpolated to ``times``).
-    ``source="true"`` (teacher): the true drone state, the true plate pose and the exact future command, no
-    uncertainty. Run it after the groups that hold the marker, FK, IMU and predictor terms.
-    """
+def _intercept_points(
+    env: ManagerBasedEnv, source: str, times: tuple[float, ...], drone_speed_std: float
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Where the grasp point will be at each future time, in the arm base frame, (N, K, 3), its uncertainty (N, K)
+    [m] and the times (K,). See :func:`intercept_candidates` for ``source``."""
     dev = env.device
     n = env.num_envs
     times_t = torch.tensor(times, device=dev)
@@ -101,17 +91,89 @@ def intercept_candidates(
     plate = now[:, None] + delta  # (n, k, 6)
     rk = st.rotation(plate[..., 3:])  # (n, k, 3, 3)
     p_rel = torch.einsum("nkji,nkj->nki", rk, future_p - (plate[..., :3] + height))
+    sigma = sigma_base + (age[:, None] + times_t[None]) * drone_speed_std * (source != "true")
+    return p_rel, sigma, times_t
+
+
+def _point_features(
+    env: ManagerBasedEnv, points: torch.Tensor, times: torch.Tensor, max_tcp_speed: float
+) -> torch.Tensor:
+    """Per target point (N, M, 3) in the arm base frame, reached at ``times`` (M,): the point 3, TCP -> point 3,
+    distance 1, required TCP speed / limit 1, reach margins (outer, inner) 2, approach cosine 1 -> (N, M, 11)."""
+    n = points.shape[0]
     tcp_pos, tcp_quat = frame_pose_b(env, "tcp")
-    d = p_rel - tcp_pos[:, None]
+    d = points - tcp_pos[:, None]
     dist = d.norm(dim=-1, keepdim=True)
-    speed = (dist / times_t[None, :, None] / max_tcp_speed).clamp(max=10.0)
-    r = (p_rel - torch.tensor(UR5_SHOULDER, device=dev)).norm(dim=-1, keepdim=True)
+    speed = (dist / times[None, :, None] / max_tcp_speed).clamp(max=10.0)
+    r = (points - torch.tensor(UR5_SHOULDER, device=env.device)).norm(dim=-1, keepdim=True)
     reach = torch.cat([UR5_REACH - r, r - 0.2], dim=-1)
-    axis = math_utils.quat_apply(tcp_quat, torch.tensor([0.0, 0.0, 1.0], device=dev).expand(n, 3))
+    axis = math_utils.quat_apply(tcp_quat, torch.tensor([0.0, 0.0, 1.0], device=env.device).expand(n, 3))
     approach = (d * axis[:, None]).sum(-1, keepdim=True) / (dist + 0.01)
-    sigma = (sigma_base + (age[:, None] + times_t[None]) * drone_speed_std * (source != "true"))[..., None]
+    return torch.cat([points, d, dist, speed, reach, approach], dim=-1)
+
+
+def intercept_candidates(
+    env: ManagerBasedEnv,
+    source: str = "marker",
+    times: tuple[float, ...] = CANDIDATE_TIMES,
+    max_tcp_speed: float = 0.5,
+    drone_speed_std: float = 0.05,
+) -> torch.Tensor:
+    """Intercept-point candidate tokens, shape (N, len(times) * :data:`CANDIDATE_FEATURES`).
+
+    ``source="marker"`` (deployable): the drone from the last ArUco reading (``_drone_grasp_marker_term``: grasp point
+    in the base frame, world velocity estimate, reading age), the platform now from the leg-encoder FK and its future
+    from the predictor (``_drone_grasp_predictor_term``, mean and ensemble spread, interpolated to ``times``).
+    ``source="true"`` (teacher): the true drone state, the true plate pose and the exact future command, no
+    uncertainty. Run it after the groups that hold the marker, FK, IMU and predictor terms.
+    """
+    p_rel, sigma, times_t = _intercept_points(env, source, times, drone_speed_std)
+    n, k = sigma.shape
     tau = times_t[None, :, None].expand(n, k, 1)
-    return torch.cat([p_rel, d, dist, speed, reach, approach, sigma, tau], dim=-1).reshape(n, -1)
+    feats = _point_features(env, p_rel, times_t, max_tcp_speed)
+    return torch.cat([feats, sigma[..., None], tau], dim=-1).reshape(n, -1)
+
+
+GRID_SIZE = (3, 3, 3)
+"""Intercept grid (structure G): points per axis of the lattice around each candidate (x, y, z of the arm base)."""
+GRID_SPACING = 0.03
+"""[m] lattice spacing of the intercept grid."""
+GRID_FEATURES = 17
+"""Per grid point: the 11 point features of :func:`_point_features`, offset from the candidate / spacing 3, offset /
+uncertainty 1, uncertainty 1, tau 1."""
+
+
+def grid_offsets(size: tuple[int, int, int] = GRID_SIZE, spacing: float = GRID_SPACING, device=None) -> torch.Tensor:
+    """Lattice offsets (prod(size), 3) [m], centered, x outermost (then y, z)."""
+    axes = [(torch.arange(s, device=device, dtype=torch.float32) - (s - 1) / 2) * spacing for s in size]
+    return torch.stack(torch.meshgrid(*axes, indexing="ij"), dim=-1).reshape(-1, 3)
+
+
+def intercept_grid(
+    env: ManagerBasedEnv,
+    source: str = "marker",
+    times: tuple[float, ...] = CANDIDATE_TIMES,
+    size: tuple[int, int, int] = GRID_SIZE,
+    spacing: float = GRID_SPACING,
+    max_tcp_speed: float = 0.5,
+    drone_speed_std: float = 0.05,
+) -> torch.Tensor:
+    """Dense intercept grid (structure G, ``docs/attention_grasp_structures.md`` 17): a 3D lattice of target points
+    around each intercept candidate of :func:`intercept_candidates`, like the height-map points of the attention map
+    encoding paper. Shape (N, len(times) * prod(size) * :data:`GRID_FEATURES`), time outermost, then the lattice
+    (:func:`grid_offsets`). The attention over the points shows where (and when) the policy aims to grasp."""
+    p_rel, sigma, times_t = _intercept_points(env, source, times, drone_speed_std)
+    n, k = sigma.shape
+    off = grid_offsets(size, spacing, env.device)  # (m, 3)
+    m = off.shape[0]
+    points = (p_rel[:, :, None] + off[None, None]).reshape(n, k * m, 3)
+    t = times_t.repeat_interleave(m)
+    feats = _point_features(env, points, t, max_tcp_speed)
+    sig = sigma.repeat_interleave(m, dim=1)[..., None]  # (n, k * m, 1)
+    rel = (off / spacing).repeat(k, 1).expand(n, k * m, 3)
+    mahal = off.norm(dim=-1).repeat(k)[None, :, None] / (sig + 0.01)
+    tau = t[None, :, None].expand(n, k * m, 1)
+    return torch.cat([feats, rel, mahal, sig, tau], dim=-1).reshape(n, -1)
 
 
 def belief_targets(env: ManagerBasedEnv) -> torch.Tensor:
