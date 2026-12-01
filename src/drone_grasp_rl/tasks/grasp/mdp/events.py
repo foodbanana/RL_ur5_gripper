@@ -106,6 +106,32 @@ class reset_drone_at_targets(ManagerTermBase):
         drone.write_root_velocity_to_sim_index(root_velocity=torch.zeros(num, 6, device=env.device), env_ids=env_ids)
 
 
+def reset_scene_keep_base(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor | slice,
+    reset_joint_targets: bool = False,
+    robot_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    motion_term: str = "base_motion",
+):
+    """:func:`isaaclab.envs.mdp.reset_scene_to_default`, except that a Stewart platform in continuous mode
+    (``StewartMotionCfg.continuous``) keeps its joints' positions and velocities: the platform goes on moving and
+    only the arm, the gripper and the drone reset. Without continuous mode it is the plain scene reset."""
+    from isaaclab.envs.mdp import reset_scene_to_default
+
+    term = env.action_manager._terms.get(motion_term)
+    if term is None or not getattr(term, "continuous", False):
+        reset_scene_to_default(env, env_ids, reset_joint_targets=reset_joint_targets)
+        return
+    env_ids = _env_ids_tensor(env, env_ids)
+    robot: Articulation = env.scene[robot_cfg.name]
+    keep = term.stewart_joint_ids
+    pos = robot.data.joint_pos.torch[env_ids][:, keep].clone()
+    vel = robot.data.joint_vel.torch[env_ids][:, keep].clone()
+    reset_scene_to_default(env, env_ids, reset_joint_targets=reset_joint_targets)
+    robot.write_joint_position_to_sim_index(position=pos, joint_ids=keep, env_ids=env_ids)
+    robot.write_joint_velocity_to_sim_index(velocity=vel, joint_ids=keep, env_ids=env_ids)
+
+
 def hold_drone_in_place(
     env: ManagerBasedEnv, env_ids: torch.Tensor | slice, drone_cfg: SceneEntityCfg = SceneEntityCfg("drone")
 ):

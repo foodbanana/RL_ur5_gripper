@@ -48,6 +48,7 @@ __all__ = [
     "hold_drone_in_place",
     "mocap_drone_pose_b",
     "reset_drone_at_targets",
+    "reset_scene_keep_base",
     "GRASP_OFFSET",
     "approach_fine",
     "approach_speed_excess",
@@ -98,7 +99,7 @@ from .base_motion import (
 )
 from .curriculums import ramp_reward_weight
 from .drone_control import HOVER_PRESETS, DroneHoverController, DroneHoverControllerCfg, drone_target_pos_b
-from .events import hold_drone_in_place, reset_drone_at_targets
+from .events import hold_drone_in_place, reset_drone_at_targets, reset_scene_keep_base
 from .intercept import CANDIDATE_FEATURES, CANDIDATE_TIMES, belief_targets, intercept_candidates
 from .judge import APPROACH, FAILED, GRASPED, HELD, KILLED, get_judge, grasp_failed, grasp_judge
 from .observations import (

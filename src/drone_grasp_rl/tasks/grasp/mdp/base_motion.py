@@ -13,6 +13,7 @@ top plate (with the robot on it) moves where the legs push it.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 from dataclasses import MISSING
 from typing import TYPE_CHECKING
@@ -60,7 +61,8 @@ class StewartMotion(ActionTerm):
         if cfg.replay_file is None:
             self.motion = st.SineMotion(n, dev, ramp_time=cfg.ramp_time)
         else:  # a recorded ship motion (roll, pitch, yaw), e.g. the Pohang canal data
-            window = env.cfg.episode_length_s + cfg.replay_margin
+            window = max(env.cfg.episode_length_s, cfg.continuous_segment_s if cfg.continuous else 0.0)
+            window += cfg.replay_margin
             self.motion = st.ReplayMotion(
                 n,
                 dev,
@@ -73,6 +75,15 @@ class StewartMotion(ActionTerm):
         self.amplitude_scale = cfg.amplitude_scale
         self._time = torch.zeros(n, device=dev)
         self.command = torch.zeros(n, 6, device=dev)
+        # continuous mode: the previous motion, faded out while a new one fades in (its time at the switch, s)
+        self.continuous = cfg.continuous
+        self._prev_motion = copy.deepcopy(self.motion) if cfg.continuous else None
+        self._prev_time = torch.zeros(n, device=dev)
+        self._started = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.stewart_joint_ids = self._asset.find_joints(cfg.stewart_joint_expr)[0]
+        """Joints of the platform (legs and passive joints) that a continuous reset keeps."""
+        self._history_patched = False
+        env.__dict__["_drone_grasp_continuous_base"] = cfg.continuous
 
     @property
     def action_dim(self) -> int:
@@ -93,9 +104,18 @@ class StewartMotion(ActionTerm):
     def process_actions(self, actions: torch.Tensor):
         pass
 
+    def command_at(self, h: float = 0.0) -> torch.Tensor:
+        """Pose command (N, 6) ``h`` seconds after now. In continuous mode the previous motion fades out over
+        ``ramp_time`` while the new one fades in (each motion's own ramp), so a switch is smooth."""
+        pose = self.motion.pose(self._time + h)
+        if self._prev_motion is not None:
+            fade = 1.0 - st.ramp(self._time + h, self.cfg.ramp_time)
+            pose = pose + fade[:, None] * self._prev_motion.pose(self._prev_time + self._time + h)
+        return pose * self.amplitude_scale
+
     def apply_actions(self):
         self._time += self._dt
-        self.command = self.motion.pose(self._time) * self.amplitude_scale
+        self.command = self.command_at()
         target = st.leg_lengths(self.command, self._b, self._p) - self._l0
         self._asset.set_joint_position_target_index(target=target, joint_ids=self._legs)
 
@@ -103,6 +123,18 @@ class StewartMotion(ActionTerm):
         ids = _to_index(env_ids, self.device)
         if isinstance(ids, slice):
             ids = torch.arange(self.num_envs, device=self.device)[ids]
+        if self.continuous:
+            self._patch_histories()
+            # go on with the current motion unless it would run past its segment during the next episode
+            horizon = self._env.cfg.episode_length_s + self.cfg.ramp_time
+            switch = ~self._started[ids] | (self._time[ids] + horizon > self.cfg.continuous_segment_s)
+            ids = ids[switch]
+            self._started[ids] = True
+            # the old motion goes on (fading out) from where it is: copy its state, remember its time
+            for name, value in vars(self.motion).items():
+                if isinstance(value, torch.Tensor) and value.shape[:1] == (self.num_envs,):
+                    getattr(self._prev_motion, name)[ids] = value[ids]
+            self._prev_time[ids] = self._time[ids]
         num = ids.numel()
         if num == 0:
             return
@@ -110,6 +142,30 @@ class StewartMotion(ActionTerm):
         self._preset_index[ids] = preset
         self.motion.reset(ids, self._preset_scale[preset])
         self._time[ids] = 0.0
+
+    def _patch_histories(self):
+        """Continuous mode: the observation histories of the base terms (``continuous_keep_obs``, e.g. the 2 s of
+        FK / IMU tokens) go on across resets like the platform. Done once, at the first reset (the observation
+        manager exists by then); a history then only starts empty (filled with the first reading) at the start."""
+        if self._history_patched:
+            return
+        self._history_patched = True
+        manager = self._env.observation_manager
+        for buffers in manager._group_obs_term_history_buffer.values():
+            for name, buf in buffers.items():
+                if name in self.cfg.continuous_keep_obs and getattr(buf, "_num_pushes", None) is not None:
+                    buf.reset = _keep_history(buf)
+
+
+def _keep_history(buf):
+    """A history buffer's ``reset`` that keeps the history (only a full reset at the start clears it)."""
+    original = buf.reset
+
+    def reset(batch_ids=None):
+        if batch_ids is None:
+            original(batch_ids)
+
+    return reset
 
 
 @configclass
@@ -137,6 +193,21 @@ class StewartMotionCfg(ActionTermCfg):
     wave-driven coast, ``["canal", "inner_port"]`` for calm water); ``None``: all."""
     replay_margin: float = 3.0
     """[s] recording kept after the episode end (the future-pose horizon reads ahead)."""
+    continuous: bool = False
+    """Keep the platform moving across episode resets, like a ship that does not stop between grasp attempts: only
+    the arm, the gripper and the drone reset. The command trajectory goes on, the platform's joints
+    (``stewart_joint_expr``) keep their state (:func:`drone_grasp_rl.tasks.grasp.mdp.reset_scene_keep_base`) and the
+    deployable base observations (FK, IMU, the predictor's input window and the histories of
+    ``continuous_keep_obs``) are not reset. A reset that would run past ``continuous_segment_s`` of the same motion
+    draws a new one (preset, sine frequencies / phases or replay start) and cross-fades to it over ``ramp_time``.
+    Off (default): each reset restarts the platform from the center pose with a new motion."""
+    continuous_segment_s: float = 30.0
+    """[s] how long one motion runs in continuous mode before a reset switches to a new one. A replayed recording
+    needs windows of this plus ``replay_margin`` inside its split (the test split has 60 s blocks)."""
+    continuous_keep_obs: tuple[str, ...] = ("stewart_fk", "base_imu", "base_future")
+    """Observation terms (in any group) whose history continues across resets in continuous mode."""
+    stewart_joint_expr: str = "leg_.*"
+    """Platform joints (actuated legs and passive joints) kept by a continuous reset."""
 
 
 class HuskyMotion(ActionTerm):
@@ -237,6 +308,12 @@ class HuskyMotionCfg(ActionTermCfg):
     """[s] speed fade-in after each reset, which starts at a random point of the back-and-forth cycle."""
 
 
+def _keeps_base(env: ManagerBasedEnv) -> bool:
+    """The Stewart motion runs in continuous mode (:attr:`StewartMotionCfg.continuous`): the deployable base
+    observation terms keep their state across resets, as on a platform that keeps moving."""
+    return bool(env.__dict__.get("_drone_grasp_continuous_base", False))
+
+
 class base_imu(ManagerTermBase):
     """Robot base IMU in the base frame, shape (N, 6): angular velocity [rad/s] and specific force [m/s^2]
     (acceleration minus gravity, so a base at rest reads +9.81 on z), like the data set's ``observation.base_imu``.
@@ -255,6 +332,8 @@ class base_imu(ManagerTermBase):
         env.__dict__["_drone_grasp_imu_term"] = self
 
     def reset(self, env_ids: Sequence[int] | None = None):
+        if _keeps_base(self._env):
+            return
         self._valid[_to_index(env_ids, self.device)] = False
 
     def __call__(
@@ -364,6 +443,8 @@ class stewart_fk_state(ManagerTermBase):
         env.__dict__["_drone_grasp_fk_term"] = self
 
     def reset(self, env_ids: Sequence[int] | None = None):
+        if _keeps_base(self._env):
+            return
         ids = _to_index(env_ids, self.device)
         self._valid[ids] = False
         self._pose[ids] = 0.0
@@ -440,7 +521,7 @@ def stewart_future_pose(
         now = torch.cat([pos, _rpy_from_rotation(rot)], dim=-1)
     out = []
     for h in horizons:
-        future = term.motion.pose(term._time + h) * term.amplitude_scale
+        future = term.command_at(h)
         delta = future - now
         delta[:, 3:] = math_utils.wrap_to_pi(delta[:, 3:])
         out.append(delta)
@@ -514,6 +595,8 @@ class stewart_predicted_future(ManagerTermBase):
         env.__dict__["_drone_grasp_predictor_term"] = self
 
     def reset(self, env_ids: Sequence[int] | None = None):
+        if _keeps_base(self._env):
+            return
         self._fresh[_to_index(env_ids, self.device)] = True
 
     def __call__(self, env: ManagerBasedEnv, model_path: str | list[str]) -> torch.Tensor:

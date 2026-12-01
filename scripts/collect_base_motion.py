@@ -5,6 +5,9 @@ environment and policy step, the deployable predictor input (``mdp.base_motion_f
 IMU) and the target (``mdp.stewart_future_pose`` relative to the FK pose, x5: the commanded future platform poses),
 plus the reset flags. Default motion mix and full motion size (the training conditions); a recorded ship motion with
 ``env.actions.base_motion.replay_file=<file> env.actions.base_motion.replay_split=train --base_preset big``.
+``env.actions.base_motion.continuous=True`` keeps the platform moving across the grasp episodes
+(``StewartMotionCfg.continuous``): the reset flags then mark only the switches to a new motion, so the sequences
+run up to ``continuous_segment_s`` instead of one episode.
 
 Usage (from the repository root):
 
@@ -82,13 +85,15 @@ def main():
         feats = torch.zeros(n, steps, 18)
         targets = torch.zeros(n, steps, 30)
         fresh = torch.zeros(n, steps, dtype=torch.bool)
+        motion = raw.action_manager.get_term("base_motion")
         obs = env.get_observations()
         with torch.inference_mode():
             for k in range(steps):
                 obs, _, dones, _ = env.step(policy(obs))
                 feats[:, k] = mdp.base_motion_features(raw).cpu()
                 targets[:, k] = 5.0 * mdp.stewart_future_pose(raw, source="fk").cpu()
-                fresh[:, k] = dones.bool().cpu()
+                # a new motion starts (its time is back at 0): every reset, or in continuous mode only a switch
+                fresh[:, k] = (dones.bool() & (motion._time == 0.0)).cpu()
                 if k % 500 == 0:
                     print(f"[collect] step {k}/{steps}", flush=True)
         os.makedirs(os.path.dirname(os.path.abspath(args_cli.out)), exist_ok=True)
