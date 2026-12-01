@@ -52,6 +52,13 @@ ap.add_argument(
 ap.add_argument("--models", nargs="*", default=None, help="Subset of candidate names (default: all).")
 ap.add_argument("--history", type=int, default=60)
 ap.add_argument("--min_history", type=int, default=60)
+ap.add_argument(
+    "--test_min_history",
+    type=int,
+    default=None,
+    help="Steps since the motion start for the test samples (default --min_history); e.g. 300 on continuous-platform "
+    "data (``StewartMotionCfg.continuous``) to compare long AR windows while training keeps the short-episode samples.",
+)
 ap.add_argument("--ar_window", type=int, default=150)
 ap.add_argument("--ar_order", type=int, default=15)
 ap.add_argument("--rls_forget", type=float, default=0.99)
@@ -74,7 +81,7 @@ H_REP = torch.tensor(HORIZONS, device=DEV).repeat_interleave(6)
 # ---------------------------------------------------------------- data
 
 
-def load(paths):
+def load(paths, min_history=None):
     """Features (N, T, 18), targets (N, T, 30), episode start index (N, T) and samples usable for every candidate."""
     ds = [torch.load(p) for p in paths]
     feats = torch.cat([d["features"] for d in ds]).to(DEV)
@@ -90,7 +97,7 @@ def load(paths):
     for k in range(steps - 1, -1, -1):
         nxt[:, k] = nr
         nr = torch.where(marks[:, k], torch.full_like(nr, k), nr)
-    usable = (nxt - ar > max(STEPS)) & (ar - start >= args.min_history)
+    usable = (nxt - ar > max(STEPS)) & (ar - start >= (min_history or args.min_history))
     return {"feats": feats, "targets": targets, "start": start, "usable": usable, "fresh": marks}
 
 
@@ -474,7 +481,7 @@ def main():
     tests = {"sine_test": subset(full, val_mask & (env_ids < n_sine))}
     for spec in args.test:
         name, path = spec.split("=")
-        tests[name] = load([path])
+        tests[name] = load([path], args.test_min_history)
         for g in args.amplify:
             tests[f"{name}_x{g:g}"] = scaled(tests[name], g)
     long = max(args.history, args.ar_window)
