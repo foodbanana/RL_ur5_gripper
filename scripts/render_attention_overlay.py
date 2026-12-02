@@ -2,6 +2,9 @@
 into the wrist camera image (and optionally an outside view), colored and sized by the attention weight
 (``docs/attention_grasp_structures.md`` 14.2 / 17, like the red foothold points of the attention map encoding paper).
 
+Structure I (image patch tokens, ``--block 1``): the attention over the 12 x 16 patches of the policy's own wrist
+image as a heat map on that image (``<out>/image``, 4x upscaled), no extra camera.
+
 Each token of the first attention block (B: ``att_catch``, 10 candidates; G: ``att_grid``, 270 grid points) is a
 target point for the TCP in the arm base frame (where the grasp point will be relative to the arm base at its time
 tau). It is drawn at that place in the arm base frame now (current base pose), so the red points show where the
@@ -49,6 +52,7 @@ parser.add_argument("--scene", action="store_true", help="Also render an outside
 parser.add_argument("--eye", type=float, nargs=3, default=(1.6, -1.4, 2.0))
 parser.add_argument("--lookat", type=float, nargs=3, default=(0.5, 0.0, 1.5))
 parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--block", type=int, default=0, help="Attention block to draw (I: 1, the image patches).")
 parser.add_argument("--out", type=str, required=True)
 add_launcher_args(parser)
 parser.set_defaults(device=None)
@@ -102,6 +106,24 @@ def draw(rgb, uv, visible, weights, taus, label):
     return out.convert("RGB")
 
 
+def heat_overlay(image, weights, grid, label, scale=4):
+    """Policy image (4, H, W) in [0, 1] and patch attention (T,) -> RGB with a jet heat map (alpha by weight)."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    rgb = (image[:3].permute(1, 2, 0).clamp(0, 1) * 255).byte().cpu().numpy()
+    h, w = rgb.shape[:2]
+    a = (weights / weights.max().clamp(min=1e-9)).reshape(1, 1, *grid)
+    a = torch.nn.functional.interpolate(a, size=(h * scale, w * scale), mode="bilinear", align_corners=False)[0, 0]
+    a = a.clamp(0, 1).cpu().numpy()
+    base = np.asarray(Image.fromarray(rgb).resize((w * scale, h * scale), Image.BILINEAR)).astype(np.float32)
+    heat = np.stack([np.clip(1.5 - np.abs(4 * a - k), 0, 1) for k in (3, 2, 1)], -1) * 255  # jet: red = high
+    alpha = (0.15 + 0.55 * a)[..., None]
+    out = Image.fromarray((base * (1 - alpha) + heat * alpha).astype(np.uint8))
+    ImageDraw.Draw(out).text((8, 8), f"{label}  max attention {weights.max().item():.3f}", fill=(255, 255, 255))
+    return out
+
+
 def main():
     import isaaclab.sim as sim_utils
     import isaaclab.utils.math as math_utils
@@ -123,16 +145,24 @@ def main():
     env_cfg.actions.drone_hover.preset_weights = {args_cli.hover: 1.0}
     env_cfg.actions.base_motion.preset_weights = {args_cli.base_preset: 1.0}
     env_cfg.curriculum.base_motion.params.update(initial=1.0, final=1.0)
+    model_cfg = agent_cfg.student
+    group = model_cfg.attention_blocks[args_cli.block][0]
+    tg = model_cfg.token_groups[group]
+    patches = tg["encoder"] == "patch"
+    taus = None if patches else list(tg["tau"])
+    if patches:  # the heat map is on the policy's own image; no projected points for an outside view
+        args_cli.scene = False
     # the wrist camera as a free camera placed at the optical frame every step (WristCameraModel: gripper body pose
     # and the fixed offset from the robot USD); a camera prim under the arm of the arm-on-Stewart USD stays at the
     # arm's zero pose
-    env_cfg.scene.wrist_view = CameraCfg(
-        prim_path="/World/envs/env_0/WristView",
-        offset=CameraCfg.OffsetCfg(convention="ros"),
-        spawn=wrist_camera_spawn_cfg(),
-        width=WRIST_CAMERA_WIDTH,
-        height=WRIST_CAMERA_HEIGHT,
-    )
+    if not patches:
+        env_cfg.scene.wrist_view = CameraCfg(
+            prim_path="/World/envs/env_0/WristView",
+            offset=CameraCfg.OffsetCfg(convention="ros"),
+            spawn=wrist_camera_spawn_cfg(),
+            width=WRIST_CAMERA_WIDTH,
+            height=WRIST_CAMERA_HEIGHT,
+        )
     env_cfg.scene.ceiling = None if args_cli.scene else ceiling_cfg()
     env_cfg.scene.key_light = key_light_cfg()
     if args_cli.scene:
@@ -148,11 +178,7 @@ def main():
     if args_cli.device is not None:
         env_cfg.sim.device = args_cli.device
     args_cli.device = env_cfg.sim.device
-    model_cfg = agent_cfg.student
-    group = model_cfg.attention_blocks[0][0]
-    tg = model_cfg.token_groups[group]
-    taus = list(tg["tau"])
-    views = ["wrist"] + (["scene"] if args_cli.scene else [])
+    views = (["image"] if patches else ["wrist"]) + (["scene"] if args_cli.scene else [])
     for v in views:
         os.makedirs(os.path.join(args_cli.out, v), exist_ok=True)
 
@@ -164,7 +190,7 @@ def main():
         policy = runner.get_inference_policy(device=env.unwrapped.device)
         raw = env.unwrapped
         robot = raw.scene["robot"]
-        cams = {"wrist": raw.scene["wrist_view"]}
+        cams = {} if patches else {"wrist": raw.scene["wrist_view"]}
         wrist_model = WristCameraModel(raw)
         if args_cli.scene:
             cams["scene"] = raw.scene["scene_cam"]
@@ -172,12 +198,20 @@ def main():
         with torch.inference_mode():
             for k in range(args_cli.steps):
                 actions = policy(obs)
-                weights = policy.last_attention[0][0]  # env 0, (T,)
+                weights = policy.last_attention[args_cli.block][0]  # env 0, (T,)
+                step = int(raw.episode_length_buf[0])
+                if patches:
+                    grid = policy.encoders[group].grid
+                    heat_overlay(obs[group][0], weights.float(), grid, f"{group} step {step}").save(
+                        os.path.join(args_cli.out, "image", f"{k:05d}.png")
+                    )
+                    obs, _, dones, _ = env.step(actions)
+                    policy.reset(dones)
+                    continue
                 pts_b = obs[group][0].reshape(tg["tokens"], tg["features"])[:, :3]
                 pts_w = base_pos_w(robot)[0] + math_utils.quat_apply(
                     base_quat_w(robot)[0].expand(pts_b.shape[0], 4), pts_b
                 )
-                step = int(raw.episode_length_buf[0])
                 pos, rot = wrist_model.pose()
                 cams["wrist"].set_world_poses(
                     pos[:1], math_utils.quat_from_matrix(rot[:1]), env_ids=[0], convention="ros"
