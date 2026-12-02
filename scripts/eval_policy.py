@@ -67,6 +67,12 @@ parser.add_argument(
     action="store_true",
     help="Also run the ArUco marker observation model and report its detection rate, age and errors by stage.",
 )
+parser.add_argument(
+    "--close_timing",
+    action="store_true",
+    help="Moving bases: success by the base's vertical speed at the first close and the TCP-drone vertical speed "
+    "while closing.",
+)
 parser.add_argument("--task", type=str, default=TASK, help="Grasp task variant.")
 add_launcher_args(parser)
 parser.set_defaults(device=None)
@@ -186,6 +192,13 @@ def main():
             base_move = torch.zeros(n, 4, device=dev)  # max planar, max vertical [m], max speed [m/s], max tilt [rad]
             approach_time = torch.zeros(n, device=dev)
 
+        if args_cli.close_timing:
+            vz_close = torch.full((n,), float("nan"), device=dev)  # base vertical speed at the first close [m/s]
+            vz_rel_sum = torch.zeros(n, device=dev)  # TCP - drone vertical speed while closing, before the grasp
+            vz_rel_cnt = torch.zeros(n, device=dev)
+            az_close = torch.full((n,), float("nan"), device=dev)  # base vertical acceleration at the first close
+            prev_vz = base_lin_vel_w(robot)[:, 2].clone()
+
         obs = env.get_observations()
         with torch.inference_mode():
             while not bool(done_once.all()):
@@ -260,6 +273,15 @@ def main():
                     approach_time += appr.float() * base.step_dt
                 first_close = live & torch.isnan(closed_at) & gripper.closing
                 closed_at = torch.where(first_close, rel.norm(dim=-1), closed_at)
+                if args_cli.close_timing:
+                    vz_now = base_lin_vel_w(robot)[:, 2]
+                    vz_close = torch.where(first_close, vz_now, vz_close)
+                    az_close = torch.where(first_close, (vz_now - prev_vz) / base.step_dt, az_close)
+                    prev_vz = vz_now.clone()
+                    closing = live & gripper.closing & (judge.phase == APPROACH)
+                    vz_rel = (tcp_vel[:, 2] - base.scene["drone"].data.root_lin_vel_w.torch[:, 2]).abs()
+                    vz_rel_sum += closing.float() * vz_rel
+                    vz_rel_cnt += closing.float()
                 for i in (dones.bool() & ~done_once).nonzero(as_tuple=False).squeeze(-1).tolist():
                     phase, reason = int(judge.last_phase[i]), int(judge.last_fail_reason[i])
                     fired = [
@@ -352,6 +374,33 @@ def main():
                 f"{torch.rad2deg(bm[:, 3]).median():.1f} / {torch.rad2deg(bm[:, 3]).quantile(0.9):.1f} deg; "
                 f"approach time median {approach_time.median():.1f} s"
             )
+        if args_cli.close_timing:
+            ok = torch.tensor([o == "held" for o in outcomes], device=dev)
+            v = vz_close.abs()
+            for lo, hi in ((0.0, 0.05), (0.05, 0.1), (0.1, 0.2), (0.2, 9.0)):
+                sel = ~torch.isnan(v) & (v >= lo) & (v < hi)
+                if sel.any():
+                    print(
+                        f"[eval] close timing: base |vz| at the first close {1000 * lo:.0f}-{1000 * hi:.0f} mm/s: "
+                        f"{int(sel.sum())} episodes, held {100 * ok[sel].float().mean():.1f}%"
+                    )
+            a = az_close.abs()
+            for lo, hi in ((0.0, 0.5), (0.5, 1.0), (1.0, 1.5), (1.5, 99.0)):
+                sel = ~torch.isnan(a) & (a >= lo) & (a < hi)
+                if sel.any():
+                    print(
+                        f"[eval] close timing: base |az| at the first close {lo:.1f}-{hi:.1f} m/s^2: "
+                        f"{int(sel.sum())} episodes, held {100 * ok[sel].float().mean():.1f}%"
+                    )
+            m = vz_rel_sum / vz_rel_cnt.clamp(min=1)
+            has = vz_rel_cnt > 0
+            for lo, hi in ((0.0, 0.03), (0.03, 0.06), (0.06, 0.1), (0.1, 9.0)):
+                sel = has & (m >= lo) & (m < hi)
+                if sel.any():
+                    print(
+                        f"[eval] close timing: mean |TCP - drone vz| while closing {1000 * lo:.0f}-{1000 * hi:.0f} "
+                        f"mm/s: {int(sel.sum())} episodes, held {100 * ok[sel].float().mean():.1f}%"
+                    )
         grasped = ~torch.isnan(tilt_max)
         if grasped.any():
             deg = torch.rad2deg(tilt_max[grasped])

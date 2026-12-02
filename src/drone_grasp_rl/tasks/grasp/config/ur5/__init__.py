@@ -135,6 +135,7 @@ gym.register(
         "default_agent": "rsl_rl",
         "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:ImageDistillationRunnerCfg",
         "rsl_rl_distillation_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:ImageDistillationRunnerCfg",
+        "rsl_rl_student_ppo_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:ImageStudentPPORunnerCfg",
     },
 )
 

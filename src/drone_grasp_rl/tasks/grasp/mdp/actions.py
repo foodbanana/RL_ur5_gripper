@@ -123,6 +123,8 @@ class InterpolatedRelativeJointPositionAction(ActionTerm):
                 phase = manager.get_term_cfg(self.cfg.judge_term).func.phase
                 holding = (phase == 1) | (phase == 2) | (phase == 3)
                 step = step * (~holding).unsqueeze(-1)
+        if self.cfg.base_feedforward > 0.0:
+            step = step + self._feedforward_step()
         if self.cfg.slow_distance is not None:
             from .rewards import tcp_in_grasp_frame  # noqa: PLC0415 (rewards imports this module)
 
@@ -148,6 +150,55 @@ class InterpolatedRelativeJointPositionAction(ActionTerm):
         self._goal = torch.max(torch.min(self._goal + step, self._upper), self._lower)
         self._substep.zero_()
 
+    def _tcp_jacobian(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Linear TCP Jacobian (N, 3, J), angular Jacobian (N, 3, J) of the arm joints and the TCP lever arm (N, 3)."""
+        from isaaclab.utils.math import quat_apply  # noqa: PLC0415
+
+        from drone_grasp_rl.assets.robots import TCP_BODY_NAME, TCP_OFFSET_POS  # noqa: PLC0415
+
+        robot = self._asset
+        if not hasattr(self, "_tcp_body"):
+            self._tcp_body = robot.body_names.index(TCP_BODY_NAME)
+            self._jac_body = self._tcp_body - 1 if robot.is_fixed_base else self._tcp_body
+            self._jac_cols = [j + robot.num_base_dofs for j in self._joint_ids]
+            self._tcp_offset = torch.tensor(TCP_OFFSET_POS, device=self.device).repeat(self.num_envs, 1)
+            self._eye3 = torch.eye(3, device=self.device)
+            self._eye6 = torch.eye(6, device=self.device)
+        jac = robot.data.body_link_jacobian_w.torch[:, self._jac_body][:, :, self._jac_cols]
+        r = quat_apply(robot.data.body_link_pose_w.torch[:, self._tcp_body, 3:7], self._tcp_offset)
+        jv = jac[:, :3] - torch.linalg.cross(r.unsqueeze(-1).expand(-1, -1, jac.shape[-1]), jac[:, 3:], dim=1)
+        return jv, jac[:, 3:], r
+
+    def _base_tcp_velocity(self, jv: torch.Tensor, r: torch.Tensor) -> torch.Tensor:
+        """TCP velocity the moving base causes (N, 3) [m/s]: simulator or Stewart FK (``base_velocity``)."""
+        from .observations import frame_lin_vel_w  # noqa: PLC0415
+
+        robot, env = self._asset, self._env
+        fk = env.__dict__.get("_drone_grasp_fk_term")
+        if self.cfg.base_velocity == "fk" and fk is not None:
+            # deployable: the platform's motion from its leg encoders (FK), at the TCP lever arm
+            tcp_w = robot.data.body_link_pose_w.torch[:, self._tcp_body, :3] + r
+            return fk.plate_lin_vel_w + torch.linalg.cross(fk.plate_ang_vel_w, tcp_w - fk.plate_pos_w, dim=-1)
+        qd = robot.data.joint_vel.torch[:, self._joint_ids_torch]
+        return frame_lin_vel_w(env, "tcp") - (jv @ qd.unsqueeze(-1)).squeeze(-1)
+
+    def _feedforward_step(self) -> torch.Tensor:
+        """Joint goal step that cancels ``base_feedforward`` of the base's vertical TCP velocity over the next policy
+        step, keeping the TCP orientation and horizontal motion (damped least squares on the 6D TCP Jacobian).
+
+        The drone hovers at a fixed height and follows the base only in x and y (``drone_hover.follow_asset``), so the
+        base's vertical motion is what the arm must take out while the gripper closes; with this term the policy only
+        adds the residual. The base velocity is the latest one (FK finite difference on the student), not a prediction.
+        """
+        jv, jw, r = self._tcp_jacobian()
+        v_base = self._base_tcp_velocity(jv, r)
+        twist = torch.zeros(self.num_envs, 6, device=self.device)
+        twist[:, 2] = -self.cfg.base_feedforward * v_base[:, 2]
+        jac = torch.cat([jv, jw], dim=1)
+        a = jac @ jac.transpose(1, 2) + 0.05**2 * self._eye6
+        dq = (jac.transpose(1, 2) @ torch.linalg.solve(a, twist.unsqueeze(-1))).squeeze(-1)
+        return dq * self._env.step_dt
+
     def _limit_relative_speed(self, step: torch.Tensor, v_max: torch.Tensor) -> torch.Tensor:
         """Change the joint goal step so the TCP moves at most ``v_max`` (N, 1) [m/s] relative to the drone.
 
@@ -156,31 +207,10 @@ class InterpolatedRelativeJointPositionAction(ActionTerm):
         the linear TCP velocity is scaled down to ``v_max`` and the joint step corrected by damped least squares. On a
         still base this slows the approach like the joint scaling; on a moving base the arm may still follow the base.
         """
-        from isaaclab.utils.math import quat_apply  # noqa: PLC0415
-
-        from drone_grasp_rl.assets.robots import TCP_BODY_NAME, TCP_OFFSET_POS  # noqa: PLC0415
-
-        from .observations import frame_lin_vel_w  # noqa: PLC0415
-
-        robot, env = self._asset, self._env
-        if not hasattr(self, "_tcp_body"):
-            self._tcp_body = robot.body_names.index(TCP_BODY_NAME)
-            self._jac_body = self._tcp_body - 1 if robot.is_fixed_base else self._tcp_body
-            self._jac_cols = [j + robot.num_base_dofs for j in self._joint_ids]
-            self._tcp_offset = torch.tensor(TCP_OFFSET_POS, device=self.device).repeat(self.num_envs, 1)
-            self._eye3 = torch.eye(3, device=self.device)
-        jac = robot.data.body_link_jacobian_w.torch[:, self._jac_body][:, :, self._jac_cols]
-        r = quat_apply(robot.data.body_link_pose_w.torch[:, self._tcp_body, 3:7], self._tcp_offset)
-        jv = jac[:, :3] - torch.linalg.cross(r.unsqueeze(-1).expand(-1, -1, jac.shape[-1]), jac[:, 3:], dim=1)
+        env = self._env
+        jv, _, r = self._tcp_jacobian()
         dt = env.step_dt
-        qd = robot.data.joint_vel.torch[:, self._joint_ids_torch]
-        fk = env.__dict__.get("_drone_grasp_fk_term")
-        if self.cfg.base_velocity == "fk" and fk is not None:
-            # deployable: the platform's motion from its leg encoders (FK), at the TCP lever arm
-            tcp_w = robot.data.body_link_pose_w.torch[:, self._tcp_body, :3] + r
-            v_base = fk.plate_lin_vel_w + torch.linalg.cross(fk.plate_ang_vel_w, tcp_w - fk.plate_pos_w, dim=-1)
-        else:
-            v_base = frame_lin_vel_w(env, "tcp") - (jv @ qd.unsqueeze(-1)).squeeze(-1)
+        v_base = self._base_tcp_velocity(jv, r)
         if self.cfg.drone_velocity == "marker":
             marker = env.__dict__.get("_drone_grasp_marker_term")
             v_drone = marker.drone_vel_w_est if marker is not None else torch.zeros_like(v_base)
@@ -278,6 +308,11 @@ class InterpolatedRelativeJointPositionActionCfg(ActionTermCfg):
     hold_after_grasp: bool = False
     """Freeze the goal once the grasp judge has the grasp."""
 
+    base_feedforward: float = 0.0
+    """Gain of the base-motion feed-forward (0 = off): each policy step the joint goal also moves to cancel this
+    fraction of the base's vertical TCP velocity (:meth:`InterpolatedRelativeJointPositionAction._feedforward_step`,
+    base velocity from ``base_velocity``); the policy's action is the residual. Also while holding the grasp."""
+
     judge_term: str = "grasp_success"
     """Termination term holding the grasp judge (for ``hold_after_grasp``)."""
 
@@ -303,6 +338,8 @@ class ProfiledBinaryJointPositionAction(BinaryJointPositionAction):
         self._target = self._open_command.repeat(self.num_envs, 1)
         self._joint_ids_torch = wp.to_torch(self._joint_ids).long()
         self._closing = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self._pending = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self._waited = torch.zeros(self.num_envs, device=self.device)
 
     @property
     def target(self) -> torch.Tensor:
@@ -317,8 +354,26 @@ class ProfiledBinaryJointPositionAction(BinaryJointPositionAction):
     def process_actions(self, actions: torch.Tensor):
         self._raw_actions[:] = actions
         close = actions[:, 0] < 0
+        if self.cfg.close_gate_speed is not None:
+            close = self._gate(close)
         self._closing = self._closing | close if self.cfg.latch_close else close
         self._processed_actions = torch.where(self._closing.unsqueeze(-1), self._close_command, self._open_command)
+
+    def _gate(self, close: torch.Tensor) -> torch.Tensor:
+        """Close-timing rule: a close command waits (held as pending) while the platform's vertical speed (Stewart FK)
+        is below ``close_gate_speed``, i.e. near a turn of its heave where it accelerates most, for at most
+        ``close_gate_max_wait``. Without the FK term (no moving platform) the command passes."""
+        fk = self._env.__dict__.get("_drone_grasp_fk_term")
+        if fk is None:
+            return close
+        self._pending |= close & ~self._closing
+        allowed = (fk.plate_lin_vel_w[:, 2].abs() >= self.cfg.close_gate_speed) | (
+            self._waited >= self.cfg.close_gate_max_wait
+        )
+        self._waited += self._pending.float() * self._env.step_dt
+        out = self._pending & allowed
+        self._pending &= ~out
+        return out | (close & self._closing)
 
     def apply_actions(self):
         self._target += (self._processed_actions - self._target).clamp(-self._max_step, self._max_step)
@@ -332,6 +387,8 @@ class ProfiledBinaryJointPositionAction(BinaryJointPositionAction):
         self._processed_actions = self._processed_actions.clone()
         self._processed_actions[ids] = self._target[ids]
         self._closing[ids] = False
+        self._pending[ids] = False
+        self._waited[ids] = 0.0
 
 
 @configclass
@@ -345,3 +402,10 @@ class ProfiledBinaryJointPositionActionCfg(BinaryJointPositionActionCfg):
 
     latch_close: bool = False
     """Keep closing after the first close command until the episode ends."""
+
+    close_gate_speed: float | None = None
+    """Close-timing rule (moving platform): hold a close command until the platform's vertical speed from the Stewart
+    FK is at least this [m/s] (away from the turns of its heave). None turns it off."""
+
+    close_gate_max_wait: float = 1.0
+    """Longest wait of a held close command [s] (``close_gate_speed``)."""

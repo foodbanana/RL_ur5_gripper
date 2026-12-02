@@ -5,7 +5,7 @@
 
 from isaaclab.utils import configclass
 
-from isaaclab_rl.rsl_rl import RslRlMLPModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
+from isaaclab_rl.rsl_rl import RslRlCNNModelCfg, RslRlMLPModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
 
 @configclass
@@ -63,3 +63,26 @@ class StudentPPORunnerCfg(PPORunnerCfg):
         super().__post_init__()
         self.algorithm.entropy_coef = 0.0005
         self.algorithm.learning_rate = 3.0e-5
+
+
+@configclass
+class ImageStudentPPORunnerCfg(StudentPPORunnerCfg):
+    """RL fine-tuning of the distilled image student (``ImageDistillationRunnerCfg``): the same CNN + MLP actor on the
+    wrist RGB-D image and the student proprioception, the teacher's privileged critic."""
+
+    experiment_name = "drone_grasp_ur5_image_student"
+    obs_groups = {"actor": ["student_proprio", "student_image"], "critic": ["policy", "critic"]}
+    actor = RslRlCNNModelCfg(
+        cnn_cfg=RslRlCNNModelCfg.CNNCfg(
+            output_channels=[16, 32, 64, 64],
+            kernel_size=[5, 3, 3, 3],
+            stride=[2, 2, 2, 2],
+            padding="zeros",
+            activation="elu",
+            global_pool="avg",
+        ),
+        hidden_dims=[256, 128, 64],
+        activation="elu",
+        obs_normalization=True,
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.1),
+    )
