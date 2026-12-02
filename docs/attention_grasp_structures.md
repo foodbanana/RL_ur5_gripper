@@ -821,3 +821,68 @@ critic: 특권 정보 MLP (지금과 같음)
 
   - 앙상블 σ는 실제 오차보다 3~6배 작다(짧은 lead일수록 심함). 보정 배율은 `stewart_predicted_future`의 `std_scale`(기본 1.0)로 줄 수 있다.
   - 이미 학습된 B·G·B4는 보정 전 σ로 학습했으므로 바꾸면 입력 분포가 달라진다. 보정(예: `std_scale=4`)은 **다음 학습부터** 적용.
+
+### 20.5 B의 2단계 PPO (8절 2단계)
+- 시작점: 증류한 B(학습 seed 42·7, `model_1499.pt`) → `scripts/student_to_ppo.py`(학생 → actor, 선생 `try28s`의 critic, 행동 std 0.1).
+- `AttnBPPORunnerCfg`(lr 3e-5, entropy 0.0005), 1024 env, 1500 iteration(seed당 약 2.7시간, 두 개 동시).
+- 학습 환경:
+  - 사인파 small·mid·big 같은 비율(기본은 big 0.25).
+  - env의 30 %는 Pohang train 재생, 진폭 ×1~×3 무작위(`replay_fraction=0.3`, `replay_scale=[1,3]`, `MixedMotion`).
+  - 연속 Stewart 모드, 마커 공백은 기본(그대로).
+- run: `logs/rsl_rl/drone_grasp_ur5_attention/2026-12-02_00-13-25_attnBppo_s42`, `..._00-14-10_attnBppo_s7`.
+
+**중간 체크포인트 평가** (가림 없음, 성공률 %):
+
+| iteration | 0 (첫 갱신 뒤) | **200** | 600 | 1499 |
+|---|---|---|---|---|
+| 사인 big | 55.7 | **72.9** | 73.9 | 68.7 |
+| Pohang ×3 | 85.0 | **92.7** | 90.4 | 88.4 |
+
+- iteration 0(`model_0.pt`는 첫 PPO 갱신 한 번 뒤)에서 7 %p 떨어진다.
+  - 새로 시작한 Adam은 첫 걸음마다 모든 가중치를 거의 lr만큼 같은 크기로 움직인다.
+  - 변환 자체는 같다: 같은 관측에서 증류 B와 변환 actor의 행동 차이가 0, 같은 평가 seed에서 결과도 같다.
+- 200까지 빠르게 회복하며 좋아지고, 그 뒤로는 그대로이거나 조금 나빠진다.
+  - 1499에서는 머뭇거리다 끝나는 실패(`time_out`)가 늘었다(전체 292회, 200에서는 51회).
+
+**iteration 200 전체 평가** (가림 없음 / 기본):
+
+| 학생 | small | mid | big | Pohang ×1 | Pohang ×3 |
+|---|---|---|---|---|---|
+| B (증류) | 94.7 / 82.8 | 90.2 / 79.7 | 62.9 / 52.2 | 95.6 / 85.7 | 88.5 / 77.0 |
+| **B + PPO 200** | **96.1 / 88.4** | **93.3** / 82.8 | 72.9 / 64.5 | **96.0 / 88.6** | **92.7 / 82.7** |
+| B + PPO 1499 | 93.1 / 84.2 | 91.2 / 80.2 | 68.7 / 55.4 | 94.0 / 86.3 | 88.4 / 78.2 |
+| B4 (MLP) | 94.0 / 87.8 | 92.5 / **85.2** | **79.7 / 65.7** | 94.3 / **88.6** | 84.8 / 79.5 |
+
+- **PPO 200은 10개 조건 모두에서 증류 B보다 낫다.** 사인 big은 +10 / +12 %p, Pohang ×3은 +4 / +6 %p.
+- B4(MLP)와 비교:
+  - 사인 big 가림 없음의 차이가 17 %p에서 7 %p로 줄었다. 기본 조건은 거의 같다(64.5 vs 65.7).
+  - Pohang ×3에서는 B4보다 8 / 3 %p 높다.
+  - small·mid·Pohang ×1도 같거나 높다. mid 기본만 2.4 %p 낮다.
+- **연속 모드 평가**(1499, 가림 없음): mid 90.4, big 69.5, Pohang ×1 93.6, Pohang ×3 84.8. 리셋 모드와 표본 흔들림 안에서 같다.
+- **권장 체크포인트: `model_200.pt`**(두 seed 모두).
+- 다음 PPO에서 바꿀 것:
+  - 처음 수십 iteration은 lr warm-up(또는 더 작은 lr).
+  - 중간 평가로 조기 종료.
+  - 400 iteration 안팎이면 충분해 보인다.
+
+명령(`train_attn.sh`와 같은 형식, 레포 폴더에서):
+```bash
+D=logs/rsl_rl/drone_grasp_ur5_attention/<B 증류 run>
+T28=logs/rsl_rl/drone_grasp_ur5/2026-11-25_13-08-35_try28s_stewart_markerview/model_44088.pt
+uv run python scripts/student_to_ppo.py --student $D/model_1499.pt --teacher $T28 --out $D/model_1499_ppo.pt --std 0.1
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl_rl \
+  --task DroneGraspRl-Grasp-UR5-Stewart-AttnB-Student --agent rsl_rl_attention_ppo_cfg_entry_point \
+  --num_envs 1024 --max_iterations 1500 --checkpoint $D/model_1499_ppo.pt --no-resume_optimizer_state \
+  env.curriculum.base_motion.params.initial=1.0 \
+  env.actions.base_motion.replay_file=$PWD/src/drone_grasp_rl/assets/data/base_motion/pohang00_rpy.npz \
+  env.actions.base_motion.replay_split=train env.actions.base_motion.replay_fraction=0.3 \
+  "env.actions.base_motion.replay_scale=[1.0,3.0]" env.actions.base_motion.continuous=True \
+  env.actions.base_motion.preset_weights.big=1.0 agent.seed=42 agent.run_name=attnBppo_s42
+# 평가: scripts/eval_policy.py ... --agent rsl_rl_attention_ppo_cfg_entry_point --checkpoint <run>/model_200.pt
+```
+
+### 20.6 다음 후보
+1. 실물용 후보는 **B + PPO 200**. 마커 공백이 긴 조건(기본)에서 B4와 비슷하거나 낫다.
+2. 같은 PPO를 G·A에도 적용해 구조 비교를 PPO 뒤 상태로 다시 하기(증류만으로는 B > A ≈ G).
+3. lr warm-up과 조기 종료를 넣은 PPO, 예측기 σ 보정(`std_scale`)을 켠 재학습.
+4. 나중 계획(18·19절): 이미지 patch attention, attention 구조의 선생.
