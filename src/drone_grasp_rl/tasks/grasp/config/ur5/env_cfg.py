@@ -655,6 +655,69 @@ class UR5GraspStewartAttnGStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
 
 
 @configclass
+class UR5GraspStewartAttnIStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
+    """Structure I student (comparison study, ``docs/attention_grasp_structures.md`` 18): the wrist RGB-D image as
+    patch tokens (``student_image``, (N, 4, 96, 128), the image student's camera, noise curriculum and visual
+    randomization) plus the base-motion tokens of A (``att_base``, ``att_future``); the arm state is the query. No
+    marker input: ``att_drone`` stays only for the deployable slowdown of the arm action."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _setup_image_student(self, num_envs=256)
+        _setup_attention_obs(self, "A")
+        self.observations.student_proprio = None
+
+
+ATTENTION_ARM_HISTORY = 30
+"""Arm time tokens of the attention teacher (structure T): the last 1 s of actions and TCP positions at 30 Hz."""
+
+
+@configclass
+class UR5GraspStewartAttnTeacherEnvCfg(UR5GraspStewartEnvCfg):
+    """Structure T, the attention teacher (``docs/attention_grasp_structures.md`` 19): :class:`UR5GraspStewartEnvCfg`
+    (the MLP teacher ``try28s``'s environment, privileged ``policy`` and ``critic`` groups) plus its token groups:
+
+    - ``tea_base``: platform FK pose / rates and base IMU over the last 2 s, (N, 60, 18), oldest first
+    - ``tea_future``: the exact future platform poses relative to now (``stewart_future_pose``, ``source="true"``),
+      (N, 30) = 5 x 6
+    - ``tea_arm``: last actions and TCP positions over the last 1 s, (N, 30, 10): the arm's side of the base-arm link
+    - ``tea_grid``: the dense intercept grid from the true drone state and the exact future (``intercept_grid``,
+      ``source="true"``), (N, 270 x 17)
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        import copy
+
+        from isaaclab.managers import ObservationGroupCfg as ObsGroup
+        from isaaclab.managers import ObservationTermCfg as ObsTerm
+
+        from drone_grasp_rl.assets.bases import STEWART_LEG_JOINTS
+
+        pol = self.observations.policy
+
+        def group(terms: dict, history: int = 0) -> ObsGroup:
+            g = ObsGroup()
+            for name, term in terms.items():
+                setattr(g, name, copy.deepcopy(term))
+            g.enable_corruption = False
+            g.concatenate_terms = True
+            if history:
+                g.history_length = history
+                g.flatten_history_dim = False
+            return g
+
+        fk = ObsTerm(func=mdp.stewart_fk_state, params={"leg_joint_names": STEWART_LEG_JOINTS}, scale=5.0)
+        obs = self.observations
+        obs.tea_base = group({"stewart_fk": fk, "base_imu": pol.base_imu}, history=ATTENTION_HISTORY)
+        obs.tea_future = group(
+            {"base_future": ObsTerm(func=mdp.stewart_future_pose, params={"source": "true"}, scale=5.0)}
+        )
+        obs.tea_arm = group({"actions": pol.actions, "tcp_pos": pol.tcp_pos}, history=ATTENTION_ARM_HISTORY)
+        obs.tea_grid = group({"grid": ObsTerm(func=mdp.intercept_grid, params={"source": "true"})})
+
+
+@configclass
 class UR5GraspStewartAttnCStudentEnvCfg(UR5GraspStewartStudentEnvCfg):
     """Structure C student (GRU belief encoder with a gate and auxiliary decoders)."""
 

@@ -1,7 +1,8 @@
 """Policy models for RSL-RL 5.5 (``class_name = "drone_grasp_rl.rl.models:<Class>"``): attention-based encoders for the
 drone grasp (``docs/attention_grasp_structures.md``).
 
-- :class:`TokenAttentionModel` (structures A and B): the 1D *query groups* (arm state) are normalized and projected to
+- :class:`TokenAttentionModel` (structures A, B, G; I with image patch tokens; T, the attention teacher, with
+  self-attention over a block's tokens): the 1D *query groups* (arm state) are normalized and projected to
   a query; each *token group* (an observation group of shape (N, T, F), or (N, T * F) reshaped) is encoded token by
   token (a 1D convolution along the token axis that keeps the length, or a linear layer), gets a time coordinate tau,
   and multi-head attention blocks pool groups of tokens with the query (He et al., "Attention-Based Map Encoding for
@@ -28,11 +29,46 @@ def _activation(name: str) -> nn.Module:
 
 
 class _TokenEncoder(nn.Module):
-    """Tokens (B, T, F) -> features (B, T, d - 1) plus the time coordinate tau -> (B, T, d)."""
+    """Tokens (B, T, F) -> features (B, T, d - 1) plus the time coordinate tau -> (B, T, d).
 
-    def __init__(self, num_tokens: int, features: int, d_model: int, encoder: str, kernel: int, tau: list[float]):
+    ``encoder="patch"`` (image patch tokens, structure I): the observation is an image (B, C, H, W) in [0, 1]; a
+    strided CNN stem (3 x stride 2 = ``patch`` 8) turns each 8 x 8 pixel patch into features (d - 3) plus its image
+    position (u, v in [-1, 1]) and its mean depth (the last channel), so T = (H / 8) x (W / 8) tokens and the
+    attention over them is a heat map on the image. No normalizer (the image is already in [0, 1])."""
+
+    def __init__(
+        self,
+        num_tokens: int,
+        features: int,
+        d_model: int,
+        encoder: str,
+        kernel: int,
+        tau: list[float] | None,
+        image_size: tuple[int, int] | None = None,
+        patch: int = 8,
+    ):
         super().__init__()
         self.num_tokens, self.features, self.encoder = num_tokens, features, encoder
+        if encoder == "patch":
+            assert patch == 8, "the CNN stem has three stride-2 layers (8 x 8 pixel patches)"
+            h, w = image_size
+            assert h % patch == 0 and w % patch == 0 and num_tokens == (h // patch) * (w // patch), (
+                f"{num_tokens} tokens do not tile a {h} x {w} image in {patch} x {patch} patches"
+            )
+            self.grid = (h // patch, w // patch)
+            self.patch = patch
+            self.net = nn.Sequential(
+                nn.Conv2d(features, 32, 5, stride=2, padding=2),
+                nn.ELU(),
+                nn.Conv2d(32, 64, 3, stride=2, padding=1),
+                nn.ELU(),
+                nn.Conv2d(64, d_model - 3, 3, stride=2, padding=1),
+            )
+            v, u = torch.meshgrid(
+                torch.linspace(-1.0, 1.0, self.grid[0]), torch.linspace(-1.0, 1.0, self.grid[1]), indexing="ij"
+            )
+            self.register_buffer("uv", torch.stack([u, v], dim=-1).reshape(1, num_tokens, 2))
+            return
         self.normalizer = EmpiricalNormalization(features)
         out = d_model - 1
         if encoder == "conv":  # length-preserving 1D convolution along the token axis (the paper's map CNN)
@@ -50,10 +86,34 @@ class _TokenEncoder(nn.Module):
         self.register_buffer("tau", torch.tensor(tau, dtype=torch.float32).view(1, num_tokens, 1))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.encoder == "patch":
+            b = x.shape[0]
+            f = self.net(x).flatten(2).transpose(1, 2)  # (B, T, d - 3), row-major over the patch grid
+            depth = nn.functional.avg_pool2d(x[:, -1:], self.patch).flatten(1).unsqueeze(-1)  # (B, T, 1)
+            return torch.cat([f, self.uv.expand(b, -1, -1), depth], dim=-1)
         x = x.reshape(x.shape[0], self.num_tokens, self.features)
         x = self.normalizer(x.reshape(-1, self.features)).reshape(x.shape)
         h = self.net(x.transpose(1, 2)).transpose(1, 2) if self.encoder == "conv" else self.net(x)
         return torch.cat([h, self.tau.expand(x.shape[0], -1, -1)], dim=-1)
+
+
+class _SelfAttentionLayer(nn.Module):
+    """Pre-norm transformer layer over a block's tokens (structure T: base and arm time tokens attend to each other
+    before the query pools them); keeps the last attention weights averaged over heads, (B, T, T)."""
+
+    def __init__(self, d_model: int, num_heads: int):
+        super().__init__()
+        self.norm1, self.norm2 = nn.LayerNorm(d_model), nn.LayerNorm(d_model)
+        self.mha = nn.MultiheadAttention(d_model, num_heads, batch_first=True)
+        self.ffn = nn.Sequential(nn.Linear(d_model, 2 * d_model), nn.ELU(), nn.Linear(2 * d_model, d_model))
+        self.last_weights: torch.Tensor | None = None
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.norm1(x)
+        z, w = self.mha(h, h, h, need_weights=True, average_attn_weights=True)
+        self.last_weights = w.detach()
+        x = x + z
+        return x + self.ffn(self.norm2(x))
 
 
 class TokenAttentionModel(MLPModel):
@@ -66,6 +126,8 @@ class TokenAttentionModel(MLPModel):
         attention_blocks: lists of token group names; each block concatenates its groups' tokens and pools them with
             one multi-head attention (query = the projected query input).
         d_model, num_heads: attention width and heads (the paper: 64, 16).
+        self_attention: per block, the number of self-attention layers over its tokens before the query pools them
+            (structure T; default none), with ``self_attention_heads`` heads.
     """
 
     def __init__(
@@ -83,6 +145,8 @@ class TokenAttentionModel(MLPModel):
         attention_blocks: list[list[str]] | None = None,
         d_model: int = 64,
         num_heads: int = 16,
+        self_attention: list[int] | None = None,
+        self_attention_heads: int = 4,
     ) -> None:
         self.query_groups = list(query_groups)
         self.token_cfg = dict(token_groups)
@@ -96,9 +160,23 @@ class TokenAttentionModel(MLPModel):
         self.query = nn.Sequential(nn.Linear(self.obs_dim, d_model), nn.LayerNorm(d_model))
         self.encoders = nn.ModuleDict(
             {
-                name: _TokenEncoder(c["tokens"], c["features"], d_model, c["encoder"], c.get("kernel", 3), c["tau"])
+                name: _TokenEncoder(
+                    c["tokens"],
+                    c["features"],
+                    d_model,
+                    c["encoder"],
+                    c.get("kernel", 3),
+                    c.get("tau"),
+                    image_size=c.get("image_size"),
+                    patch=c.get("patch", 8),
+                )
                 for name, c in self.token_cfg.items()
             }
+        )
+        layers = list(self_attention) if self_attention else [0] * len(self.blocks)
+        assert len(layers) == len(self.blocks), "self_attention needs one entry per attention block"
+        self.self_attentions = nn.ModuleList(
+            [nn.Sequential(*[_SelfAttentionLayer(d_model, self_attention_heads) for _ in range(n)]) for n in layers]
         )
         self.token_norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in self.blocks])
         self.attentions = nn.ModuleList(
@@ -124,8 +202,9 @@ class TokenAttentionModel(MLPModel):
         q_in = super().get_latent(obs)  # normalized query groups (N, Dq)
         q = self.query(q_in).unsqueeze(1)  # (N, 1, d)
         outs, weights = [q_in], []
-        for block, norm, mha in zip(self.blocks, self.token_norms, self.attentions, strict=True):
-            tokens = norm(torch.cat([self.encoders[g](obs[g]) for g in block], dim=1))
+        layers = zip(self.blocks, self.self_attentions, self.token_norms, self.attentions, strict=True)
+        for block, sa, norm, mha in layers:
+            tokens = norm(sa(torch.cat([self.encoders[g](obs[g]) for g in block], dim=1)))
             z, w = mha(q, tokens, tokens, need_weights=True, average_attn_weights=True)
             outs.append(z.squeeze(1))
             weights.append(w.squeeze(1).detach())
@@ -136,7 +215,8 @@ class TokenAttentionModel(MLPModel):
         super().update_normalization(obs)
         if self.obs_normalization:
             for name, enc in self.encoders.items():
-                enc.normalizer.update(obs[name].reshape(-1, enc.features))
+                if enc.encoder != "patch":
+                    enc.normalizer.update(obs[name].reshape(-1, enc.features))
 
     def as_jit(self) -> nn.Module:
         raise NotImplementedError("TokenAttentionModel has no JIT export yet")

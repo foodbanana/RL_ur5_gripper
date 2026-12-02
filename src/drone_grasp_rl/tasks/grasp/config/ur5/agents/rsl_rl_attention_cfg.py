@@ -20,7 +20,8 @@ from drone_grasp_rl.tasks.grasp.mdp.intercept import (
     GRID_SIZE,
 )
 
-from ..env_cfg import ATTENTION_DRONE_TOKENS, ATTENTION_HISTORY
+from ..camera import IMAGE_STUDENT_HEIGHT, IMAGE_STUDENT_WIDTH
+from ..env_cfg import ATTENTION_ARM_HISTORY, ATTENTION_DRONE_TOKENS, ATTENTION_HISTORY
 from .rsl_rl_distillation_cfg import DistillationRunnerCfg
 from .rsl_rl_ppo_cfg import PPORunnerCfg
 
@@ -60,10 +61,31 @@ TOKENS_G = {
     "att_drone": TOKENS_A["att_drone"],
 }
 
+PATCH = 8
+"""Image patch size [px] of structure I (the CNN stem's three stride-2 layers)."""
+TOKENS_I = {
+    "att_base": TOKENS_A["att_base"],
+    "att_future": TOKENS_A["att_future"],
+    # wrist RGB-D (4, 96, 128) -> 12 x 16 patch tokens with (u, v) and mean depth instead of tau
+    "student_image": {
+        "tokens": (IMAGE_STUDENT_HEIGHT // PATCH) * (IMAGE_STUDENT_WIDTH // PATCH),
+        "features": 4,
+        "encoder": "patch",
+        "image_size": [IMAGE_STUDENT_HEIGHT, IMAGE_STUDENT_WIDTH],
+        "patch": PATCH,
+    },
+}
+TOKENS_T = {
+    "tea_base": TOKENS_A["att_base"],
+    "tea_future": TOKENS_A["att_future"],
+    "tea_arm": {"tokens": ATTENTION_ARM_HISTORY, "features": 10, "encoder": "conv", "kernel": 5, "tau": _past(30)},
+    "tea_grid": TOKENS_G["att_grid"],
+}
+
 
 @configclass
 class TokenAttentionModelCfg(RslRlMLPModelCfg):
-    """:class:`drone_grasp_rl.rl.models.TokenAttentionModel` (structures A, B)."""
+    """:class:`drone_grasp_rl.rl.models.TokenAttentionModel` (structures A, B, G, I, T)."""
 
     class_name: str = "drone_grasp_rl.rl.models:TokenAttentionModel"
     hidden_dims: list[int] = [256, 128, 64]
@@ -74,6 +96,8 @@ class TokenAttentionModelCfg(RslRlMLPModelCfg):
     attention_blocks: list[list[str]] = []
     d_model: int = 64
     num_heads: int = 16
+    self_attention: list[int] | None = None
+    self_attention_heads: int = 4
 
 
 @configclass
@@ -147,6 +171,44 @@ class AttnGDistillationRunnerCfg(DistillationRunnerCfg):
 
 
 @configclass
+class AttnIDistillationRunnerCfg(DistillationRunnerCfg):
+    """Structure I (comparison study): teacher (``policy``) -> image patch attention student, no marker input. Blocks:
+    base-motion tokens (as A), image patch tokens (the attention = a heat map on the wrist image). Fewer environments
+    (rendering, 256 like the image student ``is3``) and a window of 2 steps per gradient (batch 512)."""
+
+    experiment_name = "drone_grasp_ur5_attention"
+    obs_groups = {"student": ["att_arm", "att_base", "att_future", "student_image"], "teacher": ["policy"]}
+    student = TokenAttentionModelCfg(
+        token_groups=TOKENS_I,
+        attention_blocks=[["att_base", "att_future"], ["student_image"]],
+        distribution_cfg=_STUDENT_DIST,
+    )
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.algorithm.gradient_length = 2
+
+
+_TEACHER_MODEL = dict(
+    query_groups=["policy"],
+    token_groups=TOKENS_T,
+    attention_blocks=[["tea_base", "tea_future", "tea_arm"], ["tea_grid"]],
+    self_attention=[1, 0],
+)
+
+
+@configclass
+class AttnTDistillationRunnerCfg(DistillationRunnerCfg):
+    """Structure T, the attention teacher, step 1: distilled from the MLP teacher (``try28s``) for a fast start. The
+    query is the MLP teacher's whole privileged input (``policy``); block 1: base past + exact future + arm past time
+    tokens with one self-attention layer (the base-arm link), block 2: the exact intercept grid."""
+
+    experiment_name = "drone_grasp_ur5_attention_teacher"
+    obs_groups = {"student": ["policy", "tea_base", "tea_future", "tea_arm", "tea_grid"], "teacher": ["policy"]}
+    student = TokenAttentionModelCfg(**_TEACHER_MODEL, distribution_cfg=_STUDENT_DIST)
+
+
+@configclass
 class AttnCDistillationRunnerCfg(DistillationRunnerCfg):
     """Structure C: teacher (``policy``) -> GRU belief student with auxiliary decoders (truncated BPTT over 6
     steps, loss averaged over the window). With BPTT the student takes ``2 * 24 / gradient_length`` gradient steps
@@ -203,4 +265,15 @@ class AttnGPPORunnerCfg(AttnAPPORunnerCfg):
         token_groups=TOKENS_G,
         attention_blocks=[["att_grid"], ["att_drone"]],
         distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.1),
+    )
+
+
+@configclass
+class AttnTPPORunnerCfg(AttnAPPORunnerCfg):
+    """Structure T, step 2: PPO of the attention teacher (privileged inputs), the MLP teacher's critic."""
+
+    experiment_name = "drone_grasp_ur5_attention_teacher"
+    obs_groups = {"actor": ["policy", "tea_base", "tea_future", "tea_arm", "tea_grid"], "critic": ["policy", "critic"]}
+    actor = TokenAttentionModelCfg(
+        **_TEACHER_MODEL, distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.1)
     )
