@@ -886,3 +886,87 @@ OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl
 2. 같은 PPO를 G·A에도 적용해 구조 비교를 PPO 뒤 상태로 다시 하기(증류만으로는 B > A ≈ G).
 3. lr warm-up과 조기 종료를 넣은 PPO, 예측기 σ 보정(`std_scale`)을 켠 재학습.
 4. 나중 계획(18·19절): 이미지 patch attention, attention 구조의 선생.
+
+## 21. 18·19절 구현과 결과 (2026-12-02): 이미지 patch attention 학생 I, attention 선생 T
+
+### 21.1 구현
+- `src/drone_grasp_rl/rl/models.py`
+  - patch 토큰 encoder(`encoder="patch"`): stride 2 conv 3층 → 8 × 8 픽셀 patch마다 특징 + 화면 위치(u, v) + 평균 깊이.
+    96 × 128 RGB-D 이미지에서 12 × 16 = 192개 토큰. 정규화기 없음(이미지 그대로).
+  - block별 self-attention 층(선택, `self_attention=[1, 0]`): pre-norm MHA + FFN. 비어 있으면 A·B·G와 같아서 예전 체크포인트도 그대로 읽힌다.
+- 구조 I (`DroneGraspRl-Grasp-UR5-Stewart-AttnI-Student`, `AttnIDistillationRunnerCfg`)
+  - query `att_arm`. block ① `att_base` + `att_future`(A와 같음), block ② `student_image`(192 patch).
+  - **마커 입력 없음.** `att_drone`은 접근 감속 규칙에만 남김(이미지 학생 `is3`와 같음).
+  - `try28s`에서 증류, 256 env(카메라 렌더링), `gradient_length=2`, 2000 iteration(약 5.5시간, 9.4 s/it).
+- 구조 T (`DroneGraspRl-Grasp-UR5-Stewart-AttnTeacher`, `AttnTDistillationRunnerCfg` / `AttnTPPORunnerCfg`)
+  - query `policy`(MLP 선생 입력 70차원 전체, 특권 정보).
+  - block ① `tea_base`(FK·IMU 60개, 2 s) + `tea_future`(정확한 미래 10개) + `tea_arm`(팔 명령·TCP 30개, 1 s) → self-attention 1층(head 4).
+  - block ② `tea_grid`(정확한 잡을 지점 격자 270점, `source="true"`).
+  - `try28s`에서 증류(1024 env, 1500 iteration, seed 42·7) → PPO 600 iteration(seed 42).
+  - PPO는 270점 격자 attention 때문에 minibatch 6144개에서 GPU 메모리가 부족 → `agent.algorithm.num_mini_batches=16`.
+- `scripts/render_attention_overlay.py --block 1`: I의 patch attention을 정책이 받는 손목 이미지 위 heat map으로 그림.
+
+### 21.2 구조 I 결과 (학습 seed 42, 성공률 %, 평가 seed 2개 × 256회)
+
+| 학생 | small | mid | big | Pohang ×1 | Pohang ×3 |
+|---|---|---|---|---|---|
+| **I** (patch attention, 마커 없음, 2000 it) | 90.4 / 89.1 | 89.3 / 84.6 | 67.4 / 59.4 | 91.4 / 89.5 | 81.4 / 79.5 |
+| `is3` (이미지 CNN, 마커 없음, 3000 it) | **97.3 / 90.2** | **93.4 / 86.5** | **74.8 / 67.0** | **94.7 / 93.0** | **89.5 / 85.7** |
+| B (마커 사용, 증류) | 94.7 / 82.8 | 90.2 / 79.7 | 62.9 / 52.2 | 95.6 / 85.7 | 88.5 / 77.0 |
+| B + PPO 200 | 96.1 / 88.4 | 93.3 / 82.8 | 72.9 / 64.5 | 96.0 / 88.6 | 92.7 / 82.7 |
+
+(가림 없음 / 기본. 이미지 학생에서 "가림"은 감속 규칙이 쓰는 마커 공백만 뜻함.)
+- I는 **CNN 이미지 학생 `is3`보다 4~8 %p 낮다.** 학습량이 다르다(`is3` 3000 it, 실제 배치 512, I 2000 it, seed 1개).
+- 마커를 쓰는 B(증류)와는 비슷하고, 기본 조건(마커 공백)에서는 B보다 높다. 다만 차이는 이미지 대 마커라는 입력 차이이고, `is3`도 같은 장점을 가진다.
+- 실패는 대부분 드론 치기(`drone_knocked` 665회, `slip` 217회). `is3`도 같은 경향(460 / 179).
+- `is3` 평가 주의: 학습 당시 학생 기록 길이가 10이었고 지금 기본값은 3 → `env.observations.student_proprio.history_length=10`을 붙여야 체크포인트가 읽힌다.
+
+**attention 영상** `outputs/attention_overlay/attnI_image.mp4`(git 밖, 사인파 big, 300 step)
+- 멀리서는 드론 몸통 중심의 patch 하나에 모인다(최대 가중치 약 0.1, 고르게 볼 때 1/192 ≈ 0.005의 약 18배).
+- 가까워지면 몸통 전체로 퍼지고(최대 0.02 안팎), 드론이 화면을 채우면 몸통 가장자리·팔 이음새와 뒤 배경이 보이는 틈으로 옮겨 간다.
+  가장자리로 드론과의 상대 위치를 읽는 것으로 보인다(숫자로 확인하지 않음).
+- 마커 없이도 이미지 안에서 드론을 찾아 본다는 점은 확인. 다만 성공률은 CNN 쪽이 높다.
+
+### 21.3 구조 T 결과 (기본 조건, 성공률 %)
+
+| 선생 | small | mid | big | Pohang ×1 | Pohang ×3 |
+|---|---|---|---|---|---|
+| **T (증류, seed 42·7 평균)** | **98.0** | 97.5 | **88.3** | 96.3 | **93.1** |
+| T seed 42 / seed 7 | 97.9 / 98.2 | 96.9 / 98.0 | 87.9 / 88.7 | 96.7 / 95.9 | 93.9 / 92.2 |
+| T + PPO 200 | 94.1 | 94.3 | 84.2 | 96.3 | 90.2 |
+| T + PPO 400 | 93.9 | 94.5 | 81.1 | 94.9 | 92.0 |
+| T + PPO 599 | 93.8 | 93.4 | 77.7 | 93.9 | 91.4 |
+| `try28s` (MLP 선생) | 96.7 | **98.0** | 87.1 | **96.9** | 91.8 |
+
+- **증류만으로 attention 선생이 MLP 선생과 같은 수준**(두 seed 모두, 차이 ±1~2 %p, 표본 흔들림 안).
+  attention 구조가 선생의 행동을 잃지 않고 담을 수 있다는 것은 확인. 더 나은 선생은 아직 아니다.
+- **PPO는 오히려 나빠졌다**(사인 big 88 → 84 → 81 → 78). B의 PPO(20.5)와 달리 시작점이 이미 선생 수준이라 올라갈 여지가 작고,
+  새 Adam의 첫 걸음 손실 + 학습 분포(Pohang ×1~3, 연속, big 비중 큼)와 평가 분포 차이로 보인다. 실패는 `drone_knocked`이 늘었다.
+- 권장: **T는 증류 체크포인트(`model_1499.pt`)를 쓴다.** PPO를 다시 한다면 lr을 더 낮추고(1e-5) warm-up, critic만 먼저 몇십 iteration 학습한 뒤 actor를 푸는 방식.
+- run: `logs/rsl_rl/drone_grasp_ur5_attention_teacher/2026-12-02_13-03-54_attnT_s42`, `..._16-27-20_attnT_s7`, `..._19-35-51_attnTppo_s42`.
+
+명령(레포 폴더에서):
+```bash
+T28=logs/rsl_rl/drone_grasp_ur5/2026-11-25_13-08-35_try28s_stewart_markerview/model_44088.pt
+# T 증류
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl_rl \
+  --task DroneGraspRl-Grasp-UR5-Stewart-AttnTeacher --num_envs 1024 --max_iterations 1500 --checkpoint $T28 \
+  env.curriculum.base_motion.params.initial=1.0 agent.seed=42 agent.run_name=attnT_s42
+# I 증류 (카메라, 256 env)
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl_rl \
+  --task DroneGraspRl-Grasp-UR5-Stewart-AttnI-Student --num_envs 256 --max_iterations 2000 --checkpoint $T28 \
+  env.curriculum.base_motion.params.initial=1.0 env.observations.att_drone.drone_pose.params.blackout_rate=0.0 \
+  agent.seed=42 agent.run_name=attnI_s42
+# T PPO: student_to_ppo.py로 변환 뒤 20.5와 같은 명령에서 --task만 AttnTeacher, agent.algorithm.num_mini_batches=16 추가
+# I heat map 영상
+uv run --extra isaacsim python scripts/render_attention_overlay.py --task DroneGraspRl-Grasp-UR5-Stewart-AttnI-Student \
+  --checkpoint <I run>/model_1999.pt --block 1 --steps 300 --base_preset big --out outputs/attention_overlay/attnI
+uv run --project tools/lerobot_export python tools/lerobot_export/frames_to_mp4.py outputs/attention_overlay/attnI/image \
+  outputs/attention_overlay/attnI_image.mp4
+```
+
+### 21.4 다음 후보
+1. I를 `is3`와 같은 학습량(3000 it)까지 이어서 학습하고 seed 하나 더 → 구조 차이(patch attention vs CNN)를 공정하게 비교.
+2. I의 patch 가리기 실험(heat map이 높은 patch를 가렸을 때 성공률), I + 마커 토큰(이미지 + 마커) 변형.
+3. T의 self-attention 가중치(base 미래 토큰 ↔ 팔 토큰)를 닫기 직전에 기록해 base-팔 연결이 생겼는지 확인.
+4. T를 선생으로 같은 구조 학생 증류(19절 "그다음"). T가 MLP 선생과 같은 수준이라 이득은 구조가 맞는 데서만 기대.
