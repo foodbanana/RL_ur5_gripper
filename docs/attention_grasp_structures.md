@@ -1003,9 +1003,13 @@ uv run --project tools/lerobot_export python tools/lerobot_export/frames_to_mp4.
 
 | 선생 | small | mid | big | Pohang ×1 | Pohang ×3 |
 |---|---|---|---|---|---|
-| `try28s` (기준) | 96.7 | **98.0** | **87.1** | 96.9 | 91.8 |
+| `try28s` (기준) | 96.7 | **98.0** | 87.1 | 96.9 | 91.8 |
+| **`try31ctl` (대조군: 아무것도 켜지 않고 3000 it 이어 학습)** | 98.2 | 96.3 | **87.3** | 97.7 | 95.1 |
 | `try29ff` (feed-forward 1.0 켜고 3000 it 이어 학습) | 97.5 | 95.1 | 82.4 | 97.3 | **95.3** |
 | `try30gate` (게이트 0.05 켜고 3000 it 이어 학습) | **98.6** | 95.9 | 85.9 | **97.9** | 93.2 |
+
+`try29ff`, `try30gate`, `try31ctl`은 `try28s`에서 같은 설정(1024 env, seed 42, 움직임 크기 1)으로 3000 it 이어 학습했고, 켠 기능만 다르다.
+그래서 두 기능의 효과는 `try31ctl`과 비교한다.
 
 **① 학생 PPO 2단계 (짧게 400 it): 효과 있음, 가장 좋다.**
 - B4: 10개 조건 모두 올랐다(+3~7 %p). 가림 없는 big은 선생(87.1)과 거의 같은 86.2이다.
@@ -1023,19 +1027,22 @@ uv run --project tools/lerobot_export python tools/lerobot_export/frames_to_mp4.
   학습 분포는 Pohang replay 0.3(배율 1~3), 연속 Stewart, big 가중치 1.0이다.
 
 **② base feed-forward + residual 정책: 효과 없음(big은 오히려 나빠짐).**
-- 선생 `try29ff`는 Pohang ×3에서 +3.5 %p 올랐지만, big은 −4.7, mid는 −2.9 %p 떨어졌다. 학생 `b4ff`는 big이 B4보다 15 %p 낮다.
+- 대조군 `try31ctl`과 비교하면 feed-forward는 big −4.9, mid −1.2, Pohang ×3 +0.2 %p이다.
+  처음에 보였던 Pohang ×3 +3.5 %p는 3000 it 더 학습한 효과였고, feed-forward 효과가 아니었다.
+  학생 `b4ff`는 big이 B4보다 15 %p 낮다.
+  big 실패 중 `drone_knocked`은 37회로 대조군(31)과 비슷하고, `slip`이 53회로 대조군(33)보다 많다. 줄이려던 치기는 줄지 않았다.
 - 추정 원인(확인하지 않음)
   - `try28s`는 base를 따라 움직이는 팔에 맞춰져 있었다. feed-forward를 켜면 같은 정책 행동이 다른 움직임이 되고, 3000 it 안에 다시 맞추지 못했다.
   - FK 속도는 한 step 늦어 큰 진폭에서 보정이 틀어질 수 있다.
   - 게이트 없이 닫는 것과의 상호작용(실패 중 `slip` 비율이 늘었다)도 있을 수 있다.
-- 대조군이 없다: feed-forward 없이 `try28s`를 3000 it 더 학습한 선생. 그래서 "이어 학습" 효과와 "feed-forward" 효과가 섞여 있다.
 
 **③ 닫는 시점 게이트: 효과 없음.**
 - B4에 평가할 때만 게이트를 켜면 오히려 떨어진다. 꺼짐 81.6 → 0.05 m/s 72.3 → 0.08 m/s 60.6 %(가림 없는 big, seed 2개).
   닫기를 기다리는 동안 팔이 계속 다가가 드론을 친다.
 - `--close_timing` 진단(B4, big): 처음 닫을 때 base |v_z| < 50 mm/s 구간이 76~77 %, 나머지 구간이 79~87 %다. 기대와 달리 base가 느릴 때 닫는 쪽이 오히려 덜 잡는다.
   |a_z|는 모두 0.5 m/s² 미만이라 구간 정보가 없었다.
-- 게이트를 켜고 학습한 선생 `try30gate`는 `try28s`와 같은 수준이다(±1~2 %p). `drone_knocked`은 줄고 `slip`이 늘었다.
+- 게이트를 켜고 학습한 선생 `try30gate`는 대조군 `try31ctl`보다 big −1.4, Pohang ×3 −1.9 %p이다(표본 흔들림 안팎).
+  big에서 `drone_knocked`은 25회로 대조군(31)보다 조금 줄고, `slip`은 46회로 대조군(33)보다 늘었다.
   그래서 게이트 학생 증류는 하지 않았다.
 
 **④ big 위주 증류 데이터 (big 가중치 0.25 → 2.0): 효과 없음(전 조건 1~10 %p 하락).**
@@ -1044,11 +1051,11 @@ uv run --project tools/lerobot_export python tools/lerobot_export/frames_to_mp4.
 
 **정리**
 - 확실한 개선은 **① PPO 2단계** 하나다. 권장 학생은 **B4 + PPO 399**(마커 사용)와 **`is3` + PPO 399**(이미지)이다.
-- ②~④는 모두 개선이 없었다. ②는 대조군 없이 seed 1개라서 결론이 약하다.
+- ②~④는 모두 개선이 없었다. 대조군 `try31ctl`로 ②의 big 하락(−4.9 %p)은 feed-forward 때문임을 확인했다(seed 1개).
 - 다음 후보
   1. 학생 PPO를 800~1000 it까지 늘리고, 마커 가림(기본 조건)이 있는 상태로 PPO를 학습한다.
-  2. ②의 대조군(feed-forward 없이 `try28s` 3000 it 이어 학습).
-  3. feed-forward를 처음부터 켠 선생 학습.
+  2. feed-forward를 처음부터 켠 선생 학습(`try32ffs`, 진행 중. 결과는 22.3).
+  3. 선생 이어 학습만으로 Pohang ×3이 91.8 → 95.1로 올랐다. `try31ctl`을 새 선생으로 쓰고 학생을 다시 증류해 본다.
 
 run 폴더
 - `logs/rsl_rl/drone_grasp_ur5_student/`
@@ -1056,6 +1063,7 @@ run 폴더
   - `2026-12-03_00-21-06_b4big_t28s_bigweight2`, `2026-12-03_04-18-10_b4ff_t29ff_feedforward`
 - `logs/rsl_rl/drone_grasp_ur5_image_student/2026-12-02_23-17-16_is3ppo_s42`
 - `logs/rsl_rl/drone_grasp_ur5/`
+  - `2026-12-03_16-25-32_try31ctl_t28s_noff/model_47087.pt` (대조군)
   - `2026-12-02_22-23-00_try29ff_t28s_feedforward/model_47087.pt`
   - `2026-12-03_00-19-06_try30gate_t28s_closegate/model_47087.pt`
 
