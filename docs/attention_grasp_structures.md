@@ -970,3 +970,124 @@ uv run --project tools/lerobot_export python tools/lerobot_export/frames_to_mp4.
 2. I의 patch 가리기 실험(heat map이 높은 patch를 가렸을 때 성공률), I + 마커 토큰(이미지 + 마커) 변형.
 3. T의 self-attention 가중치(base 미래 토큰 ↔ 팔 토큰)를 닫기 직전에 기록해 base-팔 연결이 생겼는지 확인.
 4. T를 선생으로 같은 구조 학생 증류(19절 "그다음"). T가 MLP 선생과 같은 수준이라 이득은 구조가 맞는 데서만 기대.
+
+## 22. big 파도에서 더 잘 잡기 4가지 (2026-12-03): 학생 PPO 2단계, base feed-forward, 닫는 시점 게이트, big 위주 증류
+
+배경: big 파도에서 선생(`try28s`)은 약 88 %를 잡지만 학생은 65~80 %. 학생이 더 많이 실패하는 경우는 거의 모두 `drone_knocked`이다.
+그리퍼가 닫히는 약 2.2 s 동안 base가 위아래로 움직이면서 드론을 친다. hover는 base의 x/y만 따라가고 z는 따라가지 않는다.
+네 가지를 하나씩 시험했다. 모두 `try28s`(또는 그 이어 학습)에서 시작했다.
+
+### 22.1 구현 (커밋 7501d43)
+- `mdp/actions.py`, `InterpolatedRelativeJointPositionAction`
+  - `base_feedforward`(기본 0.0): 정책 step마다 base 때문에 생기는 TCP 수직 속도를 6D Jacobian DLS(감쇠 0.05)로 지운다.
+    twist = [0, 0, −g·v_z, 0, 0, 0]이고, 관절 step을 정책 step에 더한다(감속 제한기 전, 잡은 뒤에도).
+  - base 속도는 `base_velocity="fk"`(배포 가능, Stewart FK 출력) 또는 `"true"`를 따른다. Stewart FK/IK 자체는 바꾸지 않았고 FK 출력만 읽는다.
+  - 확인: 정책 행동 0, big에서 TCP z 표준편차가 112.2 mm → 7.7 mm(범위 329.6 → 23.3 mm)로 줄었다.
+- `mdp/actions.py`, `ProfiledBinaryJointPositionAction`
+  - `close_gate_speed`(기본 None)와 `close_gate_max_wait`(1 s): 닫기 명령을 받아 두었다가, FK 판 수직 속도 |v_z| ≥ 문턱일 때 닫는다. `max_wait`이 지나면 문턱과 상관없이 닫는다.
+- `ImageStudentPPORunnerCfg`(이미지 학생 `is3`의 PPO 2단계). `ImageStudent` task에 `rsl_rl_student_ppo_cfg_entry_point`로 연결했다.
+- `scripts/eval_policy.py --close_timing`: 처음 닫는 순간의 base |v_z|, |a_z|, 닫는 동안 TCP−드론 상대 v_z 구간별로 잡은 비율을 출력한다.
+
+### 22.2 결과 (성공률 %, 가림 없음 / 기본, 평가 seed 2개 × 256회)
+
+| 정책 | small | mid | big | Pohang ×1 | Pohang ×3 |
+|---|---|---|---|---|---|
+| B4 (증류, 기준) | 94.0 / 87.8 | 92.5 / 85.2 | 79.7 / 65.7 | 94.3 / 88.6 | 84.8 / 79.5 |
+| **B4 + PPO 399** (학습 seed 42·7 평균) | **98.3 / 93.7** | **97.4 / 89.5** | **86.2 / 72.5** | **97.9 / 91.7** | **90.7 / 83.8** |
+| `is3` (이미지 CNN, 기준) | 97.3 / 90.2 | 93.4 / 86.5 | 74.8 / 67.0 | 94.7 / 93.0 | 89.5 / 85.7 |
+| **`is3` + PPO 399** (seed 42) | 95.7 / **93.9** | 93.4 / **88.7** | **81.4 / 68.2** | **96.9 / 93.9** | **92.8 / 89.3** |
+| `b4big` (big 가중치 2.0으로 증류, seed 42) | 92.6 / 81.4 | 88.5 / 77.5 | 69.5 / 57.8 | 93.6 / 86.7 | 81.4 / 76.6 |
+| `b4ff` (`try29ff`에서 feed-forward 켜고 증류, seed 42) | 93.9 / 84.0 | 88.3 / 79.1 | 64.5 / 51.2 | 94.7 / 87.3 | 81.1 / 77.3 |
+
+선생 (기본 조건):
+
+| 선생 | small | mid | big | Pohang ×1 | Pohang ×3 |
+|---|---|---|---|---|---|
+| `try28s` (기준) | 96.7 | **98.0** | **87.1** | 96.9 | 91.8 |
+| `try29ff` (feed-forward 1.0 켜고 3000 it 이어 학습) | 97.5 | 95.1 | 82.4 | 97.3 | **95.3** |
+| `try30gate` (게이트 0.05 켜고 3000 it 이어 학습) | **98.6** | 95.9 | 85.9 | **97.9** | 93.2 |
+
+**① 학생 PPO 2단계 (짧게 400 it): 효과 있음, 가장 좋다.**
+- B4: 10개 조건 모두 올랐다(+3~7 %p). 가림 없는 big은 선생(87.1)과 거의 같은 86.2이다.
+  B + PPO(20.5)와 달리 이미 좋은 학생에서 시작해도 나빠지지 않았다.
+- 체크포인트별 (가림 없음, big / Pohang ×3):
+
+  | iteration | 100 | 200 | 300 | 399 |
+  |---|---|---|---|---|
+  | big / Pohang ×3 | 84.3 / 86.5 | 86.2 / 88.6 | 85.9 / 89.6 | 86.3 / 90.7 |
+
+  → 마지막(399)이 가장 좋다. 더 길게 학습해 볼 여지가 있다.
+- `is3`: big 가림없음 +6.6, Pohang ×3 +3.3~3.6이다. small 가림없음만 −1.6이다. 200 it에서는 big 78.5, Pohang ×3 91.4였다.
+- 기본 조건(마커 공백)의 big은 72.5로, 선생과 아직 약 15 %p 차이가 난다. 남은 차이는 주로 마커 가림이다.
+- 설정: actor = 학생, critic = `try28s`, 행동 std 0.1, 새 optimizer, lr 3e-5, entropy 0.0005.
+  학습 분포는 Pohang replay 0.3(배율 1~3), 연속 Stewart, big 가중치 1.0이다.
+
+**② base feed-forward + residual 정책: 효과 없음(big은 오히려 나빠짐).**
+- 선생 `try29ff`는 Pohang ×3에서 +3.5 %p 올랐지만, big은 −4.7, mid는 −2.9 %p 떨어졌다. 학생 `b4ff`는 big이 B4보다 15 %p 낮다.
+- 추정 원인(확인하지 않음)
+  - `try28s`는 base를 따라 움직이는 팔에 맞춰져 있었다. feed-forward를 켜면 같은 정책 행동이 다른 움직임이 되고, 3000 it 안에 다시 맞추지 못했다.
+  - FK 속도는 한 step 늦어 큰 진폭에서 보정이 틀어질 수 있다.
+  - 게이트 없이 닫는 것과의 상호작용(실패 중 `slip` 비율이 늘었다)도 있을 수 있다.
+- 대조군이 없다: feed-forward 없이 `try28s`를 3000 it 더 학습한 선생. 그래서 "이어 학습" 효과와 "feed-forward" 효과가 섞여 있다.
+
+**③ 닫는 시점 게이트: 효과 없음.**
+- B4에 평가할 때만 게이트를 켜면 오히려 떨어진다. 꺼짐 81.6 → 0.05 m/s 72.3 → 0.08 m/s 60.6 %(가림 없는 big, seed 2개).
+  닫기를 기다리는 동안 팔이 계속 다가가 드론을 친다.
+- `--close_timing` 진단(B4, big): 처음 닫을 때 base |v_z| < 50 mm/s 구간이 76~77 %, 나머지 구간이 79~87 %다. 기대와 달리 base가 느릴 때 닫는 쪽이 오히려 덜 잡는다.
+  |a_z|는 모두 0.5 m/s² 미만이라 구간 정보가 없었다.
+- 게이트를 켜고 학습한 선생 `try30gate`는 `try28s`와 같은 수준이다(±1~2 %p). `drone_knocked`은 줄고 `slip`이 늘었다.
+  그래서 게이트 학생 증류는 하지 않았다.
+
+**④ big 위주 증류 데이터 (big 가중치 0.25 → 2.0): 효과 없음(전 조건 2~10 %p 하락).**
+- 다른 설정은 B4와 같다(1500 it, 기록 10, 가림 0). 추정: big에서는 선생도 12 %를 놓친다.
+  big 비중이 커지면 학생이 선생의 실패 궤적까지 더 많이 따라 하고, small/mid 데이터가 줄어 접근 동작 자체가 덜 다듬어진다.
+
+**정리**
+- 확실한 개선은 **① PPO 2단계** 하나다. 권장 학생은 **B4 + PPO 399**(마커 사용)와 **`is3` + PPO 399**(이미지)이다.
+- ②~④는 모두 개선이 없었다. ②는 대조군 없이 seed 1개라서 결론이 약하다.
+- 다음 후보
+  1. 학생 PPO를 800~1000 it까지 늘리고, 마커 가림(기본 조건)이 있는 상태로 PPO를 학습한다.
+  2. ②의 대조군(feed-forward 없이 `try28s` 3000 it 이어 학습).
+  3. feed-forward를 처음부터 켠 선생 학습.
+
+run 폴더
+- `logs/rsl_rl/drone_grasp_ur5_student/`
+  - `2026-12-02_22-17-26_b4ppo_s42`, `2026-12-02_22-18-11_b4ppo_s7`
+  - `2026-12-03_00-21-06_b4big_t28s_bigweight2`, `2026-12-03_04-18-10_b4ff_t29ff_feedforward`
+- `logs/rsl_rl/drone_grasp_ur5_image_student/2026-12-02_23-17-16_is3ppo_s42`
+- `logs/rsl_rl/drone_grasp_ur5/`
+  - `2026-12-02_22-23-00_try29ff_t28s_feedforward/model_47087.pt`
+  - `2026-12-03_00-19-06_try30gate_t28s_closegate/model_47087.pt`
+
+명령(레포 폴더에서):
+```bash
+T28=logs/rsl_rl/drone_grasp_ur5/2026-11-25_13-08-35_try28s_stewart_markerview/model_44088.pt
+POH=$PWD/src/drone_grasp_rl/assets/data/base_motion/pohang00_rpy.npz
+MIX="env.curriculum.base_motion.params.initial=1.0 env.actions.base_motion.replay_file=$POH \
+  env.actions.base_motion.replay_split=train env.actions.base_motion.replay_fraction=0.3 \
+  env.actions.base_motion.replay_scale=[1.0,3.0] env.actions.base_motion.continuous=True \
+  env.actions.base_motion.preset_weights.big=1.0"
+# ① 학생 PPO 2단계 (B4). is3는 --task ...-ImageStudent --num_envs 256,
+#    env.observations.student_proprio.history_length=10, 시작 체크포인트 is3 model_2999_ppo.pt
+uv run python scripts/student_to_ppo.py --student <B4 run>/model_1499.pt --teacher $T28 --out <B4 run>/model_1499_ppo.pt --std 0.1
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl_rl \
+  --task DroneGraspRl-Grasp-UR5-Stewart-PredFutureOnly-Student --agent rsl_rl_student_ppo_cfg_entry_point \
+  --num_envs 1024 --max_iterations 400 --checkpoint <B4 run>/model_1499_ppo.pt --no-resume_optimizer_state \
+  env.observations.student.history_length=10 $MIX agent.save_interval=50 agent.seed=42 agent.run_name=b4ppo_s42
+# ② feed-forward 선생 → 학생
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl_rl --task DroneGraspRl-Grasp-UR5-Stewart \
+  --num_envs 1024 --max_iterations 3000 --checkpoint $T28 env.curriculum.base_motion.params.initial=1.0 \
+  env.actions.arm_action.base_feedforward=1.0 agent.seed=42 agent.run_name=try29ff_t28s_feedforward
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl_rl \
+  --task DroneGraspRl-Grasp-UR5-Stewart-PredFutureOnly-Student --num_envs 1024 --max_iterations 1500 \
+  --checkpoint <try29ff run>/model_47087.pt env.curriculum.base_motion.params.initial=1.0 \
+  env.observations.student.history_length=10 env.observations.student.drone_pose.params.blackout_rate=0.0 \
+  env.actions.arm_action.base_feedforward=1.0 agent.seed=42 agent.run_name=b4ff_t29ff_feedforward
+# ③ 게이트 선생: ②의 선생 명령에서 base_feedforward 대신 env.actions.gripper_action.close_gate_speed=0.05
+# ④ big 위주 증류: ②의 학생 명령에서 --checkpoint $T28, base_feedforward 대신 env.actions.base_motion.preset_weights.big=2.0
+# 평가 (예: B4 + PPO, big, 가림 없음). 선생은 --agent rsl_rl_cfg_entry_point, 켠 기능의 override를 같이 붙인다
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/eval_policy.py \
+  --task DroneGraspRl-Grasp-UR5-Stewart-PredFutureOnly-Student --agent rsl_rl_student_ppo_cfg_entry_point \
+  --checkpoint <b4ppo run>/model_399.pt --num_envs 256 --seed 0 --hover mid --base_preset big --student_history 10 \
+  env.observations.student.drone_pose.params.blackout_rate=0.0 [--close_timing]
+```
