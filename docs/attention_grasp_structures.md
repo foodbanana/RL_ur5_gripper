@@ -1038,7 +1038,7 @@ uv run --project tools/lerobot_export python tools/lerobot_export/frames_to_mp4.
 - 게이트를 켜고 학습한 선생 `try30gate`는 `try28s`와 같은 수준이다(±1~2 %p). `drone_knocked`은 줄고 `slip`이 늘었다.
   그래서 게이트 학생 증류는 하지 않았다.
 
-**④ big 위주 증류 데이터 (big 가중치 0.25 → 2.0): 효과 없음(전 조건 2~10 %p 하락).**
+**④ big 위주 증류 데이터 (big 가중치 0.25 → 2.0): 효과 없음(전 조건 1~10 %p 하락).**
 - 다른 설정은 B4와 같다(1500 it, 기록 10, 가림 0). 추정: big에서는 선생도 12 %를 놓친다.
   big 비중이 커지면 학생이 선생의 실패 궤적까지 더 많이 따라 하고, small/mid 데이터가 줄어 접근 동작 자체가 덜 다듬어진다.
 
