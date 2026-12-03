@@ -1054,8 +1054,56 @@ uv run --project tools/lerobot_export python tools/lerobot_export/frames_to_mp4.
 - ②~④는 모두 개선이 없었다. 대조군 `try31ctl`로 ②의 big 하락(−4.9 %p)은 feed-forward 때문임을 확인했다(seed 1개).
 - 다음 후보
   1. 학생 PPO를 800~1000 it까지 늘리고, 마커 가림(기본 조건)이 있는 상태로 PPO를 학습한다.
-  2. feed-forward를 처음부터 켠 선생 학습(`try32ffs`, 진행 중. 결과는 22.3).
+  2. ~~feed-forward를 처음부터 켠 선생 학습~~ → 22.3에서 했다. 효과 없음(big −10.6 %p).
   3. 선생 이어 학습만으로 Pohang ×3이 91.8 → 95.1로 올랐다. `try31ctl`을 새 선생으로 쓰고 학생을 다시 증류해 본다.
+
+### 22.3 feed-forward를 처음부터 켠 선생 (2026-12-04)
+
+②에서는 base를 따라가도록 이미 학습된 `try28s`에 feed-forward를 나중에 켰다. 그래서 "정책이 다시 맞추지 못했을 뿐"일 수 있었다.
+이번에는 Stewart 움직임을 아직 배우지 않은 상태에서 feed-forward를 켜고, 꺼진 대조군과 같은 조건으로 학습했다.
+
+**완전히 처음부터(`try32ffs`): 실패, 중단.** 1500 it 동안 잡기 0 %였다. 그리퍼를 닫는 동작을 끝내 찾지 못했다.
+
+**고정 base 선생에서 시작(`try32ff` / `try32ctl`)**
+- 시작점: 고정 base 선생 `try28f`(52차원 입력)를 `scripts/expand_policy_inputs.py --old_policy_dim 52 --new_policy_dim 70`으로 Stewart 입력(70차원)에 맞게 늘렸다.
+  - 새 입력 18개(`base_imu`, `base_state`)의 가중치는 0으로 넣었다. 정규화 통계는 `try28s`의 값을 썼다(`stewart_base_obs_stats.pt`).
+  - optimizer 상태를 유지했다. 새 Adam으로 시작하면 수렴한 정책이 망가진다.
+- 설정: 1024 env, 4000 it, seed 42. 벌점 가중치는 처음부터 최종값이고, base 움직임 크기는 0부터 올린다(`ramp_base_motion`).
+  두 run은 `base_feedforward`(1.0 / 0.0)만 다르다.
+- 적응: 처음에는 98 %가 `drone_knocked`였다(고정 base 정책이 Stewart 위의 기하에 맞지 않음). 약 500~600 it 안에 회복했다.
+
+  | iteration | 20396 | 20496 | 20596 | 20696 | 24095 (마지막) |
+  |---|---|---|---|---|---|
+  | ff 켬: 잡음 / 침 | 0.05 / 0.79 | 0.51 / 0.22 | 0.80 / 0.05 | 0.92 / 0.02 | 0.95 / 0.01 |
+  | ff 끔: 잡음 / 침 | 0.01 / 0.86 | 0.38 / 0.38 | 0.82 / 0.09 | 0.97 / 0.03 | 0.91 / 0.02 |
+
+  두 run 모두 움직임 크기 1.0까지 올라갔다. 회복 속도는 비슷하다(앞서 새 Adam으로 했을 때 ff가 빨랐던 것은 우연으로 본다).
+
+결과 (기본 조건, 평가 seed 2개 × 256회, 성공률 %):
+
+| 선생 | small | mid | big | Pohang ×1 | Pohang ×3 |
+|---|---|---|---|---|---|
+| `try32ctl` (feed-forward 끔) | 98.0 | **98.2** | **84.8** | 98.2 | **92.8** |
+| `try32ff` (feed-forward 1.0) | **99.2** | 97.9 | 74.2 | **99.4** | 92.6 |
+| 차이 (ff − ctl) | +1.2 | −0.3 | **−10.6** | +1.2 | −0.2 |
+
+big 실패 내역 (512회 중):
+
+| 선생 | `slip` | `drone_knocked` | `time_out` |
+|---|---|---|---|
+| `try32ctl` | 20 | 54 | 4 |
+| `try32ff` | **71** | 53 | 8 |
+| (참고) `try31ctl` / `try29ff` | 33 / **53** | 31 / 37 | 1 / 0 |
+
+**판단: 처음부터 켜도 feed-forward는 효과가 없다. big에서는 확실히 나빠진다.**
+- 작은 움직임(small, Pohang ×1)에서는 약 +1 %p로 조금 낫다. 큰 움직임(big)에서는 −10.6 %p이다.
+- ②와 같은 모양이다. 줄이려던 `drone_knocked`은 그대로이고, **`slip`만 크게 늘었다**(20 → 71). 정책이 다시 맞추지 못한 문제가 아니라 feed-forward 자체의 문제다.
+- 추정 원인(확인하지 않음)
+  - FK 속도가 한 step 늦다. 큰 진폭에서는 잡은 뒤 TCP와 드론이 위아래로 어긋난다.
+  - feed-forward는 잡은 뒤에도 켜져 있어, 쥔 드론을 수직으로 끌어 미끄러뜨린다.
+  - 확인하려면 잡은 뒤에는 끄거나(`grasp` 이후 0), `base_velocity="true"`로 늦음을 없애고 평가하면 된다.
+- 학습 중 지표(혼합 분포)에서는 ff 쪽 `drone_knocked`이 0.011로 끔(0.020)보다 낮았다. 하지만 평가의 big에서는 차이가 없었다.
+- 결론: feed-forward는 더 진행하지 않는다. 선생 개선은 다음 후보 3(`try31ctl`로 학생 다시 증류)이 낫다.
 
 run 폴더
 - `logs/rsl_rl/drone_grasp_ur5_student/`
@@ -1066,6 +1114,9 @@ run 폴더
   - `2026-12-03_16-25-32_try31ctl_t28s_noff/model_47087.pt` (대조군)
   - `2026-12-02_22-23-00_try29ff_t28s_feedforward/model_47087.pt`
   - `2026-12-03_00-19-06_try30gate_t28s_closegate/model_47087.pt`
+  - `2026-12-03_20-21-20_try32ff_fromfixed/model_24095.pt`, `2026-12-03_20-22-50_try32ctl_fromfixed/model_24095.pt` (22.3)
+  - 중단한 run: `*_try32ffs_scratch_feedforward_stuck_stopped`, `*_try32{ff,ctl}_fromfixed_freshadam_stopped`
+  - 22.3의 시작 체크포인트: `2026-11-25_13-10-35_try28f_fixed_markerview/model_20096_stewart.pt`
 
 명령(레포 폴더에서):
 ```bash
@@ -1092,6 +1143,15 @@ OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl
   env.observations.student.history_length=10 env.observations.student.drone_pose.params.blackout_rate=0.0 \
   env.actions.arm_action.base_feedforward=1.0 agent.seed=42 agent.run_name=b4ff_t29ff_feedforward
 # ③ 게이트 선생: ②의 선생 명령에서 base_feedforward 대신 env.actions.gripper_action.close_gate_speed=0.05
+# 22.3 고정 base 선생에서 feed-forward 켜고/끄고 시작 (끔: base_feedforward=0.0, run_name=try32ctl_fromfixed)
+F=logs/rsl_rl/drone_grasp_ur5/2026-11-25_13-10-35_try28f_fixed_markerview
+uv run python scripts/expand_policy_inputs.py --checkpoint $F/model_20096.pt --out $F/model_20096_stewart.pt \
+  --old_policy_dim 52 --new_policy_dim 70 --new_stats $F/stewart_base_obs_stats.pt
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --rl_library rsl_rl --task DroneGraspRl-Grasp-UR5-Stewart \
+  --num_envs 1024 --max_iterations 4000 --checkpoint $F/model_20096_stewart.pt \
+  env.curriculum.approach_speed.params.initial_weight=-10.0 env.curriculum.joint_acc.params.initial_weight=-0.0001 \
+  env.curriculum.action_rate.params.initial_weight=-0.01 env.curriculum.arm_still.params.initial_weight=-1.5 \
+  env.actions.arm_action.base_feedforward=1.0 agent.seed=42 agent.run_name=try32ff_fromfixed
 # ④ big 위주 증류: ②의 학생 명령에서 --checkpoint $T28, base_feedforward 대신 env.actions.base_motion.preset_weights.big=2.0
 # 평가 (예: B4 + PPO, big, 가림 없음). 선생은 --agent rsl_rl_cfg_entry_point, 켠 기능의 override를 같이 붙인다
 OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/eval_policy.py \
