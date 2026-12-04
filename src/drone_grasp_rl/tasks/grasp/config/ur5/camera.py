@@ -433,9 +433,13 @@ class marker_drone_pose_b(ManagerTermBase):
         self._prev_ok = torch.zeros(n, dtype=torch.bool, device=dev)
         # constant-velocity Kalman filter per axis (world frame), shared 2x2 covariance per env
         self._kf_x = torch.zeros(n, 3, 2, device=dev)  # position, velocity
-        self._kf_p = torch.zeros(n, 2, 2, device=dev)
+        self._kf_p = torch.zeros(n, 3, device=dev)  # covariance p00, p01, p11
         self._kf_ok = torch.zeros(n, dtype=torch.bool, device=dev)
         self._pos_std = torch.full((n,), 0.01, device=dev)
+        # source="image": the grasp point from the wrist image (image_estimator.DroneImageEstimator) instead of markers
+        self._source = cfg.params.get("source", "marker")
+        self._est = None
+        self._img_buf = torch.zeros(n, cfg.params.get("image_delay_steps", 1) + 1, 4, device=dev)
         env.__dict__["_drone_grasp_marker_term"] = self
 
     def reset(self, env_ids=None):
@@ -455,6 +459,7 @@ class marker_drone_pose_b(ManagerTermBase):
         self._prev_ok[ids] = False
         self._since_prev[ids] = 0.0
         self._kf_ok[ids] = False
+        self._img_buf[ids] = 0.0
 
     def __call__(
         self,
@@ -468,7 +473,14 @@ class marker_drone_pose_b(ManagerTermBase):
         occlusion: bool = True,
         blackout_rate: float = 0.0,
         blackout_duration: tuple[float, float] = (0.2, 1.0),
+        source: str = "marker",
+        model_path: str | None = None,
+        image_delay_steps: int = 1,
+        view_threshold: float = 0.5,
+        max_std: float = 0.03,
     ) -> torch.Tensor:
+        if source == "image":
+            return self._image_reading(env, model_path, view_threshold, max_std, max_age, velocity_filter)
         drone = env.scene["drone"].data
         d_pos, d_quat = drone.root_pos_w.torch, drone.root_quat_w.torch
         r_d = math_utils.matrix_from_quat(d_quat)
@@ -519,10 +531,56 @@ class marker_drone_pose_b(ManagerTermBase):
             self._update_velocity(env, any_det)
         return torch.cat([self._last, self._age[:, None]], dim=-1)
 
+    def _image_reading(self, env, model_path, view_threshold, max_std, max_age, velocity_filter) -> torch.Tensor:
+        """``source="image"``: the grasp point from the wrist RGB-D image by the trained estimator, in the robot base
+        frame through the camera pose (forward kinematics + hand-eye calibration on the real robot). A reading counts
+        as fresh when the estimator sees the drone (view probability > ``view_threshold``) with a predicted std below
+        ``max_std`` [m]; it is used ``image_delay_steps`` policy steps late (camera latency). ``_last`` then holds the
+        grasp point itself (identity orientation)."""
+        from .image_estimator import load_estimator
+
+        if self._est is None:
+            if model_path is None:
+                raise ValueError("marker_drone_pose_b(source='image') needs model_path (the image estimator).")
+            self._est = load_estimator(model_path, self.device)
+        img = wrist_rgbd_image(env)
+        level = _image_noise_level(env)
+        if level > 0.0:
+            n = img.shape[0]
+            img = augment_rgbd(img, torch.ones(n, 4, device=self.device), torch.ones(n, 3, device=self.device), level)
+        with torch.no_grad():
+            pos_c, std, logit = self._est(img)
+        cam_pos, cam_rot = self.cam.pose()  # arm forward kinematics + the fixed camera mount
+        robot = env.scene["robot"]
+        p_w = cam_pos + torch.einsum("nij,nj->ni", cam_rot, pos_c)
+        p_b = math_utils.quat_apply_inverse(base_quat_w(robot), p_w - base_pos_w(robot))
+        ok = (torch.sigmoid(logit) > view_threshold) & (std.norm(dim=-1) < max_std)
+        self._img_buf = torch.roll(self._img_buf, 1, dims=1)
+        self._img_buf[:, 0] = torch.cat([p_b, ok.float()[:, None]], dim=-1)
+        delayed = self._img_buf[:, -1]
+        std_now = std.mean(dim=-1)
+        any_det = delayed[:, 3] > 0.5
+        unit = torch.cat([torch.zeros_like(p_b), torch.ones_like(p_b[:, :1])], -1)
+        # first reading of an episode: the current estimate (nothing delayed yet), so the hold has a start value
+        first = torch.cat([p_b, unit], -1)
+        reading = torch.cat([delayed[:, :3], unit], -1)
+        self._last = torch.where(any_det[:, None], reading, torch.where(self._valid[:, None], self._last, first))
+        self._age = torch.where(any_det, torch.zeros_like(self._age), self._age + env.step_dt).clamp(max=max_age)
+        self._valid |= True
+        self.visible_rate = any_det.float().mean()
+        self._pos_std = torch.where(any_det, std_now, self._pos_std)
+        if velocity_filter == "kalman":
+            self._update_velocity_kalman(env, any_det)
+        else:
+            self._update_velocity(env, any_det)
+        return torch.cat([self._last, self._age[:, None]], dim=-1)
+
     def grasp_distance(self, env, grasp_offset) -> torch.Tensor:
         """Distance from the TCP to the grasp point [m], (N, 1), from the last marker reading and the TCP by the arm's
         forward kinematics (both in the robot base frame): what the real robot can compute."""
         tcp_b = frame_pose_b(env, "tcp")[0]
+        if self._source == "image":  # the reading is the grasp point itself
+            return (tcp_b - self._last[:, :3]).norm(dim=-1, keepdim=True)
         offset = torch.tensor(grasp_offset, device=env.device).expand_as(tcp_b)
         grasp_b = self._last[:, :3] + math_utils.quat_apply(self._last[:, 3:7], offset)
         return (tcp_b - grasp_b).norm(dim=-1, keepdim=True)
@@ -539,43 +597,63 @@ class marker_drone_pose_b(ManagerTermBase):
     ):
         """Constant-velocity Kalman filter on the drone position in the world (per axis, white acceleration
         ``accel_std`` [m/s^2]); measurement noise from the reading's expected error (distance and marker size).
-        Predicts every policy step, updates on fresh readings; ``drone_vel_w_est`` is the filtered velocity."""
+        Predicts every policy step, updates on fresh readings; ``drone_vel_w_est`` is the filtered velocity.
+
+        Written out per element (state: position and velocity per axis; covariance p00, p01, p11 per environment)
+        on positions relative to the environment origin. With matrix products the training run broke it: the RL
+        trainer allows TF32 matrix products (about 3 significant digits), and on world positions tens of meters
+        from the origin (1024 environments on a grid) the predicted position was off by centimeters, so the
+        velocity estimate came out at 0.14 m/s for a 0.05 m/s drone and a student distilled with this filter did
+        not learn (training success 6 % vs 51 % with the EMA)."""
         robot = env.scene["robot"]
-        z = base_pos_w(robot) + math_utils.quat_apply(base_quat_w(robot), self._last[:, :3])
+        z = base_pos_w(robot) - env.scene.env_origins + math_utils.quat_apply(base_quat_w(robot), self._last[:, :3])
         dt = env.step_dt
         # the velocity decays toward 0 with ``vel_tau`` (a hovering drone): without readings (marker hidden for a
         # while, e.g. right at the gripper) a stale velocity does not persist; capped at ``max_speed`` (drone following
         # limit 0.5 m/s). Without these the student failed to learn (the estimate jumped after long gaps).
         alpha = math.exp(-dt / vel_tau)
-        f = torch.tensor([[1.0, dt], [0.0, alpha]], device=self.device)
-        q = accel_std**2 * torch.tensor([[dt**4 / 4, dt**3 / 2], [dt**3 / 2, dt**2]], device=self.device)
-        x = self._kf_x @ f.T  # (N, 3, 2)
-        p = f @ self._kf_p @ f.T + q
-        r = (self._pos_std.clamp(min=min_pos_std) ** 2)[:, None]  # (N, 1)
-        s = p[:, 0, 0:1] + r
-        k = p[:, :, 0] / s  # (N, 2)
-        innov = z - x[..., 0]  # (N, 3)
+        a2 = accel_std**2
+        pos, vel = self._kf_x[..., 0], self._kf_x[..., 1]  # (N, 3)
+        p00, p01, p11 = self._kf_p[:, 0], self._kf_p[:, 1], self._kf_p[:, 2]  # (N,)
+        # predict: x <- F x, P <- F P F^T + Q with F = [[1, dt], [0, alpha]]
+        pos = pos + dt * vel
+        vel = alpha * vel
+        p00, p01, p11 = (
+            p00 + 2.0 * dt * p01 + dt * dt * p11 + a2 * dt**4 / 4,
+            alpha * (p01 + dt * p11) + a2 * dt**3 / 2,
+            alpha * alpha * p11 + a2 * dt**2,
+        )
+        r = self._pos_std.clamp(min=min_pos_std) ** 2  # (N,)
+        s = p00 + r
+        k0, k1 = p00 / s, p01 / s
+        innov = z - pos  # (N, 3)
         # a reading far off the prediction (marker switch, a jump after a gap) restarts the filter instead of
         # kicking the velocity
-        outlier = (innov.norm(dim=-1) > gate * s[:, 0].sqrt()) & fresh & self._kf_ok
+        outlier = (innov.norm(dim=-1) > gate * s.sqrt()) & fresh & self._kf_ok
+        self.kf_restart = outlier
         self._kf_ok &= ~outlier
-        upd = (fresh & self._kf_ok)[:, None, None]
-        x = torch.where(upd, x + innov[..., None] * k[:, None, :], x)
-        p_upd = p - k[:, :, None] * p[:, 0:1, :]
-        p = torch.where(upd, p_upd, p)
-        # start on the first fresh reading
+        upd = fresh & self._kf_ok
+        pos = torch.where(upd[:, None], pos + k0[:, None] * innov, pos)
+        vel = torch.where(upd[:, None], vel + k1[:, None] * innov, vel)
+        p00, p01, p11 = (
+            torch.where(upd, (1.0 - k0) * p00, p00),
+            torch.where(upd, (1.0 - k0) * p01, p01),
+            torch.where(upd, p11 - k1 * p01, p11),
+        )
+        # start on the first fresh reading; a restart keeps the last velocity estimate (an outlier is usually a
+        # position jump, not a speed change)
         init = fresh & ~self._kf_ok
-        # restart keeps the last velocity estimate (an outlier is usually a position jump, not a speed change)
-        x0 = torch.stack([z, torch.where(outlier[:, None], self.drone_vel_w_est, torch.zeros_like(z))], dim=-1)
-        p0 = torch.zeros_like(p)
-        p0[:, 0, 0] = r[:, 0]
-        p0[:, 1, 1] = 0.25
-        self._kf_x = torch.where(init[:, None, None], x0, x)
-        self._kf_p = torch.where(init[:, None, None], p0, p)
+        pos = torch.where(init[:, None], z, pos)
+        vel = torch.where(init[:, None], torch.where(outlier[:, None], self.drone_vel_w_est, torch.zeros_like(z)), vel)
+        p00 = torch.where(init, r, p00)
+        p01 = torch.where(init, torch.zeros_like(p01), p01)
+        p11 = torch.where(init, torch.full_like(p11, 0.25), p11)
         self._kf_ok |= fresh
-        speed = self._kf_x[..., 1].norm(dim=-1, keepdim=True)
-        self._kf_x[..., 1] = self._kf_x[..., 1] * (max_speed / speed.clamp(min=1e-6)).clamp(max=1.0)
-        self.drone_vel_w_est = torch.where(self._kf_ok[:, None], self._kf_x[..., 1], torch.zeros_like(z))
+        speed = vel.norm(dim=-1, keepdim=True)
+        vel = vel * (max_speed / speed.clamp(min=1e-6)).clamp(max=1.0)
+        self._kf_x = torch.stack([pos, vel], dim=-1)
+        self._kf_p = torch.stack([p00, p01, p11], dim=-1)
+        self.drone_vel_w_est = torch.where(self._kf_ok[:, None], vel, torch.zeros_like(z))
 
     def _update_velocity(self, env, fresh: torch.Tensor, smoothing: float = 0.3):
         """Drone velocity in the world from successive fresh readings (base pose from the robot's own state, as the

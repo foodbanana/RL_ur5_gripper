@@ -73,6 +73,32 @@ parser.add_argument(
     help="Moving bases: success by the base's vertical speed at the first close and the TCP-drone vertical speed "
     "while closing.",
 )
+parser.add_argument(
+    "--velocity_diag",
+    action="store_true",
+    help="Student tasks: feed the policy's ArUco readings to both drone velocity filters (EMA and Kalman) side by side "
+    "and report their errors against the true drone velocity by distance to the grasp point.",
+)
+parser.add_argument(
+    "--collect_images",
+    type=str,
+    default=None,
+    help="Image student tasks: save wrist RGB-D frames with the true grasp point in the camera frame to this folder "
+    "(training data for the image drone estimator, scripts/train_drone_image_estimator.py).",
+)
+parser.add_argument("--collect_every", type=int, default=3, help="With --collect_images: keep every k-th policy step.")
+parser.add_argument(
+    "--steps",
+    type=int,
+    default=None,
+    help="Run this many policy steps over repeated episodes instead of one episode per environment, and also count "
+    "the outcomes of all episodes (with --train_env: like training rollouts).",
+)
+parser.add_argument(
+    "--train_env",
+    action="store_true",
+    help="Keep the training resets (near starts) and hover presets instead of the evaluation settings.",
+)
 parser.add_argument("--task", type=str, default=TASK, help="Grasp task variant.")
 add_launcher_args(parser)
 parser.set_defaults(device=None)
@@ -105,6 +131,155 @@ def report_camera_view(rows, yaw_at_close):
         )
 
 
+class ImageCollector:
+    """Saves the wrist RGB-D frames the image student sees (clean, before the camera noise) with labels: the true grasp
+    point and drone center in the camera's optical frame (x right, y down, z forward) [m], the drone velocity in that
+    frame [m/s], the TCP distance to the grasp point [m] and the judge phase. RGB as uint8, depth as uint16 mm."""
+
+    def __init__(self, env, out_dir, every, seed):
+        import os
+
+        from drone_grasp_rl.tasks.grasp.config.ur5.camera import WristCameraModel
+
+        self.env, self.every, self.k = env, every, 0
+        self.cam = WristCameraModel(env)
+        self.out = os.path.join(out_dir, f"seed{seed}")
+        os.makedirs(out_dir, exist_ok=True)
+        self.rgb, self.depth, self.label = [], [], []
+
+    def step(self, live, phase, distance):
+        import isaaclab.utils.math as math_utils
+
+        from drone_grasp_rl.tasks.grasp.config.ur5.camera import IMAGE_DEPTH_MAX, wrist_rgbd_image
+        from drone_grasp_rl.tasks.grasp.mdp.rewards import GRASP_OFFSET
+
+        self.k += 1
+        if self.k % self.every:
+            return
+        env = self.env
+        img = wrist_rgbd_image(env)  # (N, 4, H, W)
+        pos, rot = self.cam.pose()  # columns of rot: optical axes in the world
+        drone = env.scene["drone"].data
+        d_pos, d_quat = drone.root_pos_w.torch, drone.root_quat_w.torch
+        grasp_w = d_pos + math_utils.quat_apply(d_quat, torch.tensor(GRASP_OFFSET, device=env.device).expand_as(d_pos))
+
+        def to_cam(v, point=True):
+            return torch.einsum("nji,nj->ni", rot, v - pos if point else v)
+
+        label = torch.cat(
+            [
+                to_cam(grasp_w),
+                to_cam(d_pos),
+                to_cam(drone.root_lin_vel_w.torch, point=False),
+                distance[:, None],
+                phase.float()[:, None],
+            ],
+            -1,
+        )
+        sel = live
+        self.rgb.append((img[sel, :3] * 255).round().to(torch.uint8).cpu())
+        self.depth.append((img[sel, 3] * IMAGE_DEPTH_MAX * 1000).round().to(torch.int32).cpu())
+        self.label.append(label[sel].cpu())
+
+    def save(self):
+        import numpy as np
+
+        rgb = torch.cat(self.rgb).numpy()
+        depth = torch.cat(self.depth).numpy().astype(np.uint16)
+        label = torch.cat(self.label).numpy().astype(np.float32)
+        np.savez_compressed(self.out + ".npz", rgb=rgb, depth=depth, label=label)
+        print(f"[eval] saved {len(label)} frames to {self.out}.npz")
+
+
+class VelocityFilterDiag:
+    """Runs the marker term's two drone velocity filters (EMA and Kalman) on the same readings the policy gets, on
+    shadow states (the term's own filter keeps driving the arm), and collects their errors against the true drone
+    velocity during the approach."""
+
+    def __init__(self, env):
+        from types import SimpleNamespace
+
+        from drone_grasp_rl.tasks.grasp.config.ur5.camera import marker_drone_pose_b
+
+        self.cls = marker_drone_pose_b
+        self.term = env.__dict__["_drone_grasp_marker_term"]
+        self.env = env
+        n, dev = env.num_envs, env.device
+
+        def shadow():
+            return SimpleNamespace(
+                device=dev,
+                _last=self.term._last,
+                _pos_std=self.term._pos_std,
+                drone_vel_w_est=torch.zeros(n, 3, device=dev),
+                _prev_w=torch.zeros(n, 3, device=dev),
+                _since_prev=torch.zeros(n, device=dev),
+                _prev_ok=torch.zeros(n, dtype=torch.bool, device=dev),
+                _kf_x=torch.zeros(n, 3, 2, device=dev),
+                _kf_p=torch.zeros(n, 3, device=dev),
+                _kf_ok=torch.zeros(n, dtype=torch.bool, device=dev),
+            )
+
+        self.ema, self.kf = shadow(), shadow()
+        self.rows = []  # distance, fresh, age, |true v|, EMA error, Kalman error, Kalman restart, live-filter error
+
+    def step(self, dones, approach, distance):
+        for s in (self.ema, self.kf):
+            s._last, s._pos_std = self.term._last, self.term._pos_std
+            s.drone_vel_w_est[dones] = 0.0
+            s._prev_ok[dones] = False
+            s._since_prev[dones] = 0.0
+            s._kf_ok[dones] = False
+        fresh = self.term._age == 0
+        self.cls._update_velocity(self.ema, self.env, fresh)
+        self.cls._update_velocity_kalman(self.kf, self.env, fresh)
+        restart = self.kf.kf_restart
+        v = self.env.scene["drone"].data.root_lin_vel_w.torch
+        row = torch.stack(
+            [
+                distance,
+                fresh.float(),
+                self.term._age,
+                v.norm(dim=-1),
+                (self.ema.drone_vel_w_est - v).norm(dim=-1),
+                (self.kf.drone_vel_w_est - v).norm(dim=-1),
+                restart.float(),
+                (self.term.drone_vel_w_est - v).norm(dim=-1),
+            ],
+            -1,
+        )
+        self.rows.append(row[approach])
+
+    def report(self):
+        m = torch.cat(self.rows)
+        print(
+            f"[eval] velocity filters, approach steps {len(m)}: true drone speed median {1000 * m[:, 3].median():.0f} "
+            f"mm/s; live filter error median {1000 * m[:, 7].median():.0f} mm/s"
+        )
+        for name, sel in (
+            ("all", torch.ones_like(m[:, 0], dtype=torch.bool)),
+            (">30 cm", m[:, 0] >= 0.30),
+            ("15-30 cm", (m[:, 0] >= 0.15) & (m[:, 0] < 0.30)),
+            ("5-15 cm", (m[:, 0] >= 0.05) & (m[:, 0] < 0.15)),
+            ("<5 cm", m[:, 0] < 0.05),
+            ("age > 0.2 s", m[:, 2] > 0.2),
+        ):
+            if not sel.any():
+                continue
+            r = m[sel]
+            line = f"[eval] velocity error {name:11s} ({len(r):6d} steps, fresh {100 * r[:, 1].mean():4.1f}%):"
+            for label, col in (("EMA", 4), ("Kalman", 5)):
+                e = r[:, col]
+                line += (
+                    f" {label} median {1000 * e.median():3.0f} / 90th {1000 * e.quantile(0.9):3.0f} mm/s, "
+                    f">0.2 m/s {100 * (e > 0.2).float().mean():4.1f}%;"
+                )
+            fr = r[:, 1] > 0
+            if fr.any():
+                line += f" Kalman restarts {100 * r[fr, 6].mean():.1f}% of fresh readings"
+            print(line)
+
+
 def main():
     import isaaclab.utils.math as math_utils
 
@@ -121,8 +296,9 @@ def main():
     env_cfg, agent_cfg = resolve_task_config(TASK, args_cli.agent)
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
     env_cfg.scene.num_envs = args_cli.num_envs
-    env_cfg.events.reset_drone.params["near_fraction"] = 0.0  # the 25 reference positions only, no curriculum
-    env_cfg.actions.drone_hover.preset_weights = {args_cli.hover: 1.0}
+    if not args_cli.train_env:
+        env_cfg.events.reset_drone.params["near_fraction"] = 0.0  # the 25 reference positions only, no curriculum
+        env_cfg.actions.drone_hover.preset_weights = {args_cli.hover: 1.0}
     if args_cli.base_preset is not None:  # one base motion preset at full amplitude, no ramp
         env_cfg.actions.base_motion.preset_weights = {args_cli.base_preset: 1.0}
         env_cfg.curriculum.base_motion.params.update(initial=args_cli.base_amplitude, final=args_cli.base_amplitude)
@@ -147,6 +323,7 @@ def main():
                 args_cli.checkpoint, load_cfg={"actor": True, "critic": True, "optimizer": False, "iteration": True}
             )
         policy = runner.get_inference_policy(device=env.unwrapped.device)
+
         base = env.unwrapped
         n, dev = base.num_envs, base.device
         judge = get_judge(base)
@@ -199,9 +376,16 @@ def main():
             az_close = torch.full((n,), float("nan"), device=dev)  # base vertical acceleration at the first close
             prev_vz = base_lin_vel_w(robot)[:, 2].clone()
 
+        if args_cli.velocity_diag:
+            vel_diag = VelocityFilterDiag(base)
+        if args_cli.collect_images:
+            collector = ImageCollector(base, args_cli.collect_images, args_cli.collect_every, args_cli.seed)
+
         obs = env.get_observations()
         with torch.inference_mode():
-            while not bool(done_once.all()):
+            all_outcomes, step_count = Counter(), 0
+            while (step_count < args_cli.steps) if args_cli.steps else not bool(done_once.all()):
+                step_count += 1
                 actions = policy(obs)
                 obs, _, dones, _ = env.step(actions)
                 arm = actions[:, :6].clamp(-1.0, 1.0)
@@ -271,6 +455,11 @@ def main():
                     )
                     base_move = torch.where(appr[:, None], torch.fmax(base_move, now), base_move)
                     approach_time += appr.float() * base.step_dt
+                if args_cli.velocity_diag:
+                    active = ~dones.bool() if args_cli.steps else live
+                    vel_diag.step(dones.bool(), active & (judge.phase == APPROACH), rel.norm(dim=-1))
+                if args_cli.collect_images:
+                    collector.step(live, judge.phase, rel.norm(dim=-1))
                 first_close = live & torch.isnan(closed_at) & gripper.closing
                 closed_at = torch.where(first_close, rel.norm(dim=-1), closed_at)
                 if args_cli.close_timing:
@@ -282,6 +471,10 @@ def main():
                     vz_rel = (tcp_vel[:, 2] - base.scene["drone"].data.root_lin_vel_w.torch[:, 2]).abs()
                     vz_rel_sum += closing.float() * vz_rel
                     vz_rel_cnt += closing.float()
+                if args_cli.steps:
+                    for i in dones.bool().nonzero(as_tuple=False).squeeze(-1).tolist():
+                        phase, reason = int(judge.last_phase[i]), int(judge.last_fail_reason[i])
+                        all_outcomes["held" if phase == HELD else FAIL_REASONS.get(reason, "other")] += 1
                 for i in (dones.bool() & ~done_once).nonzero(as_tuple=False).squeeze(-1).tolist():
                     phase, reason = int(judge.last_phase[i]), int(judge.last_fail_reason[i])
                     fired = [
@@ -297,6 +490,8 @@ def main():
         dr = "off" if args_cli.no_dr else "on"
         print(f"[eval] checkpoint: {args_cli.checkpoint} (hover preset: {args_cli.hover}, randomization {dr})")
         print(f"[eval] outcomes over {n} episodes: {dict(Counter(outcomes))}")
+        if args_cli.steps:
+            print(f"[eval] all episodes over {args_cli.steps} steps: {dict(all_outcomes)}")
         judged = ~torch.isnan(hold[:, 3])
         if judged.any():
             end_tilt = torch.rad2deg(hold[judged, 3])
@@ -401,6 +596,10 @@ def main():
                         f"[eval] close timing: mean |TCP - drone vz| while closing {1000 * lo:.0f}-{1000 * hi:.0f} "
                         f"mm/s: {int(sel.sum())} episodes, held {100 * ok[sel].float().mean():.1f}%"
                     )
+        if args_cli.velocity_diag:
+            vel_diag.report()
+        if args_cli.collect_images:
+            collector.save()
         grasped = ~torch.isnan(tilt_max)
         if grasped.any():
             deg = torch.rad2deg(tilt_max[grasped])
