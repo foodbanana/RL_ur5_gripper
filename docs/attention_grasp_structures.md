@@ -1159,3 +1159,120 @@ OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/eval_policy.py \
   --checkpoint <b4ppo run>/model_399.pt --num_envs 256 --seed 0 --hover mid --base_preset big --student_history 10 \
   env.observations.student.drone_pose.params.blackout_rate=0.0 [--close_timing]
 ```
+
+---
+
+## 23. 칼만 필터 원인과 마커 없는 감속 (2026-12-04)
+
+배포용 학생은 잡는 점 근처에서 팔을 감속할 때 드론 속도·거리를 마커 측정값에서 얻는다(`marker_drone_pose_b`, `drone_velocity="marker"`).
+두 가지를 했다. ① 칼만 필터가 학습 중에만 실패하던 원인 찾기, ② 마커 없이 손목 이미지로 거리·속도 얻기.
+
+### 23.1 칼만 필터: 학습 중에만 실패한 원인 → TF32 행렬곱
+
+**증상** ([moving_base_and_student.md](moving_base_and_student.md) 9절): 칼만으로 처음부터 증류하면 학습이 안 되는데, 학습된 학생을 칼만으로 평가하면 정상.
+
+**재현** (B4 구조, 선생 `try28s`, 300 it, seed 42):
+
+| 필터 | 학습 중 잡음 (300 it) | 드론 치기 |
+|---|---|---|
+| EMA | 0.51 | 0.46 |
+| 칼만 (고치기 전) | 0.06 | 0.89 |
+
+**원인 좁히기**
+- 두 정책(EMA·칼만으로 학습)을 평가에서 두 필터로 바꿔 봐도 모두 85~88 % → 정책은 정상, **학습 실행에서만** 칼만이 나빠짐.
+- 학습 환경 프로브(학습된 정책으로 12 it): 필터만 바꾸면 EMA 잡음 0.45, 칼만 0.03. 정책과 무관.
+- 평가 스크립트에 학습 조건을 하나씩 넣어도 재현 안 됨: near start(드론을 그리퍼 바로 위에서 시작), 여러 에피소드 연속, env 1024개, 행동 잡음 0.05,
+  학습 모드의 확률적 행동.
+- 학습 중 첫 업데이트 전 24 step부터 칼만 추정 속도가 0.14 m/s(실제 0.05). 평가는 0.06 m/s. → 같은 입력에서 필터 계산 결과가 다름.
+- **원인**: `isaaclab train`은 TF32 행렬곱을 켠다(`cuda_matmul_allow_tf32=True`, 유효숫자 약 3자리). 칼만은 `x @ F^T`, `F P F^T`를
+  **월드 좌표**(env 1024개 격자에서 수십 m)로 계산 → 예측 위치가 cm 단위로 틀어짐. EMA는 행렬곱이 없어 영향 없음.
+  독립 테스트(속도 오차, m/s): 위치 1 m → FP32 0.033 / TF32 0.033, 20 m → 0.033 / 0.071, 60 m → 0.033 / 0.194.
+- **수정**: 칼만을 원소별 계산(위치·속도, 공분산 p00·p01·p11)으로 다시 쓰고, 위치는 env 원점 기준으로(`camera.py`).
+  - 학습 환경 프로브: 칼만 잡음 0.03 → 0.50(EMA 0.45). 처음부터 증류: 100 it에 학습 중 잡음 0.45, 1500 it 끝 behavior loss 0.161(B4 0.164).
+
+**효과** (B4 학습 seed 42, 성공률 %, 가림 없음 / 기본, 평가 seed 2개 × 256회):
+
+| 학생 | 감속 속도 필터 | small | mid | big | Pohang ×1 | Pohang ×3 |
+|---|---|---|---|---|---|---|
+| B4 | EMA (지금 기본) | 95.9 / 89.8 | 96.1 / 86.3 | 80.3 / 66.2 | 95.7 / 89.5 | 84.6 / 80.7 |
+| **B4** | **칼만 (평가만 바꿈)** | **97.5 / 93.4** | **96.7 / 91.2** | **82.0 / 73.6** | **97.7 / 92.6** | **86.7 / 83.8** |
+| `b4kf` (칼만으로 다시 증류) | 칼만 | 94.1 / 90.8 | 90.4 / 89.5 | 73.8 / 70.7 | 93.6 / 91.2 | 85.9 / 82.8 |
+| B4 + PPO 399 | EMA | 98.0 / 93.8 | 97.5 / 88.7 | 84.4 / 73.4 | 98.0 / 91.4 | 91.2 / 81.1 |
+| **B4 + PPO 399** | **칼만 (평가만 바꿈)** | **98.8 / 94.7** | **98.0 / 90.8** | **85.4 / 76.6** | **99.0 / 94.9** | **92.2 / 86.3** |
+
+- 같은 B4를 **평가 때 칼만으로만 바꿔도 10개 조건 모두 오른다**: 가림 없음 +0.6~2.1, 기본(마커 공백 있음) +3.1~7.4 %p. 공백 동안 오래된 속도를
+  들고 있는 EMA와 달리 칼만은 0 쪽으로 줄어서다. 권장 학생 B4 + PPO 399도 모두 오른다: 가림 없음 +0.5~1.0, 기본 +0.9~5.2 %p
+  (Pohang ×3 기본 81.1 → 86.3, big 기본 73.4 → 76.6).
+- 칼만으로 다시 증류한 `b4kf`는 평가만 바꾼 것보다 낮다(가림 없음 big −8.2). 학습 seed 1개라 흔들림일 수 있지만, 다시 증류할 이득은 보이지 않는다.
+- 속도 추정 오차(`eval_policy.py --velocity_diag`, 같은 측정값에 두 필터, EMA로 300 it 증류한 학생, mid 가림 없음, 중앙값 mm/s): 전체 EMA 51 / 칼만 43,
+  30 cm 밖 123 / 62, 15~30 cm 66 / 46, 5~15 cm 38 / 32, 5 cm 안 46 / 45, 측정이 0.2 s 넘게 끊긴 동안 152 / 82.
+
+### 23.2 마커 없는 감속: 손목 이미지에서 잡는 점 추정
+
+이미지 학생 `is3`는 정책 입력에 마커를 쓰지 않지만 감속(거리·속도)은 아직 마커 측정값을 쓴다. 이것을 이미지로 바꿨다.
+
+- **추정기** `image_estimator.DroneImageEstimator`: 정책과 같은 손목 RGB-D (4, 96, 128) + 픽셀 좌표 2채널(CoordConv) → CNN 5층 → MLP
+  → 잡는 점 위치(카메라 광학 좌표, 3), 표준편차(3), 화면 안 확률(1). 파라미터 356만 개.
+- **데이터** (`eval_policy.py --collect_images`): `is3` + PPO 399가 잡는 동안 3 step마다. 학습 8.6만 장(사인 big ×2, mid, small, Pohang ×3 train),
+  검증 1.7만 장(사인 big, Pohang ×1 test, 다른 seed). 라벨 = 정답 잡는 점(손목 카메라 FK 자세 기준).
+- **학습** (`scripts/train_drone_image_estimator.py`, 12 epoch, 약 2분): 가우시안 NLL + 화면 안 BCE. `is3`의 카메라 잡음(`augment_rgbd`)을
+  배치마다 무작위 세기로, 배치의 30 %는 잡음 없이(v1은 잡음 없는 이미지가 거의 없어 깨끗한 이미지에서 오히려 오차가 컸음: 15~30 cm 7.7 → 2.6 mm).
+- **정확도** (검증, 접근 중, 오차 중앙값 / 90 %, mm):
+
+  | 거리 | 잡음 없음 | 잡음 0.5 | 잡음 1.0 |
+  |---|---|---|---|
+  | 30 cm 밖 | – | 9.5 / 35.4 | 12.2 / 40.5 |
+  | 15~30 cm | 2.6 / 7.8 | 3.2 / 9.3 | 4.4 / 13.9 |
+  | 5~15 cm | 1.3 / 4.0 | 1.5 / 4.5 | 2.0 / 6.6 |
+  | 5 cm 안 | 0.7 / 2.0 | 0.8 / 2.2 | 0.9 / 2.6 |
+
+  화면 안 판정 정확도 98 %. 5 cm 안은 depth가 없지만(최소 0.14 m) RGB만으로 1 mm 안팎.
+- **사용**: `env.observations.student.drone_pose.params.source=image`, `model_path=<추정기>.pt`. 추정값을 카메라 자세(팔 FK)로 base 좌표로 바꾸고
+  한 정책 step 늦게(카메라 지연) 쓴다. 화면 안 확률 > 0.5이고 표준편차 < 3 cm면 새 측정으로 보고, 같은 속도 필터·거리·오래된 측정 규칙에 넣는다.
+
+**결과** (`is3` + PPO 399, 다시 학습 없음, 성공률 %, 평가 seed 2개 × 256회):
+
+| 감속 입력 | small | mid | big | Pohang ×1 | Pohang ×3 |
+|---|---|---|---|---|---|
+| 마커 (기본: 마커 공백 있음) | 93.9 | 88.7 | 68.2 | 93.9 | 89.3 |
+| 마커 (공백 없음) | 95.7 | 93.4 | **81.4** | 96.9 | **92.8** |
+| **이미지 추정** | **97.9** | **95.1** | 79.7 | **97.1** | 89.5 |
+
+- 현실 조건(마커 공백 있음)보다 small +4.0, mid +6.4, **big +11.5**, Pohang ×1 +3.2 %p. 마커가 끊기지 않는 경우와도 비슷하다(±3 %p).
+- 속도 추정 오차(big, 중앙값): 이미지 38 mm/s, 마커 약 50 mm/s. 이미지 측정이 마커보다 덜 흔들리고 공백이 거의 없다(접근 중 새 측정 95 %).
+- 한계: 추정기는 시뮬레이션 이미지와 `is3`가 가는 궤적으로만 학습했다. 이미지 쪽에는 마커 같은 긴 공백 모델이 없다.
+  실물 D435i 영상(장면 ①~⑦)으로 오차와 놓치는 빈도를 확인해야 한다.
+
+### 23.3 정리와 다음
+- 칼만: 원인(TF32) 확인, 고침. **지금 학생(B4, B4 + PPO)에 평가 때 칼만을 켜는 것만으로 10개 조건 모두** 오른다(최대 +7.4 %p).
+  다시 학습할 필요 없음. 기본값을 칼만으로 바꿀지는 결정 필요(지금은 EMA 유지).
+- 이미지 감속: 이미지 학생이 **마커 없이** 잡는 점 근처 감속을 할 수 있다. 마커 공백이 있는 조건보다 big +11.5 %p.
+- 다음 후보
+  1. 이미지 감속 + 칼만, 이미지 감속을 켠 채 `is3` PPO 2단계(감속 입력이 바뀐 상태에 정책을 맞춤).
+  2. 추정기 데이터를 다른 정책·잡음 수준으로 늘리고, 실물 영상으로 검증.
+  3. 칼만을 Stewart 학생의 기본값으로 바꾸기(이후 평가·녹화 모두 칼만).
+
+run·파일
+- `logs/rsl_rl/drone_grasp_ur5_student/`: `*_kfrepro_ema`, `*_kfrepro_kalman`(재현, 300 it), `*_b4kf_kalmanfix`(1500 it), 프로브 `*_swap_*`, `*_dbg*`, `*_fix_*`(12 it)
+- 추정기 `outputs/drone_image/est_v2.pt`, 데이터 `outputs/drone_image/{train,val}/seed*.npz`(git 밖, 약 1.7 GB, 아래 명령으로 다시 만듦)
+
+명령(레포 폴더에서):
+```bash
+# 속도 필터 비교 (같은 측정값에 EMA·칼만), 학습과 같은 리셋으로 여러 에피소드: --train_env --steps 600
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/eval_policy.py \
+  --task DroneGraspRl-Grasp-UR5-Stewart-PredFutureOnly-Student --checkpoint <B4 run>/model_1499.pt --num_envs 256 \
+  --hover mid --base_preset mid --student_history 10 --velocity_diag \
+  env.observations.student.drone_pose.params.velocity_filter=kalman
+# 이미지 추정기: 데이터 → 학습
+IS3=logs/rsl_rl/drone_grasp_ur5_image_student/2026-12-02_23-17-16_is3ppo_s42/model_399.pt
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/eval_policy.py --task DroneGraspRl-Grasp-UR5-Stewart-ImageStudent \
+  --agent rsl_rl_student_ppo_cfg_entry_point --checkpoint $IS3 --num_envs 256 --seed 1 --hover mid --base_preset big \
+  env.observations.student_proprio.history_length=10 --collect_images outputs/drone_image/train
+uv run --extra isaacsim python scripts/train_drone_image_estimator.py --data outputs/drone_image/train/*.npz \
+  --val outputs/drone_image/val/*.npz --out outputs/drone_image/est_v2.pt
+# 이미지 감속으로 평가
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/eval_policy.py --task DroneGraspRl-Grasp-UR5-Stewart-ImageStudent \
+  --agent rsl_rl_student_ppo_cfg_entry_point --checkpoint $IS3 --num_envs 256 --seed 0 --hover mid --base_preset big \
+  env.observations.student_proprio.history_length=10 env.observations.student.drone_pose.params.source=image \
+  env.observations.student.drone_pose.params.model_path=$PWD/outputs/drone_image/est_v2.pt
+```
