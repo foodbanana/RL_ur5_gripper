@@ -21,3 +21,7 @@ anim_recordings/
 .vscode/launch.json
 pyrightconfig.json
 imgui.ini
+
+# Third-party paper material (ETH Zurich, arXiv 2506.09588): kept locally, not redistributed
+attention based map encoding .pdf
+docs/pipeline_block_diagram/v0_attentionbasedmapencoding/
