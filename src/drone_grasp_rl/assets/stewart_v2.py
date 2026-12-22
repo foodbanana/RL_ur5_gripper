@@ -12,15 +12,19 @@
 
 Both USDs (``scripts/build_stewart_v2_usd.py``) share the v1 geometry and give the top plate body the same name and
 frame (origin at the top surface center = rotation center), so the same mounted-arm code works for every version.
-Below the top plate two frames are authored (plain Xforms, no physics):
+Below the top plate (plain Xforms and colliders, no mass of their own):
 
 - ``arm_mount``: where the arm base sits (the top plate origin, no yaw)
 - ``imu_link``: the base IMU at :data:`drone_grasp_rl.assets.base_imu.IMU_OFFSET_ARM_BASE` from the arm base
-- ``apriltag`` (with ``apriltag_frame`` at the top face center): the AprilTag plate of ``assets/apriltag.py``, a
-  collider without mass of its own, the same plate and place as on the Gazebo boat
+- ``apriltag`` (with ``apriltag_frame`` at the top face center) and ``apriltag_bar``: the AprilTag plate of
+  ``assets/apriltag.py`` on its 0.40 m post at (0.90, 0, 0.40) from the arm base, and a crossbar from inside the top
+  plate edge to the post's foot; colliders without mass of their own, the same plate and place as on the Gazebo boat.
+  Isaac uses no part of it: it is not a policy input (the wrist camera does not see it), and the drone camera and tag
+  following exist only in Gazebo (vrx_ws ``docs/tag_follow.md``). It is here only so that the scene matches the
+  Gazebo boat.
 
 The v1 assets (``bases/stewart/stewart.usda``, ``bases.STEWART_CFG``) stay unchanged; the ``real`` USD references
-the v1 file and only adds the two frames.
+the v1 file and only adds the items above.
 """
 
 import math

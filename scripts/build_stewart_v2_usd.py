@@ -12,7 +12,8 @@
 
 Both add two plain Xforms below ``top_plate``: ``arm_mount`` (arm base) and ``imu_link`` (base IMU), and the AprilTag
 plate ``apriltag`` (``assets/apriltag.py``: white box collider + textured top face, frame ``apriltag/apriltag_frame`` at
-the top face center, x = image top); its texture is written to ``assets/data/markers/apriltag``.
+the top face center, x = image top) on its post ``apriltag/stand``, with the crossbar ``apriltag_bar`` from inside the
+top plate edge to the post's foot; its texture is written to ``assets/data/markers/apriltag``.
 
 Usage (from the repository root):
 
@@ -152,6 +153,31 @@ def apriltag_plate(stage, top_path: str, usd_dir: Path, white_mat):
 
     frame = UsdGeom.Xform.Define(stage, f"{top_path}/apriltag/apriltag_frame")
     frame.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, t))
+
+    # post below the plate center, from the arm base surface (z = plate bottom - stand) up to the plate
+    w, stand = at.APRILTAG_STAND_WIDTH, at.APRILTAG_STAND
+    if stand > 0:
+        box_prim(stage, f"{top_path}/apriltag/stand", (0.0, 0.0, -stand / 2), 0.0, (w, w, stand), white_mat)
+        # crossbar on the top surface from inside the plate edge to the post's foot (when the foot is off the plate)
+        foot = (pos[0], pos[1], pos[2] - stand)
+        r_foot, r_edge = math.hypot(foot[0], foot[1]), st.TOP_PLATE["radius"]
+        if r_foot + w / 2 > r_edge:
+            r0, r1 = r_edge - at.APRILTAG_BAR_OVERLAP, r_foot + w / 2
+            ux, uy = foot[0] / r_foot, foot[1] / r_foot
+            mid = (r0 + r1) / 2
+            center = (ux * mid, uy * mid, foot[2] + w / 2)
+            box_prim(stage, f"{top_path}/apriltag_bar", center, math.atan2(uy, ux), (r1 - r0, w, w), white_mat)
+
+
+def box_prim(stage, path, center, yaw, size, mat):
+    """White box collider (no mass of its own: the body's mass is authored explicitly)."""
+    box = UsdGeom.Cube.Define(stage, path)
+    box.CreateSizeAttr(1.0)
+    box.AddTranslateOp().Set(Gf.Vec3d(*center))
+    box.AddRotateZOp().Set(math.degrees(yaw))
+    box.AddScaleOp().Set(Gf.Vec3f(*size))
+    UsdShade.MaterialBindingAPI.Apply(box.GetPrim()).Bind(mat)
+    UsdPhysics.CollisionAPI.Apply(box.GetPrim())
 
 
 def build_sim() -> Path:
