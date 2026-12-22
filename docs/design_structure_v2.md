@@ -348,9 +348,18 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
 - [해석] 판 중심에서 떨어져 있으면 회전할 때 원심 가속도와 접선 가속도가 더해진다. 그래서 시뮬 IMU도 실물과 같은 오프셋에 둬야 한다.
 - **필요한 값**: 기종(측정 속도, 잡음), 오프셋.
 - **시뮬 IMU 완료 (2026-12-22, 값은 임시)**: `assets/base_imu.py`. 오프셋 (−0.15, 0, 0) m, 100 Hz, Gazebo VRX 잡음 모델
-  (바이어스, 동적 바이어스, 양자화)은 data_collection 값이다. 읽기는 `PoseImu`(윗판 자세를 미분, PhysX·Newton 같은 결과,
+  (바이어스, 동적 바이어스, 양자화)은 data_collection 값이다. 읽기는 `PoseDerivedImu`(윗판 자세를 미분, PhysX·Newton 같은 결과,
   1 step = 8.3 ms 지연) → `BaseImuSampler`(10 ms 경계마다 샘플 + 잡음). Isaac Lab `ImuCfg`는 강한 drive에서 solver가
   보고하는 속도·가속도가 실제 운동과 달라(Newton 가속도 오차 3–20 m/s²) 쓰지 않는다.
+- **base 자세 출력 (2026-12-22, 정책 입력으로 쓰기로 함)**: `PoseDerivedImu.true_attitude`(윗판 자세, 자이로·가속도와 같은 1 step 지연)
+  → `BaseImuSampler.ahrs_attitude`(같은 100 Hz 샘플에 `AhrsAttitudeNoise`). 잡음은 roll/pitch/yaw 각에 켤 때 바이어스 +
+  Gauss-Markov 드리프트 + 백색 잡음, 기본 `ahrs` 모델은 일반적인 MEMS AHRS 수준의 임시값이다(전체 RMS roll·pitch 0.29°,
+  yaw 1.42°). 검사 `check_stewart_v2` 6조합 5/5(자세 = 윗판 자세, 백색 잡음 0.048/0.049/0.097°).
+- [주의] **정책에는 yaw 없는 부분만 넣는다**(`gravity_in_sensor` = 센서 축의 중력 방향 단위벡터, 또는 roll·pitch).
+  roll·pitch는 중력 기준이라 Isaac, Gazebo, 실물에서 뜻이 같지만, yaw 기준은 Isaac world x, Gazebo ENU 동쪽, 실물 자북
+  (철 갑판에서는 믿기 어려움)이나 켰을 때 방향으로 서로 다르고, 보트는 방향이 저절로 바뀐다.
+- [주의] Gazebo WAM-V IMU(gz-sensors)는 자세를 **잡음 없이** 낸다. sim2sim 평가에서는 학습 분포 안(잡음 0)이라 문제가
+  적지만, 실물과 맞추려면 Gazebo 쪽에 자세 잡음을 넣는 노드가 필요하다(vrx_ws 세션에서).
 
 ### 4.6 Stewart 플랫폼
 
@@ -377,7 +386,7 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
 - [ ] RB10의 토크 한계와 PD 게인 (+ 관절 최대 속도)
 - [ ] 드론의 크기, 질량, 잡는 위치, 마커 크기와 위치
 - [x] 카메라 마운트의 손목 기준 위치 (D456, D435i 각각): `wrist_mount_v2.camera_rear_mount_pose` (인쇄 후 확인 필요)
-- [ ] IMU 기종(측정 속도, 잡음)과 팔 base 기준 오프셋 (시뮬 IMU는 임시값으로 완료)
+- [ ] IMU 기종(측정 속도, 잡음, AHRS 자세 정확도)과 팔 base 기준 오프셋 (시뮬 IMU·자세는 임시값으로 완료)
 - [x] 손목 D456 실물 내부 파라미터: serial 252122301126 공장 캘리브레이션
 - [x] 손목 D456 depth 실측 0.26–1.22 m (`min_z` 0.29, `subpixel` 0.10) / [ ] 1.5 m 이상은 가능할 때 추가 측정
 - [x] 손목 D456 RGB 노이즈·선명도 실측 0.08–0.98 m

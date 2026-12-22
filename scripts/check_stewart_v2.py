@@ -8,12 +8,17 @@ Spawns one version of the platform alone (no arm), an IMU on its top plate at th
 3. track   (sim, real) v1 sine motion at full amplitude (``stewart.BIG_AMPLITUDE``): top plate pose error to the
            command (sim < 2 mm / 0.2 deg, real < 10 mm / 1 deg: the legs have dynamics)
            (stable) 4 s with the command at zero: drift < 1 mm / 0.05 deg
-4. lever   pure rotation (yaw 0.3 rad at 0.5 Hz, roll 0.1 rad at 0.35 Hz): :class:`PoseImu` equals the ideal IMU of
-           the commanded motion (specific force and angular velocity at the IMU point), RMS error < 5 % of the
-           lever-arm accel / of the angular rate (real: 167 ms moving averages, < 15 %: the legs add small fast motion).
+4. lever   pure rotation (yaw 0.3 rad at 0.5 Hz, roll 0.1 rad at 0.35 Hz): :class:`PoseDerivedImu` equals the
+           ideal IMU of the commanded motion (specific force and angular velocity at the IMU point), RMS error < 5 %
+           of the lever-arm accel / of the angular rate (real: 167 ms moving averages, < 15 %: the legs add small
+           fast motion). The attitude :attr:`PoseDerivedImu.true_attitude` equals the top plate rotation of the
+           previous step (< 0.05 deg: the float32 angle from acos resolves about 0.03 deg; the plate's own lag to
+           the command is the track check's business, Newton about 0.27 deg here).
            Prints the error of Isaac Lab's ``ImuCfg`` for information. Both versions get velocity feedforward.
-5. rate    :class:`BaseImuSampler` on :class:`PoseImu` gives 100 samples per second at 120 Hz physics; noisy minus
-           clean has the model's standard deviation (within 30 %)
+5. rate    :class:`BaseImuSampler` on :class:`PoseDerivedImu` gives 100 samples per second at 120 Hz physics;
+           noisy minus clean has the model's standard deviation (within 30 %), for the attitude
+           :attr:`BaseImuSampler.ahrs_attitude` too (white part, from the sample-to-sample change: the bias and
+           drift barely move in 10 ms)
 
 Usage (from the repository root):
 
@@ -43,7 +48,14 @@ from isaaclab.utils import configclass, instantiate  # noqa: E402
 
 from drone_grasp_rl.assets import stewart as st  # noqa: E402
 from drone_grasp_rl.assets import stewart_v2 as sv  # noqa: E402
-from drone_grasp_rl.assets.base_imu import IMU_NOISE_MODELS, BaseImuSampler, PoseImu, base_imu_cfg  # noqa: E402
+from drone_grasp_rl.assets.base_imu import (  # noqa: E402
+    ATTITUDE_NOISE_MODELS,
+    IMU_NOISE_MODELS,
+    BaseImuSampler,
+    PoseDerivedImu,
+    base_imu_cfg,
+    quat_to_rpy,
+)
 from drone_grasp_rl.physics import SIM_DT, DroneGraspPhysicsCfg  # noqa: E402
 
 G = 9.81
@@ -109,7 +121,7 @@ def main():
         origin = scene.env_origins[0]
         top_id = stewart.body_names.index(sv.TOP_BODY)
         offset = torch.tensor(sv.IMU_POS_TOP, device=dev)
-        pose_imu = PoseImu(1, dev, SIM_DT)
+        pose_imu = PoseDerivedImu(1, dev, SIM_DT)
         results = []
 
         # 1. names and frames
@@ -142,7 +154,7 @@ def main():
             gyro, acc = pose_imu.step(pos_w, quat_w)
             p, r = pos_w[0] - origin, quat_to_matrix(quat_w)[0]
             isaac = torch.cat([imu.data.ang_vel_b.torch[0], imu.data.lin_acc_b.torch[0]])
-            return p, r, gyro[0], acc[0], isaac
+            return p, r, gyro[0], acc[0], isaac, pose_imu.true_attitude.clone()
 
         def pose_error(p, r, pose):
             ref_p = pose[0, :3] + torch.tensor([0.0, 0.0, st.HEIGHT], device=dev)
@@ -152,7 +164,7 @@ def main():
         zero = torch.zeros(1, 6, device=dev)
         # 2. rest
         for _ in range(120):
-            p, r, gyro, acc, _ = step(zero)
+            p, r, gyro, acc, *_ = step(zero)
             ep, er = pose_error(p, r, zero)
         acc_err = float((acc - torch.tensor([0.0, 0.0, G], device=dev)).norm())
         results.append(
@@ -178,7 +190,7 @@ def main():
              f"max pose err {max_p * 1000:.3f} mm {max_r:.4f} deg (limit {lim[0] * 1000:.0f} mm {lim[1]} deg)")
         )  # fmt: skip
 
-        # 4. lever arm: pure rotation; PoseImu against the commanded motion, Isaac Lab's IMU for information
+        # 4. lever arm: pure rotation; PoseDerivedImu against the commanded motion, Isaac Lab's IMU for information
         for _ in range(240):  # back to rest
             step(zero)
 
@@ -200,12 +212,19 @@ def main():
             om = torch.stack([w[2, 1] - w[1, 2], w[0, 2] - w[2, 0], w[1, 0] - w[0, 1]]) / (4 * h)
             return torch.cat([rots[1].T @ om, rots[1].T @ acc_w])
 
-        log = []
+        log, att_err, att_cmd, r_prev = [], [], [], None
         for k in range(int(8.0 / SIM_DT)):
             tk = (k + 1) * SIM_DT
-            p, r, gyro, acc, isaac = step(rot_pose(tk), (rot_pose(tk + 1e-3) - rot_pose(tk - 1e-3)) / 2e-3)
-            # PoseImu reads at the previous step (one step delay), Isaac Lab's IMU at this step
+            p, r, gyro, acc, isaac, att = step(rot_pose(tk), (rot_pose(tk + 1e-3) - rot_pose(tk - 1e-3)) / 2e-3)
+            # PoseDerivedImu reads at the previous step (one step delay), Isaac Lab's IMU at this step
             log.append((torch.cat([gyro, acc]), ideal(tk - SIM_DT), isaac, ideal(tk)))
+            if tk > 1.5:
+                att_r = quat_to_matrix(att)[0]
+                att_err.append(math.degrees(float(rot_angle((r_prev.T @ att_r)[None])[0])))
+                cmd_r = st.rotation(rot_pose(tk - SIM_DT)[0, 3:])
+                att_cmd.append(math.degrees(float(rot_angle((cmd_r.T @ att_r)[None])[0])))
+            r_prev = r
+        att_max, att_lim = max(att_err), 0.05
         keep = slice(int(1.5 / SIM_DT), None)  # after the ramp
         out, ref, isaac, ref_now = (torch.stack([x[i] for x in log])[keep] for i in range(4))
         # real: the legs add small fast motion (raw accel error about 12 % of the signal); compare 167 ms averages
@@ -227,29 +246,39 @@ def main():
         isaac_acc, isaac_gyro = rms(isaac[:, 3:] - ref_now[:, 3:]), rms(isaac[:, :3] - ref_now[:, :3])
         lim = 0.15 if n > 1 else 0.05
         results.append(
-            ("lever", lever_rms > 0.2 and acc_err < lim * lever_rms and gyro_err < lim * gyro_rms,
-             f"ideal lever-arm accel rms {lever_rms:.3f}; PoseImu error accel {acc_err:.4f} m/s^2, gyro {gyro_err:.4f} "
-             f"rad/s ({n}-step avg; raw accel {raw_err:.4f}) | Isaac Lab ImuCfg error accel {isaac_acc:.3f}, "
+            ("lever",
+             lever_rms > 0.2 and acc_err < lim * lever_rms and gyro_err < lim * gyro_rms and att_max < att_lim,
+             f"ideal lever-arm accel rms {lever_rms:.3f}; PoseDerivedImu error accel {acc_err:.4f} m/s^2, "
+             f"gyro {gyro_err:.4f} rad/s ({n}-step avg; raw accel {raw_err:.4f}), attitude max {att_max:.3f} deg "
+             f"(to command {max(att_cmd):.3f}, info) | Isaac Lab ImuCfg error accel {isaac_acc:.3f}, "
              f"gyro {isaac_gyro:.3f} (info)")
         )  # fmt: skip
 
         # 5. 100 Hz sampling and noise on the live sensor
         sampler = BaseImuSampler(1, dev, SIM_DT, generator=torch.Generator(device=dev).manual_seed(1))
         sampler.reset()
-        fresh, diffs = 0, []
+        fresh, diffs, att_diffs = 0, [], []
         for _ in range(int(10.0 / SIM_DT)):
-            _, _, gyro, acc, _ = step(zero)
-            out = sampler.step(gyro[None], acc[None])
+            _, _, gyro, acc, _, att = step(zero)
+            out = sampler.step(gyro[None], acc[None], att)
             if bool(sampler.fresh[0]):
                 fresh += 1
                 diffs.append(out[0] - torch.cat([gyro, acc]))
+                att_diffs.append(quat_to_rpy(sampler.ahrs_attitude)[0] - quat_to_rpy(att)[0])
         d = torch.stack(diffs)
         d = d - d.mean(0)  # remove the (slowly varying) bias
         spec = IMU_NOISE_MODELS["gazebo"]
         std_g, std_a = float(d[:, :3].std()), float(d[:, 3:].std())
         ok = fresh == 1000 and abs(std_g / spec["gyro"]["stddev"] - 1) < 0.3
         ok = ok and abs(std_a / spec["accel"]["stddev"] - 1) < 0.3
-        results.append(("rate", ok, f"{fresh} samples in 10 s, noise std gyro {std_g:.4f} accel {std_a:.4f}"))
+        a = torch.stack(att_diffs)
+        white = (a[1:] - a[:-1]).std(0) / math.sqrt(2)  # rad, roll pitch yaw
+        aspec = ATTITUDE_NOISE_MODELS["ahrs"]
+        want = torch.tensor([aspec["tilt"]["stddev"]] * 2 + [aspec["yaw"]["stddev"]], device=dev)
+        ok = ok and bool(((white / want - 1).abs() < 0.3).all())
+        white_deg = [round(math.degrees(v), 3) for v in white.tolist()]
+        results.append(("rate", ok, f"{fresh} samples in 10 s, noise std gyro {std_g:.4f} accel {std_a:.4f}, "
+                                    f"attitude white {white_deg} deg"))  # fmt: skip
 
         print("\n[check] ---- results ----")
         for name, passed, msg in results:
