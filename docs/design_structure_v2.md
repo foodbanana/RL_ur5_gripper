@@ -52,7 +52,7 @@
 | 그리퍼 | RH-P12-RN(A) | 같은 것을 그대로 장착. 전원만 외부 전원 | 재사용 |
 | 손목 카메라 | D435i | **D456(default)** 또는 D435i. RB10 손목 마운트, 10° 기울어짐 | 마운트 v2 설계·합본 완료 (출력 전, §4.1) |
 | 드론 | Iris | **SwellPro SPRY+**, **DJI Mavic 3** (실측 기반 새 에셋). ArUco 마커는 크기·위치를 정한 뒤 옵션으로 추가 | 마커 없는 버전 완료 |
-| base | Stewart, 고정 base, Husky | **Stewart만** (stable / sim / real 세 버전) | 기존 코드 활용 |
+| base | Stewart, 고정 base, Husky | **Stewart만** (stable / sim / real 세 버전) | v2 에셋·RB10 합본 탑재 완료 (§4.6) |
 | base IMU | 시뮬레이션 IMU | Stewart 윗판의 팔 base 근처, 일정 오프셋에 고정 | 기종 미정 |
 
 **Stewart 버전 (CLI 인자로 선택)**
@@ -434,6 +434,14 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
   내부 파라미터, sim·real 6/6): ID 0 검출, 중심 오차 0.1 px, 방향 맞음. 렌더된 검은 사각형은 기하보다 약 1 px 작게
   보여(1.2 m 62.9 px vs 64.4 px) solvePnP 거리가 1–2 % 멀게 나온다. 2.4 m(32 px)에서는 OpenCV가 못 찾는다.
 - 직선 이동(5.5)은 에셋과 분리해서 나중에 한다.
+- **RB10 손목 합본 + Stewart v2 (2026-12-23)**: 팔 `link0`을 윗판 `arm_mount`에 고정한 한 articulation.
+  `scripts/build_mounted_robot_usd.py`(v1 `ur5_on_stewart`와 같은 방식)로 `assets/data/mounted/rb10_1300e_rh_p12_d456_on_stewart_{sim,real}.usda`,
+  설정 `mounted.rb10_on_stewart_v2_cfg(version)`(`stable`은 `sim` USD), 검사 `scripts/check_arm_on_stewart_v2.py`
+  (PhysX·Newton × stable/sim/real 모두 5/5). Stewart 게인은 바꾸지 않았다.
+  - 팔 무게(37.7 kg)로 윗판이 0.58–0.59 mm(sim), 0.72 mm·0.028°(real) 처진다. 설계값 "60 kg에 약 0.6 mm"와 같다.
+  - v1 사인 최대 진폭 추종 오차: 윗판 sim 0.59–0.95 mm·0.04°, real 0.90–1.17 mm·0.04–0.06°. 팔 base는 윗판에서 0.0001 mm 안,
+    팔 관절은 홈 자세 오차 0.044° 그대로(어깨 최대 78 N·m, 정격 281).
+  - 팔 반작용(어깨·팔꿈치 30°를 1 s에 왕복): 윗판 sim 0.04 mm, real 0.16–0.19 mm·0.028°.
 
 ### 4.7 메인 세션으로 돌려줄 정보 (체크리스트)
 

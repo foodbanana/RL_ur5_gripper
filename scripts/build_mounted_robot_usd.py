@@ -18,6 +18,7 @@ Usage (from the repository root):
 
     uv run python scripts/build_mounted_robot_usd.py            # all entries of MOUNTS
     uv run python scripts/build_mounted_robot_usd.py --name ur5_on_stewart
+    uv run python scripts/build_mounted_robot_usd.py --name rb10_1300e_rh_p12_d456_on_stewart_sim
 """
 
 import argparse
@@ -32,6 +33,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from drone_grasp_rl.assets import DRONE_GRASP_RL_ASSETS_DIR  # noqa: E402
+from drone_grasp_rl.assets.arms import RB10_1300E_RH_P12_D456_USD_PATH  # noqa: E402
 from drone_grasp_rl.assets.bases import (  # noqa: E402
     HUSKY_CARRIAGE_BODY,
     HUSKY_RAIL_USD_PATH,
@@ -41,6 +43,12 @@ from drone_grasp_rl.assets.bases import (  # noqa: E402
 )
 from drone_grasp_rl.assets.robots import BODY_PRIM_PATHS, UR5_RHP12_USD_PATH  # noqa: E402
 from drone_grasp_rl.assets.stewart import STEWART_USD_PATH  # noqa: E402
+from drone_grasp_rl.assets.stewart_v2 import (  # noqa: E402
+    ARM_MOUNT_POS,
+    STEWART_REAL_USD_PATH,
+    STEWART_SIM_USD_PATH,
+    TOP_BODY,
+)
 
 OUT_DIR = DRONE_GRASP_RL_ASSETS_DIR / "mounted"
 
@@ -50,6 +58,12 @@ _UR5 = {
     # arm bodies resting on the base (no collision with the base mount body), as before on PhysX
     "filtered_arm_bodies": ["Geometry/robot_mount", "Geometry/robot_mount/base_link/base_link_inertia"],
 }
+_RB10 = {
+    "arm_usd": RB10_1300E_RH_P12_D456_USD_PATH,
+    "arm_root_body": "Geometry/link0",  # base mount face at z = 0
+    "filtered_arm_bodies": ["Geometry/link0"],
+}
+_STEWART_V2 = {"base_mount_body": TOP_BODY, "mount_pos": ARM_MOUNT_POS, "mount_yaw_deg": 0.0}  # = arm_mount frame
 MOUNTS = {
     "ur5_on_stewart": {
         **_UR5,
@@ -65,6 +79,9 @@ MOUNTS = {
         "mount_pos": HUSKY_ROBOT_MOUNT_POS,
         "mount_yaw_deg": HUSKY_ROBOT_MOUNT_YAW_DEG,
     },
+    # v2: RB10 wrist assembly on the Stewart v2 versions (``stable`` uses the ``sim`` USD)
+    "rb10_1300e_rh_p12_d456_on_stewart_sim": {**_RB10, **_STEWART_V2, "base_usd": STEWART_SIM_USD_PATH},
+    "rb10_1300e_rh_p12_d456_on_stewart_real": {**_RB10, **_STEWART_V2, "base_usd": STEWART_REAL_USD_PATH},
 }
 """Mounted robots: output name -> arm and base USDs, the arm root body, the base mount body and the arm root's pose
 in the mount body's frame (position [m], yaw [deg])."""
