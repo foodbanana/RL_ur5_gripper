@@ -27,8 +27,8 @@ said to use the published files (support emails, 2026-12). Where the two may dif
 | `link0` inertial | none | 2.9 kg at z 0.05 m, solid cylinder r 0.098 m h 0.1 m (Ixx = Iyy 0.00938, Izz 0.01393) | **estimate**: E spec 37.1 kg minus the link masses 34.195 kg. Only matters for a moving base (Stewart top plate) |
 | `ros2_control` block | mock hardware | removed | not a robot description |
 
-Link masses, inertias, joint origins, axes and the massless `tcp` link (link6 + 0.1153 m along -y = the tool flange
-face) are unchanged.
+Link masses, inertias, joint origins, axes and the massless `tcp` link (link6 + 0.1153 m along -y = the default
+TCP, 1 mm short of the flange face) are unchanged.
 
 Checked before copying (2026-12-23): the local `~/rb10_ws` copy of rbpodo_ros2 equals GitHub HEAD `5e8294a`; the
 lab's earlier `rb10_ws` URDF / Gazebo SDF have the same kinematics and meshes as the official file (forward
@@ -40,9 +40,10 @@ kinematics equal at zero and at [0, -30, 90, 30, 90, 0] deg: flange at (0, -0.27
 
 - `link0`: base mount face at z = 0, +z up. Joint order `base`, `shoulder`, `elbow`, `wrist1`, `wrist2`, `wrist3`
   (Control Box J0..J5). All zero = arm straight up, flange at (0, -0.2716, 1.497) m.
-- Tool flange: `link6` + (0, -0.1153, 0) m, tool axis link6 -y. ISO 9409-1-50-4-M6 (same as UR5), see
+- Tool flange: `link6` + (0, -0.1153, 0) m (Control Box default TCP; the physical spigot face is 1.0 mm further
+  in the mesh and in the official STEP), tool axis link6 -y. ISO 9409-1-50-4-M6 (same as UR5), see
   `assets/wrist_mount_v2.py`. `tcp` is massless, so it becomes a plain Xform in the USD; in Isaac Lab use
-  `RB10_FLANGE_BODY_NAME` + `RB10_FLANGE_OFFSET_POS` (`assets/arms.py`).
+  `RB10_1300E_FLANGE_BODY_NAME` + `RB10_1300E_FLANGE_OFFSET_POS` (`assets/arms.py`).
 
 ## Known gaps (N arm vs this model)
 

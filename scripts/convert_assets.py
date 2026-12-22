@@ -16,12 +16,15 @@ Assets (``--assets``, default ``ur5_rh_p12_d435i`` so that a plain run never rew
 - ``ur5_rh_p12_d435i``: v1 robot, UR5 + RH-P12-RN(A) + D435i (``source/ur5_rh_p12_d435i``)
 - ``rh_p12_rn_a``: the RH-P12-RN(A) gripper alone (``source/rh_p12_rn_a``), for v2 and gripper tests
 - ``rb10_1300e``: the Rainbow Robotics RB10-1300 arm alone (E-series model, ``source/rb10_1300e``), for v2
+- ``rb10_1300e_rh_p12_d456``: the v2 arm assembly (RB10 + wrist mount v2 + gripper + D456); its URDF is written by
+  ``scripts/build_arm_assembly_urdf.py``
 
 Usage (from the repository root):
 
     uv run --extra isaacsim python scripts/convert_assets.py
     uv run --extra isaacsim python scripts/convert_assets.py --assets rh_p12_rn_a
     uv run --extra isaacsim python scripts/convert_assets.py --assets rb10_1300e
+    uv run --extra isaacsim python scripts/convert_assets.py --assets rb10_1300e_rh_p12_d456
     uv run python scripts/convert_assets.py --fixups_only --assets ur5_rh_p12_d435i rh_p12_rn_a
 """
 
@@ -35,9 +38,9 @@ from isaaclab.utils.version import standalone_importers_available
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "src" / "drone_grasp_rl" / "assets" / "data"
-ASSETS = ("ur5_rh_p12_d435i", "rh_p12_rn_a", "rb10_1300e")
+ASSETS = ("ur5_rh_p12_d435i", "rh_p12_rn_a", "rb10_1300e", "rb10_1300e_rh_p12_d456")
 """Convertible assets: source ``source/<name>/urdf/<name>.urdf`` -> ``robots/<name>/<name>/<name>.usda``."""
-GRIPPER_ASSETS = ("ur5_rh_p12_d435i", "rh_p12_rn_a")
+GRIPPER_ASSETS = ("ur5_rh_p12_d435i", "rh_p12_rn_a", "rb10_1300e_rh_p12_d456")
 """Assets that contain the gripper (its mimic fixup)."""
 
 parser = argparse.ArgumentParser(description="Convert the project's source assets to USD.")

@@ -5,7 +5,7 @@ Spawns the arm with its base fixed at the world origin. Prints PASS/FAIL for eac
 1. names    six joints ``base`` .. ``wrist3`` and bodies ``link0`` .. ``link6``
 2. mass     total mass equals the source URDF (37.095 kg: E links 34.195 + estimated base 2.9)
 3. limits   joint position limits, velocity limit 3.14159 rad/s and effort limits as in ``arms.py``
-4. fk       flange face center (link6 + RB10_FLANGE_OFFSET_POS) and tool axis vs a URDF forward kinematics at
+4. fk       flange face center (link6 + RB10_1300E_FLANGE_OFFSET_POS) and tool axis vs a URDF forward kinematics at
             five held poses: position < 1 mm, axis < 0.2 deg
 5. sag      stretched pose (shoulder 90 deg, arm horizontal): steady joint error < 0.1 deg (design 0.05 deg with
             the payload) and shoulder holding torque below the rated 281 N·m
@@ -39,6 +39,7 @@ args_cli.physics = args_cli.backend
 
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
+from urdf_kinematics import quat_xyzw_matrix, urdf_fk, urdf_total_mass  # noqa: E402
 
 import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.assets import AssetBaseCfg  # noqa: E402
@@ -47,13 +48,13 @@ from isaaclab.utils import configclass, instantiate, replace  # noqa: E402
 
 from drone_grasp_rl.assets.arms import (  # noqa: E402
     RB10_1300E_CFG,
-    RB10_FLANGE_BODY_NAME,
-    RB10_FLANGE_OFFSET_POS,
-    RB10_JOINT_NAMES,
-    RB10_MAX_TORQUE,
-    RB10_MAX_VELOCITY,
-    RB10_RATED_TORQUE,
-    RB10_URDF_PATH,
+    RB10_1300E_FLANGE_BODY_NAME,
+    RB10_1300E_FLANGE_OFFSET_POS,
+    RB10_1300E_JOINT_NAMES,
+    RB10_1300E_MAX_TORQUE,
+    RB10_1300E_MAX_VELOCITY,
+    RB10_1300E_RATED_TORQUE,
+    RB10_1300E_URDF_PATH,
 )
 from drone_grasp_rl.physics import PHYSICS_VARIANT, SIM_DT, DroneGraspPhysicsCfg  # noqa: E402
 
@@ -90,65 +91,9 @@ class CheckSceneCfg(InteractiveSceneCfg):
     arm = arm_cfg
 
 
-def rpy_matrix(r, p, y):
-    cr, sr, cp, sp, cy, sy = math.cos(r), math.sin(r), math.cos(p), math.sin(p), math.cos(y), math.sin(y)
-    return np.array(
-        [
-            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
-            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
-            [-sp, cp * sr, cp * cr],
-        ]
-    )
-
-
-def axis_angle(axis, q):
-    a = np.asarray(axis, float) / np.linalg.norm(axis)
-    K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
-    return np.eye(3) + math.sin(q) * K + (1 - math.cos(q)) * K @ K
-
-
-def urdf_fk(q):
-    """Flange (URDF ``tcp``) position and rotation in ``link0`` from the source URDF."""
-    root = ET.parse(RB10_URDF_PATH).getroot()
-    joints = {j.find("child").get("link"): j for j in root.iter("joint")}
-    chain, link = [], "tcp"
-    while link in joints:
-        chain.append(joints[link])
-        link = joints[link].find("parent").get("link")
-    T = np.eye(4)
-    for j in reversed(chain):
-        o = j.find("origin")
-        A = np.eye(4)
-        A[:3, :3] = rpy_matrix(*map(float, o.get("rpy", "0 0 0").split()))
-        A[:3, 3] = list(map(float, o.get("xyz", "0 0 0").split()))
-        if j.get("type") == "revolute":
-            B = np.eye(4)
-            B[:3, :3] = axis_angle(
-                list(map(float, j.find("axis").get("xyz").split())), q[RB10_JOINT_NAMES.index(j.get("name"))]
-            )
-            A = A @ B
-        T = T @ A
-    return T[:3, 3], T[:3, :3]
-
-
-def quat_xyzw_matrix(q):
-    x, y, z, w = q
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ]
-    )
-
-
 def rl(values, n):
     """Plain rounded list for printing."""
     return [round(float(v), n) for v in values]
-
-
-def urdf_total_mass() -> float:
-    return sum(float(m.get("value")) for m in ET.parse(RB10_URDF_PATH).getroot().iter("mass"))
 
 
 def main():
@@ -165,34 +110,34 @@ def main():
 
         # 1. names
         bodies = [f"link{i}" for i in range(7)]
-        missing = [n for n in RB10_JOINT_NAMES if n not in arm.joint_names] + [
+        missing = [n for n in RB10_1300E_JOINT_NAMES if n not in arm.joint_names] + [
             n for n in bodies if n not in arm.body_names
         ]
         print(f"[check] backend={args_cli.backend} joints={arm.joint_names} bodies={arm.body_names}")
         results.append(("names", not missing and arm.num_joints == 6, f"dof={arm.num_joints} missing={missing}"))
-        ids = [arm.joint_names.index(n) for n in RB10_JOINT_NAMES]
-        f_id = arm.body_names.index(RB10_FLANGE_BODY_NAME)
+        ids = [arm.joint_names.index(n) for n in RB10_1300E_JOINT_NAMES]
+        f_id = arm.body_names.index(RB10_1300E_FLANGE_BODY_NAME)
         b_id = arm.body_names.index("link0")
 
         # 2. mass
         mass = float(arm.data.body_mass.torch[0].sum())
-        ref = urdf_total_mass()
+        ref = urdf_total_mass(RB10_1300E_URDF_PATH)
         results.append(("mass", abs(mass - ref) < 1e-3, f"sim={mass:.4f} kg urdf={ref:.4f} kg"))
 
         # 3. limits
-        root = ET.parse(RB10_URDF_PATH).getroot()
+        root = ET.parse(RB10_1300E_URDF_PATH).getroot()
         ulim = {j.get("name"): j.find("limit") for j in root.iter("joint") if j.get("type") == "revolute"}
         lim = arm.data.joint_pos_limits.torch[0].cpu().numpy()[ids]
         vel = arm.data.joint_vel_limits.torch[0].cpu().numpy()[ids]
         eff = arm.data.joint_effort_limits.torch[0].cpu().numpy()[ids]
         bad = []
-        for k, n in enumerate(RB10_JOINT_NAMES):
+        for k, n in enumerate(RB10_1300E_JOINT_NAMES):
             lo, hi = float(ulim[n].get("lower")), float(ulim[n].get("upper"))
             if abs(lim[k, 0] - lo) > 1e-3 or abs(lim[k, 1] - hi) > 1e-3:
                 bad.append(f"{n} pos {lim[k].round(4).tolist()} vs {lo}..{hi}")
-            if abs(vel[k] - RB10_MAX_VELOCITY) > 1e-3:
+            if abs(vel[k] - RB10_1300E_MAX_VELOCITY) > 1e-3:
                 bad.append(f"{n} vel {vel[k]:.4f}")
-            if abs(eff[k] - RB10_MAX_TORQUE[n]) > 1e-3:
+            if abs(eff[k] - RB10_1300E_MAX_TORQUE[n]) > 1e-3:
                 bad.append(f"{n} effort {eff[k]:.1f}")
         results.append(
             ("limits", not bad, "; ".join(bad) or f"vel {vel[0]:.5f} rad/s, effort {eff.round(0).tolist()} N·m")
@@ -226,9 +171,10 @@ def main():
             pw = arm.data.body_link_pose_w.torch[0].cpu().numpy()
             R0, p0 = quat_xyzw_matrix(pw[b_id, 3:]), pw[b_id, :3]
             R6, p6 = quat_xyzw_matrix(pw[f_id, 3:]), pw[f_id, :3]
-            p_sim = R0.T @ (p6 + R6 @ np.array(RB10_FLANGE_OFFSET_POS) - p0)
+            p_sim = R0.T @ (p6 + R6 @ np.array(RB10_1300E_FLANGE_OFFSET_POS) - p0)
             axis_sim = R0.T @ R6 @ np.array([0.0, -1.0, 0.0])
-            p_ref, R_ref = urdf_fk(qs)
+            t_ref = urdf_fk(RB10_1300E_URDF_PATH, dict(zip(RB10_1300E_JOINT_NAMES, qs, strict=True)), "tcp")
+            p_ref, R_ref = t_ref[:3, 3], t_ref[:3, :3]
             axis_ref = R_ref @ np.array([0.0, -1.0, 0.0])
             worst_p = max(worst_p, float(np.linalg.norm(p_sim - p_ref)))
             worst_a = max(worst_a, math.degrees(math.acos(min(1.0, float(axis_sim @ axis_ref)))))
@@ -248,9 +194,9 @@ def main():
         results.append(
             (
                 "sag",
-                err.max() < 0.1 and sh < RB10_RATED_TORQUE["shoulder"],
+                err.max() < 0.1 and sh < RB10_1300E_RATED_TORQUE["shoulder"],
                 f"joint error {rl(err, 3)} deg; holding torque {rl(np.abs(tau), 1)} N·m "
-                f"(rated {list(RB10_RATED_TORQUE.values())})",
+                f"(rated {list(RB10_1300E_RATED_TORQUE.values())})",
             )
         )
 
@@ -320,8 +266,8 @@ def main():
             (
                 "speed",
                 # MJWarp does not enforce joint velocity limits (see grasp_env_cfg.py): information only there
-                peak[[0, 5]].max() <= RB10_MAX_VELOCITY * 1.05 if args_cli.backend != "newton_mjwarp" else None,
-                f"peak base {peak[0]:.3f} wrist3 {peak[5]:.3f} rad/s (limit {RB10_MAX_VELOCITY}); moved "
+                peak[[0, 5]].max() <= RB10_1300E_MAX_VELOCITY * 1.05 if args_cli.backend != "newton_mjwarp" else None,
+                f"peak base {peak[0]:.3f} wrist3 {peak[5]:.3f} rad/s (limit {RB10_1300E_MAX_VELOCITY}); moved "
                 f"{reached[0]:.1f} / {reached[5]:.1f} deg in 1.5 s",
             )
         )

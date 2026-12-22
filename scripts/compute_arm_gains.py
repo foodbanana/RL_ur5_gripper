@@ -1,4 +1,5 @@
-"""Compute the RB10-1300 joint gains (``assets/arms.py`` ``RB10_STIFFNESS`` / ``RB10_DAMPING``) from the simulator.
+"""Compute the RB10-1300 joint gains (``assets/arms.py`` ``RB10_1300E_STIFFNESS`` / ``RB10_1300E_DAMPING``)
+from the simulator.
 
 The v1 method (``data_collection_ur5_gripper`` ``isaacsim/scripts/compute_gain_seed.py``), redone for the v2 arm:
 
@@ -36,7 +37,7 @@ from isaaclab.actuators import ImplicitActuatorCfg  # noqa: E402
 from isaaclab.scene import InteractiveSceneCfg  # noqa: E402
 from isaaclab.utils import configclass, instantiate, replace  # noqa: E402
 
-from drone_grasp_rl.assets.arms import RB10_1300E_CFG, RB10_FLANGE_BODY_NAME, RB10_JOINT_NAMES  # noqa: E402
+from drone_grasp_rl.assets.arms import RB10_1300E_CFG, RB10_1300E_FLANGE_BODY_NAME, RB10_1300E_JOINT_NAMES  # noqa: E402
 from drone_grasp_rl.physics import SIM_DT, DroneGraspPhysicsCfg  # noqa: E402
 
 SETTLE = 0.3
@@ -58,7 +59,7 @@ physics_cfg = DroneGraspPhysicsCfg().isaacsim_physx
 arm_cfg = replace(RB10_1300E_CFG, prim_path="{ENV_REGEX_NS}/Arm")
 arm_cfg.actuators = {
     # stiff hold so every sampled pose stays put while the matrices are read
-    "arm": ImplicitActuatorCfg(joint_names_expr=RB10_JOINT_NAMES, stiffness=1e7, damping=1e5, armature=0.0)
+    "arm": ImplicitActuatorCfg(joint_names_expr=RB10_1300E_JOINT_NAMES, stiffness=1e7, damping=1e5, armature=0.0)
 }
 
 
@@ -110,7 +111,9 @@ def main():
         for i, off in enumerate(cases):
             root = stage.GetPrimAtPath(f"/World/envs/env_{i}/Arm")
             link6 = next(
-                p for p in Usd.PrimRange(root) if p.GetName() == RB10_FLANGE_BODY_NAME and p.HasAPI(UsdPhysics.MassAPI)
+                p
+                for p in Usd.PrimRange(root)
+                if p.GetName() == RB10_1300E_FLANGE_BODY_NAME and p.HasAPI(UsdPhysics.MassAPI)
             )
             api = UsdPhysics.MassAPI(link6)
             m0, c0 = api.GetMassAttr().Get(), np.array(api.GetCenterOfMassAttr().Get(), float)
@@ -126,7 +129,7 @@ def main():
                 print(f"[gains] link6 + payload: mass {m:.3f} kg, com {np.round(c, 4).tolist()} m")
         sim.reset()
         arm = scene["arm"]
-        ids = [arm.joint_names.index(n) for n in RB10_JOINT_NAMES]
+        ids = [arm.joint_names.index(n) for n in RB10_1300E_JOINT_NAMES]
         n = len(cases)
         rng = np.random.default_rng(0)
         lim = arm.data.joint_pos_limits.torch[0].cpu().numpy()[ids]
@@ -162,14 +165,25 @@ def main():
             f"  {'joint':9s} {'I_max':>8s} {'I_alone':>8s} {'tau_g':>8s} {'w_grav':>7s} {'w':>7s} {'K':>11s} {'D':>9s}"
             f" {'w*dt':>5s}"
         )
-        for j, name in enumerate(RB10_JOINT_NAMES):
+        for j, name in enumerate(RB10_1300E_JOINT_NAMES):
             print(
                 f"  {name:9s} {i_max[j]:8.4f} {I_all[:, 0, j].max():8.4f} {g_max[j]:8.2f} {w_grav[j]:7.1f} {w[j]:7.1f} "
                 f"{K[j]:11.1f} {D[j]:9.2f} {w[j] * SIM_DT:5.2f}"
             )
-        print("RB10_STIFFNESS = {" + ", ".join(f'"{nm}": {K[j]:.1f}' for j, nm in enumerate(RB10_JOINT_NAMES)) + "}")
-        print("RB10_DAMPING = {" + ", ".join(f'"{nm}": {D[j]:.2f}' for j, nm in enumerate(RB10_JOINT_NAMES)) + "}")
-        print("gravity torque max (N·m): " + ", ".join(f"{nm} {g_max[j]:.1f}" for j, nm in enumerate(RB10_JOINT_NAMES)))
+        print(
+            "RB10_1300E_STIFFNESS = {"
+            + ", ".join(f'"{nm}": {K[j]:.1f}' for j, nm in enumerate(RB10_1300E_JOINT_NAMES))
+            + "}"
+        )
+        print(
+            "RB10_1300E_DAMPING = {"
+            + ", ".join(f'"{nm}": {D[j]:.2f}' for j, nm in enumerate(RB10_1300E_JOINT_NAMES))
+            + "}"
+        )
+        print(
+            "gravity torque max (N·m): "
+            + ", ".join(f"{nm} {g_max[j]:.1f}" for j, nm in enumerate(RB10_1300E_JOINT_NAMES))
+        )
 
 
 if __name__ == "__main__":
