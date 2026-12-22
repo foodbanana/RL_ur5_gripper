@@ -35,7 +35,7 @@ Frame `body` (FLU): origin midway between the motors in x and y, 49 mm above the
 - Weight and CoM (scale, balance point), thrust/drag coefficients.
 - Body height and the waist taper toward top and bottom, the waist section shape (exponent 3 from the photo shading;
   caliper widths at a few heights would fix it), pod diameter (40 mm; 37..45 between photos),
-  camera housing (the top photo shows the orange shell over most of it; the model has it dark from x 62).
+  camera housing shape (orange shell, black front from x 105 as a visual skin; colors checked against the photos).
 - Propellers: DALPROP 6045 / 6045R, 2 blades (6 x 4.5 inch, smoky translucent black; blade outline `PROP_PROFILE` from
   a photo, flat without twist). Not mounted yet: which motor gets the R props and the hub height / disk thickness
   (side photo) are still to be checked.

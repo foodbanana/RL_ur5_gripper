@@ -71,10 +71,10 @@ ground, i.e. -0.5 in ``body``)."""
 GRASP_WIDTH_MID = 58.0
 """Waist width (caliper) [mm]."""
 
-COLORS = {"body": (0.41, 0.048, 0.023), "dark": (0.02, 0.02, 0.022), "metal": (0.30, 0.30, 0.31),
+COLORS = {"body": (0.39, 0.042, 0.018), "dark": (0.02, 0.02, 0.022), "metal": (0.30, 0.30, 0.31),
           "glass": (0.01, 0.01, 0.012), "prop": (0.02, 0.02, 0.022, 0.8)}  # fmt: skip
-"""Linear base colors: the orange from the photos (median against the white desk, albedo 0.8), the rest by eye. A 4th
-value is the opacity (the props are smoky translucent)."""
+"""Linear base colors: the orange from the photos (IMG_6038/6039/6052/6070, medians against the white desk taken as
+albedo 0.8), the rest by eye. A 4th value is the opacity (the props are smoky translucent)."""
 
 WAIST_Z = (22.0, 75.0)
 """[mm from the ground] underside and top of the waist at its middle (ruler, the user, 2026-12-23; +-1..2 mm)."""
@@ -117,8 +117,15 @@ BODY = [
         (62.0, [(22, 16.0), (28, 22.0), (64, 22.0), (70, 16.0)]),
         (112.0, [(22, 16.0), (28, 22.0), (64, 22.0), (70, 16.0)]),
         (118.0, [(26, 14.0), (32, 18.0), (60, 18.0), (66, 14.0)]),
-    ]}, "dark"),
-    Piece("camera_window", "box", {"center": (118.2, 0.0, 47.0), "size": (0.6, 24.0, 24.0)}, "glass", collide=False),
+    ]}, "body"),
+    # the orange shell covers the housing; only the front from x 105 is black (top photo IMG_6070): a visual skin 0.4 mm
+    # over the collider
+    Piece("camera_front", "stations", {"stations": [
+        (105.0, [(21.6, 16.4), (27.6, 22.4), (64.4, 22.4), (70.4, 16.4)]),
+        (112.0, [(21.6, 16.4), (27.6, 22.4), (64.4, 22.4), (70.4, 16.4)]),
+        (118.4, [(25.6, 14.4), (31.6, 18.4), (60.4, 18.4), (66.4, 14.4)]),
+    ]}, "dark", collide=False),
+    Piece("camera_window", "box", {"center": (118.7, 0.0, 47.0), "size": (0.6, 24.0, 24.0)}, "glass", collide=False),
     Piece("front_pod", "cylinder", {"center": (82.0, 106.0), "radius": POD_RADIUS, "z": (24.0, 56.0)}, "body",
           mirror_y=True),
     Piece("rear_pod", "cylinder", {"center": (-82.0, 106.0), "radius": POD_RADIUS, "z": (24.0, 56.0)}, "body",
@@ -172,7 +179,7 @@ for _name, (_x, _y) in (("front", (82.0, 106.0)), ("rear", (-82.0, 106.0))):
             f"{_name}_motor_ring",
             "cylinder",
             {"center": (_x, _y), "radius": 14.0, "z": (13.0, 24.0)},
-            "metal",
+            "dark",
             mirror_y=True,
         ),
         Piece(
