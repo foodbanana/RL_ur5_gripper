@@ -6,6 +6,7 @@
 | Shape source | `assets/mavic3.py` (pieces, mm). DJI spec, tape/caliper measurements and marker photos (2026-12-22), checked against a purchased reference mesh |
 | License | Same as this repository (the pieces are our own; no third-party geometry in git) |
 | Config | `assets/drones.py` `MAVIC3_CFG` (the Iris config with this USD) |
+| Gazebo | `gazebo/mavic3/` (sim2sim, see below) |
 | Check | `scripts/check_drones.py` (PhysX and Newton, 10/10 with the SPRY+; `--mesh` with the local visual) |
 
 ## Structure (same layout as the Iris)
@@ -43,6 +44,26 @@ redistribution and the seller asked that it not be used unchanged. So:
 - `mavic3_with_mesh.usda` references `../mavic3.usda`, hides the piece visuals and adds the mesh. Physics (colliders,
   mass, joints) is identical. `MAVIC3_CFG` uses it when it exists (`mavic3_usd_path()`), otherwise the piece visual.
 - The mesh's mass and physical properties are not used.
+
+## Gazebo model (sim2sim)
+
+`gazebo/mavic3/` is a gz-sim model folder (SDF 1.9), generated from `mavic3.usda` by `scripts/build_drone_sdf.py`
+(**do not edit**; rebuild after the USD). Put `.../mavic3/gazebo` on `GZ_SIM_RESOURCE_PATH`; URIs are
+`model://mavic3/...`.
+
+- Same links, frames, mass properties and colliders as the USD: `body` (30 convex hull STLs, friction 1.0) and
+  `rotor0..3` with the propeller disk as an exact cylinder. `rotorN_joint` are free revolute joints (the sim2sim
+  DroneLockstep plugin sets their speed; Isaac locks them). Visuals: one OBJ per link and color, flat shaded.
+- Plugins and topics as the sim2sim Gazebo Iris (`iris_075`), so the model swaps with it: DetachableJoint on the world
+  model `drone_anchor` (`/drone/attach`, `/drone/detach`, `/drone/state`), DroneLockstep (PX4 bridge, port 4570),
+  OdometryPublisher (`/drone/odometry`), contact sensors on every link (`/drone/contacts`).
+- `flight.yaml`: mass properties, rotor positions / directions and the thrust model for the PX4 bridge (keys of the
+  Iris `isaac_flight.yaml`). **The thrust model is an estimate**: the Iris values with the rotor and rolling-moment
+  constants scaled by mass / 0.8 kg (hover at the Iris rotor speed, ~480 rad/s), until the real drone is identified.
+- Check: `python3 scripts/check_drone_sdf.py` (Gazebo on PATH): `gz sdf -k` and the resting pose in gz-sim (DART +
+  bullet, 240 Hz) against Isaac (origin 51.2 mm, 4.4 deg nose up).
+- On machines with the local visual, `local/gazebo/mavic3_mesh/` (model `mavic3_mesh`, git-ignored) is the same
+  model with the modified purchased mesh as its visual.
 
 ## Not measured yet
 

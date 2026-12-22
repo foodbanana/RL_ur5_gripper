@@ -1,0 +1,364 @@
+"""Gazebo (gz-sim, SDF 1.9) models of the measured drones, read from their USDs; no simulator needed.
+
+The USD (``scripts/build_drone_usd.py``) is the single source: what Isaac simulates is what Gazebo gets. Per drone,
+``assets/data/drones/<name>/gazebo/<name>/`` (a Gazebo model folder: put ``.../gazebo`` on ``GZ_SIM_RESOURCE_PATH``):
+
+    model.config, model.sdf
+    meshes/visual/<link>_<material>.obj   visual pieces per link and material, flat normals, link frame
+    meshes/collision/<piece>.stl          the body colliders (convex hulls, body frame)
+    flight.yaml                           mass properties and thrust model for the PX4 bridge (same keys as the
+                                          Isaac export the Gazebo Iris uses, ``isaac_flight.yaml``)
+
+Layout like the Gazebo Iris of the sim2sim workspace (``iris_075``), so the models swap with it:
+
+    body            USD body mass / COM / inertia, visuals, convex hull colliders, contact sensor /drone/contacts
+    rotor0..3       at the USD rotor poses, USD rotor mass properties, propeller visuals, collider = the disk the
+                    spinning propeller sweeps as a cylinder (radius and height of the USD disk), /drone/contacts
+    rotorN_joint    revolute body -> rotorN about z, no limits (the sim2sim DroneLockstep plugin sets its speed;
+                    Isaac locks it at +-0.01 deg)
+    plugins         DetachableJoint (body held on the world model ``drone_anchor``: /drone/attach, /drone/detach,
+                    /drone/state), DroneLockstep (sim2sim PX4 bridge, port 4570), OdometryPublisher (/drone/odometry)
+
+Friction = the USD contact material (static friction). Colors = the USD UsdPreviewSurface inputs (linear), a USD
+opacity < 1 becomes the visual's transparency.
+
+Thrust model in ``flight.yaml`` (estimate: not identified on the real drones): the Iris values of
+``assets/drones.py`` with the rotor and rolling-moment constants scaled by mass / 0.8 kg, so the drone hovers at the
+Iris rotor speed (~480 rad/s, 44 % of the maximum) and the Iris PX4 tuning still fits.
+
+The Mavic 3 local visual (``mavic3/local/mavic3_with_mesh.usda``, purchased mesh, never committed) gives a second
+model ``mavic3_mesh`` in ``mavic3/local/gazebo/`` (git-ignored), same physics.
+
+Usage (from the repository root):
+
+    uv run python scripts/build_drone_sdf.py                  # both drones (+ local Mavic model if present)
+    uv run python scripts/build_drone_sdf.py --drone spry_plus
+"""
+
+import argparse
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+import trimesh
+import yaml
+from pxr import Usd, UsdGeom, UsdPhysics, UsdShade
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "src"))
+from drone_grasp_rl.assets import drones  # noqa: E402
+
+DATA = REPO / "src/drone_grasp_rl/assets/data/drones"
+ROOT = "/drone"
+ROTORS = [f"rotor{i}" for i in range(4)]
+ROTOR_DIRECTIONS = (-1, -1, 1, 1)
+"""Reaction torque sign per rotor, PX4 quad-x order (``tasks/grasp/mdp/drone_px4.py`` ``rotor_directions``)."""
+ROUGHNESS = 0.55
+
+parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+parser.add_argument("--drone", choices=["mavic3", "spry_plus", "all"], default="all")
+
+
+def quat_R(q) -> np.ndarray:
+    w, (x, y, z) = q.GetReal(), q.GetImaginary()
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+        [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+        [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+    ])  # fmt: skip
+
+
+def mass_of(prim) -> dict:
+    """USD MassAPI -> mass, COM, full inertia about the COM (link frame)."""
+    m = UsdPhysics.MassAPI(prim)
+    R = quat_R(m.GetPrincipalAxesAttr().Get())
+    d = np.array(m.GetDiagonalInertiaAttr().Get(), float)
+    # the rotors are flat disks (Ixx + Iyy = Izz, the edge of the triangle inequality): float32 rounding in the USD
+    # makes sdformat reject them, so lift the small moments to 1e-4 inside the bound
+    for i in range(3):
+        j, k = (i + 1) % 3, (i + 2) % 3
+        lack = d[k] * (1 + 1e-4) - d[i] - d[j]
+        if lack > 0:
+            d[i], d[j] = d[i] + lack / 2, d[j] + lack / 2
+    inertia = R @ np.diag(d) @ R.T
+    return {"mass": float(m.GetMassAttr().Get()), "com": np.array(m.GetCenterOfMassAttr().Get(), float), "I": inertia}
+
+
+def color_of(mesh) -> tuple[str, tuple, float]:
+    mat = UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()[0]
+    sh = UsdShade.Shader(mat.GetPrim().GetChildren()[0])
+    rgb = tuple(float(v) for v in sh.GetInput("diffuseColor").Get())
+    op = sh.GetInput("opacity")
+    return mat.GetPrim().GetName(), rgb, float(op.Get()) if op else 1.0
+
+
+def link_meshes(stage, link: str):
+    """Active meshes under a link, in the link frame: (prim, trimesh, is_collider)."""
+    cache = UsdGeom.XformCache()
+    link_prim = stage.GetPrimAtPath(f"{ROOT}/{link}")
+    to_link = np.array(cache.GetLocalToWorldTransform(link_prim).GetInverse(), float)
+    out = []
+    for p in Usd.PrimRange(link_prim):
+        if not p.IsA(UsdGeom.Mesh):
+            continue
+        g = UsdGeom.Mesh(p)
+        T = np.array(cache.GetLocalToWorldTransform(p), float) @ to_link  # USD row vectors: v' = v T
+        v = np.array(g.GetPointsAttr().Get(), float)
+        v = np.c_[v, np.ones(len(v))] @ T
+        f = np.array(g.GetFaceVertexIndicesAttr().Get(), int).reshape(-1, 3)
+        out.append((p, trimesh.Trimesh(v[:, :3], f, process=False), p.HasAPI(UsdPhysics.CollisionAPI)))
+    return out
+
+
+def fmt(a, f="{:.7f}") -> str:
+    return " ".join(f.format(float(x)) for x in a)
+
+
+def inertial(L: dict, ind: str) -> str:
+    c, J = L["com"], L["I"]
+    return f"""{ind}<inertial>
+{ind}  <pose>{fmt(c, "{:.8f}")} 0 0 0</pose>
+{ind}  <mass>{L["mass"]:.6f}</mass>
+{ind}  <inertia>
+{ind}    <ixx>{J[0, 0]:.8e}</ixx><ixy>{J[0, 1]:.8e}</ixy><ixz>{J[0, 2]:.8e}</ixz>
+{ind}    <iyy>{J[1, 1]:.8e}</iyy><iyz>{J[1, 2]:.8e}</iyz><izz>{J[2, 2]:.8e}</izz>
+{ind}  </inertia>
+{ind}</inertial>"""
+
+
+def visual(name: str, uri: str, rgb, opacity: float, ind: str) -> str:
+    col = fmt(rgb, "{:.6g}")
+    tr = f"\n{ind}  <transparency>{1.0 - opacity:.3g}</transparency>" if opacity < 1.0 else ""
+    return f"""{ind}<visual name="{name}">
+{ind}  <geometry><mesh><uri>{uri}</uri></mesh></geometry>
+{ind}  <material>
+{ind}    <ambient>{col} 1</ambient><diffuse>{col} {opacity:.3g}</diffuse><specular>1 1 1 1</specular>
+{ind}    <pbr><metal><roughness>{ROUGHNESS:g}</roughness><metalness>0</metalness></metal></pbr>
+{ind}  </material>{tr}
+{ind}</visual>"""
+
+
+def collision(name: str, geometry: str, mu: float, ind: str) -> str:
+    return f"""{ind}<collision name="{name}">
+{ind}  <geometry>{geometry}</geometry>
+{ind}  <surface><friction><ode><mu>{mu:g}</mu><mu2>{mu:g}</mu2></ode></friction></surface>
+{ind}</collision>"""
+
+
+def contact(names: list[str], ind: str) -> str:
+    coll = "\n".join(f"{ind}    <collision>{n}</collision>" for n in names)
+    return f"""{ind}<sensor name="contacts" type="contact">
+{ind}  <always_on>true</always_on><update_rate>240</update_rate><topic>/drone/contacts</topic>
+{ind}  <contact>
+{coll}
+{ind}    <topic>/drone/contacts</topic>
+{ind}  </contact>
+{ind}</sensor>"""
+
+
+def combined(links: dict, pos: dict):
+    """Whole-drone mass, COM and inertia about it (body frame; links are translated, not rotated)."""
+    M = sum(L["mass"] for L in links.values())
+    cw = {n: L["com"] + pos[n] for n, L in links.items()}
+    com = sum(L["mass"] * cw[n] for n, L in links.items()) / M
+    inertia = np.zeros((3, 3))
+    for n, L in links.items():
+        r = cw[n] - com
+        inertia += L["I"] + L["mass"] * (r @ r * np.eye(3) - np.outer(r, r))
+    return M, com, inertia
+
+
+def build(name: str, usd: Path, out: Path, model: str, about: str):
+    stage = Usd.Stage.Open(str(usd))
+    if out.exists():
+        shutil.rmtree(out)
+    (out / "meshes/visual").mkdir(parents=True)
+    (out / "meshes/collision").mkdir(parents=True)
+    uri = f"model://{model}"
+    contact_mat = stage.GetPrimAtPath(f"{ROOT}/Looks/contact")
+    mu = float(UsdPhysics.MaterialAPI(contact_mat).GetStaticFrictionAttr().Get())
+
+    links, pos, xml, n_col = {}, {}, [], {}
+    for link in ["body", *ROTORS]:
+        prim = stage.GetPrimAtPath(f"{ROOT}/{link}")
+        links[link] = mass_of(prim)
+        pos[link] = np.array(prim.GetAttribute("xformOp:translate").Get(), float)
+        vis, cols = {}, []
+        for p, m, is_col in link_meshes(stage, link):
+            if is_col:
+                cols.append((p.GetName(), m))
+            elif UsdGeom.Imageable(p).ComputePurpose() == UsdGeom.Tokens.default_:
+                key = color_of(p)
+                vis.setdefault(key, []).append(m)
+        ind = "      "
+        parts = [inertial(links[link], ind)]
+        for (mname, rgb, op), ms in sorted(vis.items()):
+            g = trimesh.util.concatenate(ms)
+            g.unmerge_vertices()  # flat shading: the pieces are faceted hulls
+            fname = f"{link}_{mname}.obj"
+            g.export(out / "meshes/visual" / fname, include_normals=True)
+            parts.append(visual(mname, f"{uri}/meshes/visual/{fname}", rgb, op, ind))
+        names = []
+        for cname, m in cols:
+            if link == "body":
+                fname = f"{cname}.stl"
+                m.convex_hull.export(out / "meshes/collision" / fname)
+                geom = f"<mesh><uri>{uri}/meshes/collision/{fname}</uri></mesh>"
+            else:  # the swept propeller disk -> exact cylinder
+                r = float(np.linalg.norm(m.vertices[:, :2], axis=1).max())
+                h = float(np.ptp(m.vertices[:, 2]))
+                zc = float(m.vertices[:, 2].mean())
+                geom = f"<cylinder><radius>{r:.5f}</radius><length>{h:.5f}</length></cylinder>"
+                cname = "disk"
+                if abs(zc) > 1e-6:
+                    raise SystemExit(f"{link} disk not centered on the hub (z {zc})")
+            names.append(cname)
+            parts.append(collision(cname, geom, mu, ind))
+        n_col[link] = len(names)
+        parts.append(contact(names, ind))
+        head = f'    <link name="{link}">'
+        if link != "body":
+            head += f'\n      <pose relative_to="body">{fmt(pos[link])} 0 0 0</pose>'
+        xml.append(head + "\n" + "\n".join(parts) + "\n    </link>")
+        if link != "body":
+            xml.append(f"""    <joint name="{link}_joint" type="revolute">
+      <parent>body</parent>
+      <child>{link}</child>
+      <axis>
+        <xyz>0 0 1</xyz>
+        <limit><lower>-1e16</lower><upper>1e16</upper><effort>-1</effort><velocity>-1</velocity></limit>
+        <dynamics><damping>0</damping><friction>0</friction><spring_stiffness>0</spring_stiffness></dynamics>
+      </axis>
+    </joint>""")
+
+    joints = " ".join(f"{r}_joint" for r in ROTORS)
+    sdf = f"""<?xml version="1.0"?>
+<!-- Generated by drone_grasp_rl scripts/build_drone_sdf.py from {usd.name}. Do not edit. -->
+<sdf version="1.9">
+  <model name="{model}">
+{chr(10).join(xml)}
+
+    <!-- world-fixed hover: hold the body on the model "drone_anchor" (welded to the world) until /drone/detach -->
+    <plugin filename="gz-sim-detachable-joint-system" name="gz::sim::systems::DetachableJoint">
+      <parent_link>body</parent_link>
+      <child_model>drone_anchor</child_model>
+      <child_link>link</child_link>
+      <attach_topic>/drone/attach</attach_topic>
+      <detach_topic>/drone/detach</detach_topic>
+      <output_topic>/drone/state</output_topic>
+    </plugin>
+    <!-- PX4 drone: lockstep with the sim2sim bridge node (rotor wrench on the body + prop joint speeds, thrust model
+         in flight.yaml). Idle while no bridge is connected -->
+    <plugin filename="OceanSim2simDroneLockstep" name="ocean_sim2sim::DroneLockstep">
+      <link_name>body</link_name>
+      <rotor_joints>{joints}</rotor_joints>
+      <port>4570</port>
+      <rate>120</rate>
+      <timeout>10</timeout>
+    </plugin>
+    <!-- drone body pose (world) -->
+    <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
+      <odom_frame>world</odom_frame>
+      <robot_base_frame>drone</robot_base_frame>
+      <odom_publish_frequency>60</odom_publish_frequency>
+      <odom_topic>/drone/odometry</odom_topic>
+      <dimensions>3</dimensions>
+    </plugin>
+  </model>
+</sdf>
+"""
+    (out / "model.sdf").write_text(sdf)
+    (out / "model.config").write_text(f"""<?xml version="1.0"?>
+<model>
+  <name>{model}</name>
+  <version>1.0</version>
+  <sdf version="1.9">model.sdf</sdf>
+  <author><name>drone_grasp_rl</name></author>
+  <description>
+    {about}
+    Generated by drone_grasp_rl scripts/build_drone_sdf.py from {usd.name} (same links, mass properties, colliders
+    as the Isaac asset). Thrust model in flight.yaml is an estimate.
+  </description>
+</model>
+""")
+
+    # flight values (PX4 bridge), same keys as the Isaac export of the Gazebo Iris
+    M, com, inertia = combined(links, pos)
+    scale = M / drones.DRONE_MASS
+    flight = {
+        "source": f"drone_grasp_rl scripts/build_drone_sdf.py from {usd.name}; drone body frame (FLU), SI units",
+        "mass": round(M, 6),
+        "com": [round(float(v), 7) for v in com],
+        "inertia_about_com": [[round(float(v), 9) for v in row] for row in inertia],
+        "link_masses": {n: round(L["mass"], 6) for n, L in links.items()},
+        "rotors": [
+            {
+                "name": r,
+                "position": [round(float(v), 6) for v in pos[r]],
+                "thrust_axis": [0.0, 0.0, 1.0],
+                "direction": d,
+            }
+            for r, d in zip(ROTORS, ROTOR_DIRECTIONS, strict=True)
+        ],  # fmt: skip
+        "thrust_model_note": (
+            f"ESTIMATE (not identified): Iris rotor_constant and rolling_moment_coefficient x mass / 0.8 kg "
+            f"(x{scale:.4f}), Iris max_rotor_velocity and linear_drag"
+        ),
+        "rotor_constant": float(f"{drones.ROTOR_CONSTANT * scale:.6g}"),
+        "rolling_moment_coefficient": float(f"{drones.ROLLING_MOMENT_COEFFICIENT * scale:.6g}"),
+        "max_rotor_velocity": drones.MAX_ROTOR_VELOCITY,
+        "linear_drag": list(drones.LINEAR_DRAG),
+        "px4": {
+            "airframe": "gazebo-classic_iris",
+            "input_offset": [0.0] * 4,
+            "input_scaling": [1000.0] * 4,
+            "zero_position_armed": [100.0] * 4,
+            "rotor_geometry_from_sim": True,
+            "rate_gain_scaling": {
+                "enabled": True,
+                "reference_inertia": [0.029125, 0.029125, 0.055225],
+                "reference_arm_xy": [0.13135, 0.21265],
+            },
+            "downward_sensor_position": [0.0, 0.0, 0.0],
+            "motor_dynamics": {"enabled": True, "tau_up": 0.0125, "tau_down": 0.025},
+            "sensor_kinematics": "pose_difference",  # the only mode the sim2sim bridge ports
+            "sensor_overrides": {},
+            "params": {},
+        },
+        "links": {
+            n: {
+                "mass": round(L["mass"], 6),
+                "com": [round(float(v), 7) for v in L["com"]],
+                "inertia_about_com": [[round(float(v), 10) for v in row] for row in L["I"]],
+                "pose_in_body": {"position": [round(float(v), 6) for v in pos[n]], "orientation_wxyz": [1, 0, 0, 0]},
+            }
+            for n, L in links.items()
+        },
+    }
+    with open(out / "flight.yaml", "w") as f:
+        f.write(f"# Generated by drone_grasp_rl scripts/build_drone_sdf.py from {usd.name}. Do not edit.\n")
+        yaml.safe_dump(flight, f, sort_keys=False, width=120)
+
+    w_hover = np.sqrt(M * 9.81 / (4 * flight["rotor_constant"]))
+    print(f"[{model}] wrote {out.relative_to(REPO)}: body {n_col['body']} colliders, rotor disks "
+          f"{[n_col[r] for r in ROTORS]}, friction {mu:g}")  # fmt: skip
+    print(f"[{model}] mass {M:.4f} kg, COM {np.round(com * 1000, 2).tolist()} mm, inertia diag "
+          f"{np.round(np.diag(inertia) * 1e6, 1).tolist()} x1e-6; hover {w_hover:.0f} rad/s "
+          f"({w_hover / drones.MAX_ROTOR_VELOCITY:.0%} of max)")  # fmt: skip
+
+
+def main():
+    args = parser.parse_args()
+    names = ["mavic3", "spry_plus"] if args.drone == "all" else [args.drone]
+    about = {"spry_plus": "SwellPro SPRY+ (measured).", "mavic3": "DJI Mavic 3 (measured), piece visual."}
+    for n in names:
+        build(n, DATA / n / f"{n}.usda", DATA / n / "gazebo" / n, n, about[n])
+    local = DATA / "mavic3/local/mavic3_with_mesh.usda"
+    if "mavic3" in names and local.exists():
+        build("mavic3", local, DATA / "mavic3/local/gazebo/mavic3_mesh", "mavic3_mesh",
+              "DJI Mavic 3, LOCAL ONLY visual from a purchased mesh (no redistribution): never commit.")  # fmt: skip
+
+
+if __name__ == "__main__":
+    main()

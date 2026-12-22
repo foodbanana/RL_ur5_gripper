@@ -6,6 +6,7 @@
 | Shape source | `assets/spry_plus.py` (pieces, mm). Tape/caliper measurements and photos with a ruler (2026-12-22), SwellPro spec. Arm outline with its fillets traced from the top photo (`ARM_ROWS`) |
 | License | Same as this repository (no third-party geometry) |
 | Config | `assets/drones.py` `SPRY_PLUS_CFG` (the Iris config with this USD) |
+| Gazebo | `gazebo/spry_plus/` (sim2sim, see below) |
 | Check | `scripts/check_drones.py` (PhysX and Newton, 10/10 with the Mavic 3) |
 
 ## Structure (same layout as the Iris)
@@ -29,6 +30,24 @@ Frame `body` (FLU): origin midway between the motors in x and y, 49 mm above the
 | Size of colliders | x -114..118, y -126..126, z -49..37 mm |
 | Grasp region | the straight part of the waist between the arm fillets: x -20..12, width 58 mm (caliper) at its widest (z -0.5 in `body`). Underside 22 / top 75 mm above the ground (ruler). No flat face: a superellipse section (`WAIST_EXP` = 3, from the side photo shading), within 1 mm of 58 for z -10..9 in `body`. Outside it the sides curve out into the arms (2 mm wider at x -25 / +15, 8 mm at -35 / +25) |
 | At rest | on the 4 motor stubs, level, origin 49 mm up |
+
+## Gazebo model (sim2sim)
+
+`gazebo/spry_plus/` is a gz-sim model folder (SDF 1.9), generated from `spry_plus.usda` by `scripts/build_drone_sdf.py`
+(**do not edit**; rebuild after the USD). Put `.../spry_plus/gazebo` on `GZ_SIM_RESOURCE_PATH`; URIs are
+`model://spry_plus/...`.
+
+- Same links, frames, mass properties and colliders as the USD: `body` (52 convex hull STLs, friction 1.0) and
+  `rotor0..3` with the propeller disk as an exact cylinder. `rotorN_joint` are free revolute joints (the sim2sim
+  DroneLockstep plugin sets their speed; Isaac locks them). Visuals: one OBJ per link and color, flat shaded.
+- Plugins and topics as the sim2sim Gazebo Iris (`iris_075`), so the model swaps with it: DetachableJoint on the world
+  model `drone_anchor` (`/drone/attach`, `/drone/detach`, `/drone/state`), DroneLockstep (PX4 bridge, port 4570),
+  OdometryPublisher (`/drone/odometry`), contact sensors on every link (`/drone/contacts`).
+- `flight.yaml`: mass properties, rotor positions / directions and the thrust model for the PX4 bridge (keys of the
+  Iris `isaac_flight.yaml`). **The thrust model is an estimate**: the Iris values with the rotor and rolling-moment
+  constants scaled by mass / 0.8 kg (hover at the Iris rotor speed, ~480 rad/s), until the real drone is identified.
+- Check: `python3 scripts/check_drone_sdf.py` (Gazebo on PATH): `gz sdf -k` and the resting pose in gz-sim (DART +
+  bullet, 240 Hz) against Isaac (origin 49.0 mm, level).
 
 ## Not measured yet (photo estimates, about +-3 mm)
 

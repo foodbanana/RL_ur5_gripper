@@ -357,6 +357,9 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
   있으면 `MAVIC3_CFG`가 자동으로 쓰고, 없으면 조각 겉모양을 쓴다. 물리는 같다.
 - **아직 없는 값**: 실제 무게, 질량중심(균형점), 추력 계수·항력 (호버 제어용), SPRY+ 프로펠러 허브 높이·R 위치 (DALPROP 6045,
   2날개, 지름 152.4 mm는 확인), SPRY+ 허리 단면 모양·팔·포드 치수(사진 추정 ±3 mm), Mavic 3를 책상에 놓았을 때 앞뒤 높이.
+- **Gazebo (sim2sim)**: 같은 USD에서 `scripts/build_drone_sdf.py`로 `data/drones/<드론>/gazebo/<드론>/` (SDF, 메시,
+  `flight.yaml`)를 만든다. 링크·질량·충돌은 USD와 같고, 플러그인·토픽은 vrx_ws의 Gazebo Iris(`iris_075`)와 같아서 바꿔
+  끼울 수 있다. `flight.yaml`의 추력 계수는 추정값(Iris 값 × 질량/0.8 kg). 검사 `scripts/check_drone_sdf.py`.
 - ArUco 마커는 크기와 위치를 정한 뒤 옵션으로 붙인다. 잡는 면에 붙이면 손가락에 가려진다.
 - 추종 모드에서는 드론 카메라가 base의 ArUco를 본다. 추정 방식은 아직 정하지 않았다.
 
