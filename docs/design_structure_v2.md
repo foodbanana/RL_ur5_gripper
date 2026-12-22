@@ -360,7 +360,10 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
 - **Gazebo (sim2sim)**: 같은 USD에서 `scripts/build_drone_sdf.py`로 `data/drones/<드론>/gazebo/<드론>/` (SDF, 메시,
   `flight.yaml`)를 만든다. 링크·질량·충돌은 USD와 같고, 플러그인·토픽은 vrx_ws의 Gazebo Iris(`iris_075`)와 같아서 바꿔
   끼울 수 있다. `flight.yaml`의 추력 계수는 추정값(Iris 값 × 질량/0.8 kg). 검사 `scripts/check_drone_sdf.py`.
-- ArUco 마커는 크기와 위치를 정한 뒤 옵션으로 붙인다. 잡는 면에 붙이면 손가락에 가려진다.
+- **ArUco 마커 버전 (원본은 그대로)**: SPRY+ `spry_plus_aruco.usda` / `gazebo/spry_plus_aruco/` (`assets/drone_markers.py`):
+  DICT_4X4_50 id 0, 40 mm 스티커 (검은 사각형 30 mm), 허리 아래면 중앙에 곡면을 따라 휘어 붙음, 충돌·질량 없음,
+  프레임 `aruco_0_frame` (휜 꼭짓점 사각형 29.67 x 30.00 mm). 640x480에서는 ~20-35 cm, 1280x800에서 ~40-50 cm까지 검출 (sim).
+  Mavic 3는 아래면에 하방 비전 카메라·적외선 센서·보조등이 있어(가리면 실물이 솟구침) 실물 아래면 사진을 본 뒤 위치를 정한다.
 - 추종 모드에서는 드론 카메라가 base의 ArUco를 본다. 추정 방식은 아직 정하지 않았다.
 
 ### 4.5 base IMU

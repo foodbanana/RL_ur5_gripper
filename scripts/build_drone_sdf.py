@@ -26,6 +26,10 @@ Thrust model in ``flight.yaml`` (estimate: not identified on the real drones): t
 ``assets/drones.py`` with the rotor and rolling-moment constants scaled by mass / 0.8 kg, so the drone hovers at the
 Iris rotor speed (~480 rad/s, 44 % of the maximum) and the Iris PX4 tuning still fits.
 
+ArUco variants (``assets/drone_markers.py``, ``<drone>_aruco.usda``) give a model ``<drone>_aruco`` next to the plain
+one: the marker face as a textured OBJ + MTL (Gazebo takes its material from the MTL) and the marker frame as an SDF
+``<frame>`` attached to the body. The plain models are not changed by them.
+
 The Mavic 3 local visual (``mavic3/local/mavic3_with_mesh.usda``, purchased mesh, never committed) gives a second
 model ``mavic3_mesh`` in ``mavic3/local/gazebo/`` (git-ignored), same physics.
 
@@ -36,6 +40,7 @@ Usage (from the repository root):
 """
 
 import argparse
+import math
 import shutil
 import sys
 from pathlib import Path
@@ -47,6 +52,7 @@ from pxr import Usd, UsdGeom, UsdPhysics, UsdShade
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
+from drone_grasp_rl.assets import drone_markers as dm  # noqa: E402
 from drone_grasp_rl.assets import drones  # noqa: E402
 
 DATA = REPO / "src/drone_grasp_rl/assets/data/drones"
@@ -91,6 +97,49 @@ def color_of(mesh) -> tuple[str, tuple, float]:
     rgb = tuple(float(v) for v in sh.GetInput("diffuseColor").Get())
     op = sh.GetInput("opacity")
     return mat.GetPrim().GetName(), rgb, float(op.Get()) if op else 1.0
+
+
+def texture_of(mesh) -> Path | None:
+    """Image file of a UsdUVTexture in the bound material, else None (plain color)."""
+    mat = UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()[0]
+    for c in mat.GetPrim().GetChildren():
+        sh = UsdShade.Shader(c)
+        if sh and sh.GetIdAttr().Get() == "UsdUVTexture":
+            return Path(sh.GetInput("file").Get().resolvedPath)
+    return None
+
+
+def textured_obj(path: Path, prim, m: trimesh.Trimesh, tex: Path):
+    """Textured mesh (the marker sticker) -> OBJ with UVs + MTL (map_Kd) + the image, like the sim2sim AprilTag
+    plate; the SDF visual then has no material of its own, Gazebo takes the MTL."""
+    st = np.array(UsdGeom.PrimvarsAPI(prim).GetPrimvar("st").Get(), float)
+    lines = [f"# {prim.GetPath()} (textured, {tex.name})", f"mtllib {path.stem}.mtl", "usemtl marker"]
+    lines += [f"v {fmt(v, '{:.6f}')}" for v in m.vertices] + [f"vt {u:.6f} {w:.6f}" for u, w in st]
+    lines += [f"vn {fmt(n, '{:.6f}')}" for n in m.vertex_normals]
+    lines += ["f " + " ".join(f"{i + 1}/{i + 1}/{i + 1}" for i in f) for f in m.faces]
+    path.write_text("\n".join(lines) + "\n")
+    path.with_suffix(".mtl").write_text(
+        f"newmtl marker\nKa 1 1 1\nKd 1 1 1\nKs 0 0 0\nNs 1\nillum 1\nmap_Kd {tex.name}\n"
+    )
+    shutil.copy(tex, path.parent / tex.name)
+
+
+def body_frames(stage) -> list[str]:
+    """Xforms named ``*_frame`` under the body (marker frames) -> SDF ``<frame>`` elements."""
+    cache = UsdGeom.XformCache()
+    body = stage.GetPrimAtPath(f"{ROOT}/body")
+    to_body = np.array(cache.GetLocalToWorldTransform(body).GetInverse(), float)
+    out = []
+    for p in body.GetChildren():
+        if not (p.IsA(UsdGeom.Xform) and p.GetName().endswith("_frame")):
+            continue
+        T = np.array(cache.GetLocalToWorldTransform(p), float) @ to_body
+        R, t = T[:3, :3].T, T[3, :3]  # USD rows are the images of the axes
+        rpy = (math.atan2(R[2, 1], R[2, 2]), math.asin(max(-1.0, min(1.0, -R[2, 0]))), math.atan2(R[1, 0], R[0, 0]))
+        out.append(f"""    <frame name="{p.GetName()}" attached_to="body">
+      <pose relative_to="body">{fmt(t)} {fmt(rpy)}</pose>
+    </frame>""")
+    return out
 
 
 def link_meshes(stage, link: str):
@@ -184,15 +233,24 @@ def build(name: str, usd: Path, out: Path, model: str, about: str):
         prim = stage.GetPrimAtPath(f"{ROOT}/{link}")
         links[link] = mass_of(prim)
         pos[link] = np.array(prim.GetAttribute("xformOp:translate").Get(), float)
-        vis, cols = {}, []
+        vis, cols, textured = {}, [], []
         for p, m, is_col in link_meshes(stage, link):
             if is_col:
                 cols.append((p.GetName(), m))
             elif UsdGeom.Imageable(p).ComputePurpose() == UsdGeom.Tokens.default_:
-                key = color_of(p)
-                vis.setdefault(key, []).append(m)
+                tex = texture_of(p)
+                if tex is not None:
+                    textured.append((f"{p.GetParent().GetName()}_{p.GetName()}", p, m, tex))
+                else:
+                    vis.setdefault(color_of(p), []).append(m)
         ind = "      "
         parts = [inertial(links[link], ind)]
+        for vname, p, m, tex in textured:
+            fname = f"{link}_{vname}.obj"
+            textured_obj(out / "meshes/visual" / fname, p, m, tex)
+            parts.append(f"""{ind}<visual name="{vname}">
+{ind}  <geometry><mesh><uri>{uri}/meshes/visual/{fname}</uri></mesh></geometry>
+{ind}</visual>""")
         for (mname, rgb, op), ms in sorted(vis.items()):
             g = trimesh.util.concatenate(ms)
             g.unmerge_vertices()  # flat shading: the pieces are faceted hulls
@@ -232,6 +290,7 @@ def build(name: str, usd: Path, out: Path, model: str, about: str):
       </axis>
     </joint>""")
 
+    xml += body_frames(stage)
     joints = " ".join(f"{r}_joint" for r in ROTORS)
     sdf = f"""<?xml version="1.0"?>
 <!-- Generated by drone_grasp_rl scripts/build_drone_sdf.py from {usd.name}. Do not edit. -->
@@ -354,6 +413,10 @@ def main():
     about = {"spry_plus": "SwellPro SPRY+ (measured).", "mavic3": "DJI Mavic 3 (measured), piece visual."}
     for n in names:
         build(n, DATA / n / f"{n}.usda", DATA / n / "gazebo" / n, n, about[n])
+    for drone in dm.MARKERS:  # ArUco variants (assets/drone_markers.py), next to the plain models
+        if drone in names and dm.variant_usd_path(drone).exists():
+            build(drone, dm.variant_usd_path(drone), DATA / drone / "gazebo" / f"{drone}_aruco", f"{drone}_aruco",
+                  f"{about[drone]} With ArUco marker(s) under the body ({dm.DICTIONARY}).")  # fmt: skip
     local = DATA / "mavic3/local/mavic3_with_mesh.usda"
     if "mavic3" in names and local.exists():
         build("mavic3", local, DATA / "mavic3/local/gazebo/mavic3_mesh", "mavic3_mesh",

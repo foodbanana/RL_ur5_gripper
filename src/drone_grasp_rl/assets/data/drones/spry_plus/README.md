@@ -49,6 +49,27 @@ Frame `body` (FLU): origin midway between the motors in x and y, 49 mm above the
 - Check: `python3 scripts/check_drone_sdf.py` (Gazebo on PATH): `gz sdf -k` and the resting pose in gz-sim (DART +
   bullet, 240 Hz) against Isaac (origin 49.0 mm, level).
 
+## ArUco marker variant
+
+`spry_plus_aruco.usda` (`SPRY_PLUS_ARUCO_CFG`) and `gazebo/spry_plus_aruco/` are this drone with a marker sticker
+under the body; the plain files above are not changed. Settings in `assets/drone_markers.py`, built by
+`scripts/build_drone_marker_usd.py` (references `spry_plus.usda`, so shape / mass / CoM changes carry over), then
+`scripts/build_drone_sdf.py`.
+
+- OpenCV `DICT_4X4_50` id 0, a **40 mm sticker** (with its white quiet zone; black square 30 mm as printed). Image to
+  print: `assets/data/markers/aruco/dict_4x4_50_00.png` at 40 x 40 mm, matte.
+- Stuck straight on the center of the waist underside, body (0, 0), 22 mm above the ground. The underside is flat
+  only +-11.3 mm across, so the sticker bends over the rounded sides (up ~3.6 mm at its edges), straight along x. In
+  the model it follows the waist polygon 0.2 mm out (checked by rays: 0.15..0.24 mm from the body). Visual only.
+- Seen from below, image top = drone front. Frame `body/aruco_0_frame` (USD) / `<frame name="aruco_0_frame">` (SDF):
+  OpenCV marker frame (x = body +y, y = body +x, z = body -z) at the center of the four black corners, body z
+  -25.90 mm. **Bent, the corners are a 29.67 (across y, chord) x 30.00 (along x) mm rectangle**: give solvePnP these
+  corners (`SOLVEPNP_IPPE`), not a 30 mm square (that adds ~2-4 mm at 20-40 cm).
+- Detection in Isaac (render from below, 8 view directions up to 45 deg off vertical, blur + noise added): at
+  640 x 480 it holds to ~20-25 cm and some views to 35 cm; at 1280 x 800 to ~40-50 cm. A 3 cm sticker stays flat
+  but is seen less far; a 5 cm one bends so much that views 45 deg from the front, back or side fail at any distance.
+  `perspectiveRemoveIgnoredMarginPerCell = 0.25` (default 0.13) helps with the bend.
+
 ## Not measured yet (photo estimates, about +-3 mm)
 
 - Weight and CoM (scale, balance point), thrust/drag coefficients.
@@ -58,4 +79,4 @@ Frame `body` (FLU): origin midway between the motors in x and y, 49 mm above the
 - Propellers: DALPROP 6045 / 6045R, 2 blades (6 x 4.5 inch, smoky translucent black; blade outline `PROP_PROFILE` from
   a photo, flat without twist). Not mounted yet: which motor gets the R props and the hub height / disk thickness
   (side photo) are still to be checked.
-- The ArUco marker is not on the model yet (add once its size and place are fixed; not on the grasp faces).
+- The real marker: print and stick it as above, then check its place against the model (photo from below).

@@ -69,4 +69,7 @@ redistribution and the seller asked that it not be used unchanged. So:
 
 - Weight and CoM (scale, balance point), thrust/drag coefficients.
 - Front and rear heights on a table (checks the 4.4 deg rest pitch).
-- The ArUco marker is not on the model yet (add once its size and place are fixed; not on the grasp faces).
+- The ArUco marker is not on the model yet. **Do not cover the downward vision cameras, the infrared sensor or the
+  auxiliary bottom light** (DJI manual: all on the fuselage underside): covered, the real drone climbed abruptly.
+  The underside flat part of the reference mesh (x -45..60) shows lens-like windows at x +33 / -13 and oval ones at
+  +56 / -30; the place waits for a photo of the real underside.

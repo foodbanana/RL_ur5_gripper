@@ -109,5 +109,11 @@ MAVIC3_GRASP_WIDTH = 0.0542
 
 SPRY_PLUS_CFG = IRIS_CFG.replace(spawn=IRIS_CFG.spawn.replace(usd_path=str(SPRY_PLUS_USD_PATH)))
 """SPRY+ floating at 1 m (same articulation settings as the Iris)."""
+SPRY_PLUS_ARUCO_USD_PATH = DRONE_GRASP_RL_ASSETS_DIR / "drones/spry_plus/spry_plus_aruco.usda"
+"""SPRY+ with an ArUco sticker under the body (``assets/drone_markers.py``: DICT_4X4_50 id 0, 40 mm with its quiet
+zone, bent over the underside; frame ``body/aruco_0_frame``, corner rectangle 29.67 x 30 mm). References
+:data:`SPRY_PLUS_USD_PATH`; same physics."""
+SPRY_PLUS_ARUCO_CFG = IRIS_CFG.replace(spawn=IRIS_CFG.spawn.replace(usd_path=str(SPRY_PLUS_ARUCO_USD_PATH)))
+"""SPRY+ marker variant (same articulation settings as the Iris)."""
 MAVIC3_CFG = IRIS_CFG.replace(spawn=IRIS_CFG.spawn.replace(usd_path=str(mavic3_usd_path())))
 """Mavic 3 floating at 1 m (detailed local visual when built, else the piece visual)."""

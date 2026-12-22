@@ -8,7 +8,7 @@ Per model: ``gz sdf -k``, then the drone (plugins stripped) is dropped from 0.15
 the sim2sim physics (DART + bullet collision detector, 240 Hz, friction 1) and must come to rest like in Isaac
 (``scripts/check_drones.py``): SPRY+ origin 49.0 mm above the ground, level; Mavic 3 51.2 mm, 4.4 deg nose up.
 
-    python3 scripts/check_drone_sdf.py              # committed models (+ the local Mavic 3 mesh model if built)
+    python3 scripts/check_drone_sdf.py              # committed models incl. marker variants (+ local Mavic 3 mesh)
 """
 
 import contextlib
@@ -26,6 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / "src/drone_grasp_rl/assets/data/drones"
 MODELS = {  # model folder -> (origin height [mm], pitch [deg], negative = nose up)
     DATA / "spry_plus/gazebo/spry_plus": (49.0, 0.0),
+    DATA / "spry_plus/gazebo/spry_plus_aruco": (49.0, 0.0),
     DATA / "mavic3/gazebo/mavic3": (51.2, -4.4),
     DATA / "mavic3/local/gazebo/mavic3_mesh": (51.2, -4.4),
 }
