@@ -285,6 +285,11 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
 
 - v1과 같은 것을 그대로 장착한다. 전원만 외부 전원을 쓴다.
 - v1 그리퍼 값(쥐는 토크 2.28 N·m, 닫힘 시간 2.2 s 등)은 실측이 아니다(3.9). 실물 식별 대상.
+- **단독 에셋 완료 (2026-12-22)**: 소스 `assets/data/source/rh_p12_rn_a/`, USD `assets/data/robots/rh_p12_rn_a/`,
+  설정 `assets/grippers.py`(v1 drive 값 그대로), 검사 `scripts/check_gripper.py`(PhysX·Newton 8/8).
+  루트 링크 `rh_p12_rn_base`(장착면 z = 0)라서 RB10 플랜지에 fixed joint 하나로 붙인다.
+- [보충] ROBOTIS 사양: 무게 500 g(URDF 질량 합 0.416 kg과 84 g 차이), 행정 0–106 mm, 최대 쥐는 힘 170 N(손가락당/합계 표기 없음),
+  최대 닫힘 속도 75 mm/s, 피크 전류 3.33 A, 위치 0–1,150 pulse. URDF·메시 배포 없음(STEP CAD만).
 
 ### 4.3 손목 카메라 마운트
 
