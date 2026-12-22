@@ -28,3 +28,6 @@ docs/pipeline_block_diagram/v0_attentionbasedmapencoding/
 
 # IROS paper templates (IEEE / PaperPlaza, third-party) and the unpublished draft: kept locally
 docs/iros_paper_template/
+
+# Mavic 3 visual from a purchased mesh (seller's license: no redistribution): built locally, never committed
+src/drone_grasp_rl/assets/data/drones/mavic3/local/

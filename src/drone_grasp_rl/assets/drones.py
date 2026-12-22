@@ -10,6 +10,8 @@ overrides from ``data_collection_ur5_gripper`` (``isaacsim/config/drone_iris.yam
 masses, recomputed inertia, locked rotor joints and zeroed initial velocities.
 """
 
+from pathlib import Path
+
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets import ArticulationCfg
@@ -74,3 +76,38 @@ IRIS_CFG = ArticulationCfg(
     },
 )
 """Iris drone floating at 1 m. Thrust/hover is applied by the task as a body wrench."""
+
+# --- measured drones (scripts/build_drone_usd.py; shapes in assets/mavic3.py and assets/spry_plus.py) ---
+# Same layout as the Iris: articulation root /drone, rigid body ``body`` + rotor0..3 on locked joint0..3, so the Iris
+# actuator config and DRONE_BODY_NAME apply. One USD serves PhysX and Newton (fixed convex colliders). The propellers
+# are visual only. Thrust parameters (rotor constant, drag) are not identified for these drones yet.
+
+SPRY_PLUS_USD_PATH = DRONE_GRASP_RL_ASSETS_DIR / "drones/spry_plus/spry_plus.usda"
+"""SwellPro SPRY+ (shape from measurements and photos)."""
+
+MAVIC3_USD_PATH = DRONE_GRASP_RL_ASSETS_DIR / "drones/mavic3/mavic3.usda"
+"""DJI Mavic 3 with the plain piece visual (in git)."""
+
+MAVIC3_MESH_USD_PATH = DRONE_GRASP_RL_ASSETS_DIR / "drones/mavic3/local/mavic3_with_mesh.usda"
+"""The same with the detailed visual from the purchased reference mesh: built locally by ``build_drone_usd.py``,
+never committed (seller's license). Physics identical to :data:`MAVIC3_USD_PATH`."""
+
+
+def mavic3_usd_path(prefer_mesh: bool = True) -> Path:
+    """The detailed local Mavic 3 if it was built on this machine (and ``prefer_mesh``), else the piece visual."""
+    return MAVIC3_MESH_USD_PATH if prefer_mesh and MAVIC3_MESH_USD_PATH.exists() else MAVIC3_USD_PATH
+
+
+SPRY_PLUS_MASS = 0.758
+"""Total mass [kg] (spec; ``assets/spry_plus.py`` ``MASS``)."""
+MAVIC3_MASS = 0.895
+"""Total mass [kg] (DJI spec; ``assets/mavic3.py`` ``MASS``)."""
+SPRY_PLUS_GRASP_WIDTH = 0.058
+"""Waist width (caliper) where the fingers close [m]."""
+MAVIC3_GRASP_WIDTH = 0.0542
+"""Distance between the battery-bay side faces at mid height [m] (52.6 .. 55.0 from bottom to top)."""
+
+SPRY_PLUS_CFG = IRIS_CFG.replace(spawn=IRIS_CFG.spawn.replace(usd_path=str(SPRY_PLUS_USD_PATH)))
+"""SPRY+ floating at 1 m (same articulation settings as the Iris)."""
+MAVIC3_CFG = IRIS_CFG.replace(spawn=IRIS_CFG.spawn.replace(usd_path=str(mavic3_usd_path())))
+"""Mavic 3 floating at 1 m (detailed local visual when built, else the piece visual)."""
