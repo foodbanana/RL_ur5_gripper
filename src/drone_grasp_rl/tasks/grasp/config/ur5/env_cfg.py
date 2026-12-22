@@ -316,66 +316,8 @@ def _add_student_obs(cfg):
 
 
 @configclass
-class UR5GraspHuskyEnvCfg(UR5GraspEnvCfg):
-    """The drone grasp with the UR5 on a Husky A200 that drives straight back and forth (no table).
-
-    The Husky drives along its x axis like the data collection repo's kinematic Husky (``mdp.HuskyMotion``:
-    0.30 m out and back at 0.05 m/s, provisional), as a carriage on a stiff driven rail that carries the Husky's
-    look and, through a fixed joint inside one articulation (``assets/mounted.py``, ``ur5_on_husky_rail``), the robot
-    (Clearpath's Husky + UR5 mount, yaw -90 deg). Drone following,
-    base IMU and the motion curriculum as in :class:`UR5GraspStewartEnvCfg`.
-    """
-
-    def __post_init__(self):
-        super().__post_init__()
-        import math
-
-        from isaaclab.managers import CurriculumTermCfg as CurrTerm
-        from isaaclab.managers import ObservationTermCfg as ObsTerm
-
-        from drone_grasp_rl.assets.bases import (
-            HUSKY_BASE_HEIGHT,
-            HUSKY_RAIL_CFG,
-            HUSKY_ROBOT_MOUNT_POS,
-            HUSKY_ROBOT_MOUNT_YAW_DEG,
-            HUSKY_VISUAL_CFG,
-        )
-        from drone_grasp_rl.assets.mounted import mounted_robot_cfg
-
-        scene = self.scene
-        scene.table = None
-        scene.robot = mounted_robot_cfg(scene.robot, HUSKY_RAIL_CFG, "ur5_on_husky_rail")
-        # the Husky's meshes on the carriage of the mounted robot's rail
-        scene.husky = HUSKY_VISUAL_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot/Base/carriage/husky")
-        yaw = math.radians(HUSKY_ROBOT_MOUNT_YAW_DEG)
-        base = (HUSKY_ROBOT_MOUNT_POS[0], HUSKY_ROBOT_MOUNT_POS[1], HUSKY_BASE_HEIGHT + HUSKY_ROBOT_MOUNT_POS[2])
-        # the drone at the same base-relative place as on the table
-        d = scene.drone.init_state.pos
-        d_b = (d[0], d[1], d[2] - grasp.TABLE_TOP_Z)
-        c, s = math.cos(yaw), math.sin(yaw)
-        scene.drone = scene.drone.replace(
-            init_state=scene.drone.init_state.replace(
-                pos=(base[0] + c * d_b[0] - s * d_b[1], base[1] + s * d_b[0] + c * d_b[1], base[2] + d_b[2])
-            )
-        )
-        self.actions.base_motion = mdp.HuskyMotionCfg()
-        self.actions.drone_hover.follow_asset = "robot"
-        self.observations.policy.base_imu = ObsTerm(func=mdp.base_imu)
-        self.curriculum.base_motion = CurrTerm(func=mdp.ramp_base_motion, params={"initial": 0.0, "final": 1.0})
-
-
-@configclass
 class UR5GraspStewartRecordEnvCfg(UR5GraspStewartEnvCfg):
     """:class:`UR5GraspStewartEnvCfg` with the recording setup (wrist camera, visual randomization), full motion."""
-
-    def __post_init__(self):
-        super().__post_init__()
-        _setup_recording(self)
-
-
-@configclass
-class UR5GraspHuskyRecordEnvCfg(UR5GraspHuskyEnvCfg):
-    """:class:`UR5GraspHuskyEnvCfg` with the recording setup (wrist camera, visual randomization), full motion."""
 
     def __post_init__(self):
         super().__post_init__()
@@ -409,15 +351,6 @@ class UR5GraspStewartStudentEnvCfg(UR5GraspStewartEnvCfg):
         self.actions.arm_action.drone_velocity = "marker"
         self.actions.arm_action.grasp_distance = "marker"
         self.actions.arm_action.base_velocity = "fk"
-
-
-@configclass
-class UR5GraspHuskyStudentEnvCfg(UR5GraspHuskyEnvCfg):
-    """:class:`UR5GraspHuskyEnvCfg` with the deployable ``student`` group (marker drone pose, base IMU)."""
-
-    def __post_init__(self):
-        super().__post_init__()
-        _add_student_obs(self)
 
 
 def _setup_image_student(cfg, num_envs: int = 128):

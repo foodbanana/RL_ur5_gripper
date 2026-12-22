@@ -7,8 +7,8 @@
 
 Values copied from the data collection repo (``isaacsim/config/wrist_camera.yaml``, real ``camera_info`` of the D435i
 serial 843112074130, 640x480). The camera prim sits below ``wrist_camera_color_optical_frame`` of the robot USD (ROS
-optical convention: +z forward, +y down). No third-view camera: on the Stewart and Husky platforms there is no place
-for one, so all recordings use the wrist camera alone.
+optical convention: +z forward, +y down). No third-view camera: on the Stewart platform (and the earlier Husky) there
+is no place for one, so all recordings use the wrist camera alone.
 
 Intrinsics to USD as in the data collection repo: pixel size = horizontal aperture / width, focal length = fx x pixel
 size, aperture offsets = (-(cx + 0.5 - width/2), cy + 0.5 - height/2) x pixel size (horizontal sign reversed, 0.5 =

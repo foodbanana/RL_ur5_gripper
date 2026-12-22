@@ -34,13 +34,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from drone_grasp_rl.assets import DRONE_GRASP_RL_ASSETS_DIR  # noqa: E402
 from drone_grasp_rl.assets.arms import RB10_1300E_RH_P12_D456_USD_PATH  # noqa: E402
-from drone_grasp_rl.assets.bases import (  # noqa: E402
-    HUSKY_CARRIAGE_BODY,
-    HUSKY_RAIL_USD_PATH,
-    HUSKY_ROBOT_MOUNT_POS,
-    HUSKY_ROBOT_MOUNT_YAW_DEG,
-    STEWART_TOP_BODY,
-)
+from drone_grasp_rl.assets.bases import STEWART_TOP_BODY  # noqa: E402
 from drone_grasp_rl.assets.robots import BODY_PRIM_PATHS, UR5_RHP12_USD_PATH  # noqa: E402
 from drone_grasp_rl.assets.stewart import STEWART_USD_PATH  # noqa: E402
 from drone_grasp_rl.assets.stewart_v2 import (  # noqa: E402
@@ -71,13 +65,6 @@ MOUNTS = {
         "base_mount_body": STEWART_TOP_BODY,  # rotation center of the top plate
         "mount_pos": (0.0, 0.0, 0.0),
         "mount_yaw_deg": 0.0,
-    },
-    "ur5_on_husky_rail": {
-        **_UR5,
-        "base_usd": HUSKY_RAIL_USD_PATH,
-        "base_mount_body": HUSKY_CARRIAGE_BODY,  # Husky base_link
-        "mount_pos": HUSKY_ROBOT_MOUNT_POS,
-        "mount_yaw_deg": HUSKY_ROBOT_MOUNT_YAW_DEG,
     },
     # v2: RB10 wrist assembly on the Stewart v2 versions (``stable`` uses the ``sim`` USD)
     "rb10_1300e_rh_p12_d456_on_stewart_sim": {**_RB10, **_STEWART_V2, "base_usd": STEWART_SIM_USD_PATH},

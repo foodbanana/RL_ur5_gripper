@@ -29,6 +29,10 @@
 
 ## 2. Husky
 
+> 2026-12-23: Husky 에셋(`bases/husky/`, `mounted/ur5_on_husky_rail.usda`, `build_husky_rail_usd.py`)과 Husky 태스크 3개
+> (`-UR5-Husky`, `-Husky-Record`, `-Husky-Student`), `mdp.HuskyMotion`은 v2에서 쓰지 않아 삭제했다. 아래는 기록으로 남긴다.
+> 다시 필요하면 커밋 `f665cae`에서 되살린다.
+
 기존 레포처럼 정해진 직선 왕복(0.30 m, 0.05 m/s, 가속 0.1 m/s², 양 끝 1 s 정지, 가정값).
 - 처음에는 kinematic 물체를 순간이동시켰지만 **joint로 붙인 로봇이 따라오지 않았다**(PhysX) → **구동 레일 위 대차(46 kg)**로 바꿈
   (`scripts/build_husky_rail_usd.py`, `mdp.HuskyMotion`). Husky 모양은 물리 없는 변형(`none`)으로 대차에 얹음

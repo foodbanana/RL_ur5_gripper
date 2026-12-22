@@ -13,8 +13,6 @@ __all__ = [
     "GRID_SPACING",
     "grid_offsets",
     "intercept_grid",
-    "HuskyMotion",
-    "HuskyMotionCfg",
     "StewartMotion",
     "StewartMotionCfg",
     "base_imu",
@@ -92,8 +90,6 @@ from .actions import (
 from .base_motion import (
     FUTURE_HORIZONS,
     BaseMotionPredictor,
-    HuskyMotion,
-    HuskyMotionCfg,
     StewartMotion,
     StewartMotionCfg,
     base_imu,

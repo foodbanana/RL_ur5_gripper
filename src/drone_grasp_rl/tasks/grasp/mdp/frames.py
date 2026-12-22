@@ -6,7 +6,7 @@
 """The robot base frame: the arm's root body (``robot_mount``), not the articulation root.
 
 On the table the arm's root body is the articulation root. On a moving base the arm and the base are one
-articulation (``assets/mounted.py``) whose root is the base's (Stewart base plate, Husky rail); the robot base frame
+articulation (``assets/mounted.py``) whose root is the base's (Stewart base plate); the robot base frame
 (drone targets, observations in the base frame, base IMU, the pose sent to the drone) stays the arm's root body.
 """
 

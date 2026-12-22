@@ -4,6 +4,10 @@
 작업: UR5 + RH-P12-RN 그리퍼 + 손목 D435i가 떠 있는 Iris 드론을 아래에서 잡음. 베이스는 고정, Husky(레일), Stewart(닫힌 고리).
 자세한 실험 기록은 `docs/moving_base_and_student.md`(1~17절), 보상·판정은 `docs/rl_design.md`.
 
+> 2026-12-23: Husky 에셋(`bases/husky/`, `mounted/ur5_on_husky_rail.usda`, `build_husky_rail_usd.py`)과 Husky 태스크 3개
+> (`-UR5-Husky`, `-Husky-Record`, `-Husky-Student`), `mdp.HuskyMotion`은 v2에서 쓰지 않아 삭제했다. 이 문서의 Husky 정책·태스크 이름은 기록으로 남긴다.
+> 다시 필요하면 커밋 `f665cae`에서 되살린다.
+
 ```
                  ┌──────────────────────────── 선생 (PPO) ────────────────────────────┐
  시뮬레이터 ──▶ │ policy 입력: 실물 가능 정보 + 특권 정보(정확한 드론 상태·접촉력·base 상태) │ ──▶ 행동 7

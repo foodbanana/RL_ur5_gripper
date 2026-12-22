@@ -6,7 +6,7 @@ the same as ``lerobot_stage1_extract_bag.py`` makes from a ROS bag):
 
     <out>/<episode>/states.npy (T, 7)   arm joints [rad] + gripper position / closed position (0 = open, 0-1)
                     actions.npy (T, 7)  arm joint goals [rad] sent to the drives + gripper command {0, 1}
-                    base_imu.npy (T, 6) fixed base: [0, 0, 0, 0, 0, 9.81]; moving base (Stewart, Husky
+                    base_imu.npy (T, 6) fixed base: [0, 0, 0, 0, 0, 9.81]; moving base (Stewart
                                         tasks): measured gyro + specific force in the base frame
                     timestamps.npy (T,) k / 25 s
                     wrist/000000.png    640x480 RGB
@@ -84,7 +84,7 @@ parser.add_argument(
     "--task",
     type=str,
     default=TASK,
-    help="Recording task: DroneGraspRl-Grasp-UR5-Record (fixed base), -Stewart-Record or -Husky-Record.",
+    help="Recording task: DroneGraspRl-Grasp-UR5-Record (fixed base) or -Stewart-Record.",
 )
 parser.add_argument("--num_episodes", type=int, default=10, help="Successful episodes to save.")
 parser.add_argument("--num_envs", type=int, default=16)
