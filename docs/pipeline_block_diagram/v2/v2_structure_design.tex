@@ -1,0 +1,2182 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{fontspec}
+\setmainfont{Noto Serif CJK KR}[ItalicFont={Noto Serif CJK KR},ItalicFeatures={FakeSlant=0.18},BoldItalicFont={Noto Serif CJK KR Bold},BoldItalicFeatures={FakeSlant=0.18}]
+\setsansfont{Noto Sans CJK KR}
+\XeTeXlinebreaklocale "ko"
+\XeTeXlinebreakskip = 0pt plus 1pt
+\linespread{1.18}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,array,longtable}
+\usepackage{enumitem}
+\setlist{itemsep=1pt,topsep=3pt,parsep=0pt,leftmargin=1.4em}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf,skip=4pt]{caption}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc,backgrounds}
+\usepackage{xurl}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+% ---------- TikZ styles ----------
+\tikzset{
+  base/.style={draw, rounded corners=2pt, execute at begin node={\hyphenpenalty=10000\exhyphenpenalty=10000\XeTeXlinebreakskip=0pt\leftskip=0pt plus 1fil\rightskip=0pt plus 1fil\parfillskip=0pt}, align=center, font=\sffamily\footnotesize, inner sep=3pt, minimum height=9mm},
+  g/.style={base, draw=black!45, fill=black!5},
+  p/.style={base, draw=violet!65, fill=violet!10},
+  o/.style={base, draw=orange!80!black, fill=orange!14},
+  v/.style={base, draw=black!55, dashed, fill=white},
+  thick/.style={line width=1.1pt},
+  arr/.style={-{Stealth[length=1.8mm]}, draw=black!65, line width=0.6pt},
+  darr/.style={arr, dashed},
+  garr/.style={-{Stealth[length=1.8mm]}, draw=violet!70, dashed, line width=0.7pt},
+  sk/.style={-{Stealth[length=1.8mm]}, draw=violet!75, line width=0.9pt, preaction={draw=white, line width=3.2pt, -}},
+  ctn/.style={draw=black!45, dashed, rounded corners=4pt, inner sep=5pt},
+  lbl/.style={font=\sffamily\scriptsize, text=black!70},
+}
+% \nd{name}{x,y}{style}{text width}{title}{subtitle}
+\newcommand{\nd}[6]{\node[#3, text width=#4] (#1) at (#2) {\textbf{#5}\\[-1pt]{\scriptsize #6}};}
+% \nds{name}{x,y}{style}{text width}{title}
+\newcommand{\nds}[5]{\node[#3, text width=#4] (#1) at (#2) {\textbf{#5}};}
+
+\newcommand{\nr}{\textsuperscript{\,(not read in full)}}
+
+\renewcommand{\contentsname}{목차}
+\renewcommand{\figurename}{그림}
+\renewcommand{\tablename}{표}
+
+\begin{document}
+\begin{center}
+{\Large\bfseries 연구 설계 (v2 구조): 불안정한 베이스 위 로봇팔의 호버링 드론 파지}\\[4pt]
+{\large RL teacher $\to$ student distillation $\to$ PPO 미세조정, student cross-attention}\\[4pt]
+{\small 최종 수정: 2026년 12월 22일}
+\end{center}
+{\linespread{1.0}\selectfont\tableofcontents}
+\clearpage
+\section{연구 개요와 문서 안내}
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.0cm}Y@{}}
+\toprule
+항목 & 지금까지 정한 것 \\
+\midrule
+목표 학회 & IROS 2027, 투고 기한 2027.03.01 \\
+과제 & 불안정한 베이스(배, 손으로 흔드는 철판, Stewart 플랫폼) 위의 로봇팔(1자유도 RH 그리퍼)로 호버링 드론을 잡는다. 드론은 관성 기준에서 제자리를 지키고 베이스만 흔들린다. 시뮬레이션과 실물 실험. \\
+장비 (단계적 교체) & 모듈처럼 바꿔 끼운다(\S\ref{sec:modules}). \textbf{1단계(지금, 방법 검증)}: 팔 UR5(CB3, 저수준 구현됨) + 그리퍼 RH-P12-RN(A) + 손목 카메라 RealSense D456 + 드론 0.75배 Iris(실물 없음, sim 전용). \textbf{2단계(에셋이 준비되면)}: 팔 RB10(링크 질량·무게중심 등이 빠진 단종 모델 버전이라 제조사 답변 대기), 드론 SPRY+(실물을 재서 에셋을 만들어야 함). 바꿀 때 다시 학습하지만 학습 구조는 그대로 두므로, 두 조합의 결과가 구조 검증을 겸한다. \textbf{실물}: 실물 UR5는 고장이라 실물 실험 팔은 RB10이다. 실물 드론은 SPRY+(주)와 DJI 드론이 있다. 실물 RB10도 아직 준비되지 않았다(12월 22일). 그래서 실물 실험은 실물 RB10과 2단계 에셋이 준비된 뒤에 한다 \\
+방법 & 특권 정보 RL teacher(PPO) $\to$ student 증류(누적 없는 온라인 DAgger) $\to$ 짧은 PPO 미세조정(비대칭 critic). \\
+정보 원칙 & teacher = student가 추론할 수 있는 정보 + 잡음(미래는 참값이 아니라 예측기 출력, 이미지 없음)이라 렌더링 없이 env 수천 개로 학습한다. critic = 참값 전부. student는 손목 이미지를 쓰므로 렌더링이 필요하고 env가 적다. \\
+주 구조 (작업 가설) & Ours = 후보 1(상태–이미지 cross attention) + 예측기 슬롯의 미래 + 파지 후보 memory(후보 10). 미래를 넣는 방식은 궤적 cross attention(Ours-A) 대 이어 붙이기(Ours-C, 2-R 포함)를 비교해 정한다(사용자 결정 12월 21일, \S\ref{sec:ours}). \\
+핵심 기여 & 상태 query가 이미지(어디)·파지 후보(어느 파지)·예측 미래(언제)에서 고르는 student, 교체 가능한 예측기 슬롯, MPC 계열 대비 학습 제어가 이득인 조건의 분석. 기여 문구 초안은 \S\ref{sec:ours}. \\
+주장과 평가 & 그리퍼까지 제어하는 MPC((3), (3$^+$)), Residual MPC((3R)), 다른 학습 방법과 같은 조건·같은 에피소드로 비교한다. 지표는 파지 성공률·성공 영역 넓이가 주, 파지 품질·추종 오차·강건성 곡선이 뒤를 받친다(연구실 중간 피드백 반영, \S\ref{sec:claims}). \\
+입력 수준 & L0 미래 oracle(상한·분석). \textbf{L1 주 실험}: 베이스 자세를 mocap 수준으로 받음(완벽한 정보 + 잡음·지연). \textbf{L2 2차 실험(필수)}: 베이스 자세를 IMU/AHRS에서 추정. “IMU 추정 오차 때문에 성공률이 떨어지지 않나”에 답하려면 둘 다 필요하다. \\
+예측기 & 교체 가능한 슬롯이며 기여가 아니다(가져다 쓴다). 기본은 (B) 분해 예측: 베이스 자세는 AR(매 주기 최소제곱으로 다시 맞춤), 드론 월드 위치는 값 유지 또는 등속. 최종 예측기는 오프라인 벤치마크로 고르고, 예측 성능은 정책과 따로 보고한다. 비교는 (A) 직접 예측. 미래 오차 $e(\tau)$는 FK로 계산. \\
+보상 & 성공 = 파지 확인(그리퍼 각도가 범위 안에서 유지) + 파지 유지(드론이 정해진 시간 동안 안정). 접근(potential) + 정밀 정렬 + 파지 품질(중심 맞춤 + 부드러운 접촉) + 파지 유지 성공, 작은 벌점. env별 자동 curriculum(\S\ref{sec:teacherplan}). \\
+증류 & v1 방식(RSL-RL 누적 없는 온라인 DAgger, Huber)을 유지하고 v2에 그리퍼 BCE, 드론 상대 위치 보조 출력(가중치 약 0.1), student–teacher 격차 기록, 드문 조건 env 고정 비율을 더한다(\S\ref{sec:v1v2}). \\
+주기 & 정책 25--30 Hz(팔 위치 명령 + 그리퍼 닫기), 그 아래 125 Hz 안전 필터와 저수준 위치 제어기. \\
+안전 & 위치 명령 안전 필터를 sim과 실물에 똑같이 넣고, 적대 정책 시험으로 확인한다. \\
+비교 & 시스템 비교군 사다리(\S\ref{sec:compare})와 student 구조 후보(\S\ref{sec:cand}). \\
+\bottomrule
+\end{tabularx}
+
+\textbf{표기}: 항목 끝의 “(○○ 리뷰 중 추가)”는 어느 논문을 리뷰하다 들어온 내용인지 표시한다. “(연구실 중간 피드백 반영)”은 2026년 12월 21일 피드백으로 들어온 내용, “(검토용 계산)”은 논문 결과가 아니라 리뷰 중 직접 계산한 값이다. 각 논문의 상세는 논문별 리뷰 문서에 있다.
+
+\subsection{결정 대기 목록}\label{sec:pending}
+문서 곳곳에 “결정 필요·잠정·보류”로 남은 항목을 한곳에 모았다. “지금 기본”은 결정 전까지 쓰는 값이고, “제안”은 리뷰를 바탕으로 한 추천이다.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{4.0cm}Y>{\raggedright\arraybackslash}p{2.4cm}@{}}
+\toprule
+항목 & 선택지 & 지금 기본 / 제안 & 정하는 때 \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{구조}} \\
+미래 주입 방식 & Ours-A(3 + M) / Ours-C(2-R 또는 2 + M) & 결정 규칙대로 결과로 정함(\S\ref{sec:ours}) & 관문 2 \\
+미래 표현 & 베이스 상태 미래 / 미래 오차 $e(\tau)$ & 2$\times$2(후보 2, 3, 2e, 3e)로 정함 & 관문 2 \\
+seg 채널 입력 & 입력에 넣음(실물 분할 오차를 흉내) / RGB·depth만(seg는 배경 바꾸기 증강의 도구) & 제안: RGB·depth로 시작 & 시각 증강 구현 때 \\
+이력 요약 방식 & 1D CNN / GRU / 시간축 self-attention & 1D CNN & 부품 ablation \\
+위치 표현 & A $\to$ B 또는 D $\to$ (선택) E & A로 시작 & depth 품질 확인 뒤 \\
+상대 yaw, 드론 yaw & 입력에 명시 / 이미지·memory에 맡김 & 미정 & 그리퍼–드론 형상 확인 뒤 \\
+이미지 인코더 & CNN / 사전학습 ViT & CNN(ViT는 조건부) & 실물 마커 끊김 결과 뒤 \\
+생성형 헤드 & 없음 / 생성형 헤드 & 없음(망설임 실패가 보일 때만 검토) & 증류 뒤 \\
+\multicolumn{4}{@{}l}{\textit{예측기와 입력}} \\
+예측기 & AR, AR+MLP, WN, GRU-NARX, LSTM$\|$GRU, 값 유지·등속 & AR(온라인 최소제곱) & 오프라인 벤치마크 \\
+L2 베이스 추정 & AHRS 자세 + (A) 직접 예측 / 베이스 카메라로 병진 보완 & 미정(자세는 AHRS로 되지만 heave 같은 병진은 IMU 적분이 빨리 틀어짐) & L1 결과 뒤 \\
+제어 주기 틈 & (a) 125 Hz 층이 최신 베이스 자세로 목표를 다시 표현 / (b) 정책이 step 사이를 내다봄 & 제안: (a)(선례 STDArm, Nader, Ma) & v2 구현 \\
+정책 주기 & 25 Hz / 30 Hz & 미정(카메라 프레임률과 추론 지연을 재고 정함). 30 Hz는 물리 120 Hz(decimation 4, v1과 같음). 25 Hz면 물리를 100·125·150 Hz(decimation 4·5·6) 중에서 고른다(검토용 계산). 실물 팔이 RB10이므로 RB10 제어기 주기를 확인한 뒤, 그 주기와 맞는 쪽을 고른다 & 추론 지연과 RB10 제어 주기 확인 뒤 \\
+\bottomrule
+\end{tabularx}
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{4.0cm}Y>{\raggedright\arraybackslash}p{2.4cm}@{}}
+\toprule
+항목 & 선택지 & 지금 기본 / 제안 & 정하는 때 \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{학습}} \\
+접근 보상 형태 & potential / 기록 갱신형(DextrAH-G) & potential & teacher 초기 학습 \\
+학습 단계 & 한 단계 / 두 단계(그리퍼를 연 채 추적 $\to$ 닫기) & 한 단계 & teacher 초기 학습 \\
+복구(Recovery) & 한 번 시도 / 다시 열고 단계 4부터 재시도 / 후퇴 & 한 번 시도로 시작(\S\ref{sec:episode}) & teacher 수렴 뒤 \\
+증류 보조 손실 & $L_{\text{rel}}$ / $L_{\text{rand}}$ / $L_{\text{embedding}}$ & $L_{\text{rel}}$ 먼저 & 증류 v2 \\
+Ours-R & 주 구조는 비잔차, Ours-R은 예비·ablation & 잠정 유지 & 문서 검토 때 \\
+\multicolumn{4}{@{}l}{\textit{비교와 판정}} \\
+(3R) 칸 & 시스템 사다리의 별도 칸, 닫기는 잔차 정책이 학습 & 잠정 유지 & 문서 검토 때 \\
+판정 값 & 그리퍼 각도 범위와 유지 시간 $N$, $T_{\text{hold}}$, $r_c$, $v_c$ & 초기값(\S\ref{sec:teacherplan}) & 그리퍼·드론 실측 뒤 \\
+\multicolumn{4}{@{}l}{\textit{환경과 실물}} \\
+파지 뒤 드론 처리 & 추력 차단 / 모드 전환 & 미정 & 실물 실험 전 \\
+하강 기류 외란 & 넣음 / 안 넣음 & 실측(그리퍼 거리별 드리프트) 뒤 & 실험 준비 \\
+정책 시작 trigger & 수동 / 베이스 카메라 ArUco 자동 & 수동 먼저 & 실물·Gazebo \\
+실물 베이스 & 손으로 흔드는 철판 / 바퀴 등 / Stewart(가능하면) & 철판 & 실험 준비 \\
+손목 카메라 depth 설정 & D456 최고 해상도 / 낮은 해상도 depth 스트림 / disparity shift & \textbf{기본: 최고 해상도로 먼저 해 본다}(사용자 결정, 12월 22일). sim에 같은 최소 거리(약 52 cm)와 유효 마스크를 넣는다. 근거리 성능이 부족하면 낮은 해상도를 비교한다(\S\ref{sec:d456}) & 1단계 student 결과를 본 뒤 \\
+RB10 에셋 대기 중 대안 & 제조사 자료를 기다림 / 직접 추정해 먼저 만듦 & 제안: 메시 부피로 링크 질량·관성을 추정해 2단계 sim 에셋을 먼저 만든다(지금 가능). 실물 RB10이 준비되면 관절 계단 응답에 sim 응답(PD, 지연)을 맞춘다. 위치 제어 팔이라 정책이 보는 것은 닫힌 루프 응답이다(\S\ref{sec:modules}) & 제조사 답변을 기다리는 동안 \\
+실물 팔 준비가 늦어질 때 논문의 실물 절 & 실물 실험 / sim2sim(Isaac $\to$ Gazebo)으로 대신 & 논문 초안의 실물 절과 표 IV 자리는 그대로 두고, 실물 RB10 준비 상황을 보고 정한다. sim2sim 환경(환경 2)은 어느 쪽이든 필요하므로 먼저 만든다 & 실물 RB10 준비 상황을 보고 \\
+2단계 교체 & RB10·SPRY+ 에셋 준비 뒤 교체 & 구조는 1단계에서 고정하고 그대로 다시 학습(\S\ref{sec:modules}) & 에셋 도착 뒤 \\
+\bottomrule
+\end{tabularx}
+}
+
+\clearpage
+\section{v2 시스템 구조와 구현 환경}\label{sec:system}
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.0cm}Y@{}}
+\toprule
+소절 & 내용 \\
+\midrule
+v1에서 v2로 (\S\ref{sec:v1v2}) & 이미 구현한 v1의 학습 방식과, v2에서 바꾸거나 더하는 것 \\
+한 에피소드의 흐름 (\S\ref{sec:episode}) & 사용자가 정리한 v2 구조(단계 1--7, 복구, 시간 초과)와 정책 한 step 안의 흐름, 그 구조에서 나오는 설계 결과 \\
+구현할 환경 (\S\ref{sec:envs}) & 환경 1(Isaac Sim–Stewart), 환경 2(Gazebo 해양–WAM-V), 환경 3(실물), 학습 환경에 넣을 구성 요소 \\
+장비 단계와 모듈 교체 (\S\ref{sec:modules}) & 1단계 UR5 + 0.75배 Iris로 방법을 검증하고, 에셋이 준비되면 RB10·SPRY+로 바꿔 끼우는 계획과 모듈 경계 \\
+확인된 하드웨어 값 (\S\ref{sec:hw}) & UR5(CB3)와 저수준 명령, RH-P12-RN(A) 그리퍼, 손목 카메라 D456과 그 설계 결과 \\
+도달 영역 (\S\ref{sec:reach}) & 팔 베이스 좌표계의 도달 가능 영역, 잡기 목표 영역, 경계 여유대와 그 쓰임 \\
+실물 안전 (\S\ref{sec:realsafety}) & 드론 쪽을 포함한 실물 실험 안전 절차 \\
+계산 자원 (\S\ref{sec:compute}) & 장비별 역할, 소프트웨어 버전, v1 실측(시간·VRAM), 학습 시간 추산 \\
+아직 모르는 값 (\S\ref{sec:unknowns}) & 남은 값과 측정 목록(SPRY+ 에셋, D456 손목 장착 뒤 확인, RB10 등) \\
+\bottomrule
+\end{tabularx}
+
+% ------------------------------------------------------------------
+\subsection{v1에서 v2로}\label{sec:v1v2}
+\paragraph{v1 (구현됨).} Isaac Sim 위에서 RSL-RL로 특권 정보 teacher를 PPO로 학습하고, RSL-RL의 증류 알고리즘으로 student를 만든다. 증류는 \textbf{누적 없는 온라인 DAgger}(on-policy distillation)다.
+\begin{itemize}
+  \item 한 iteration: 현재 student가 256 env $\times$ 24 step을 직접 움직이고(6,144개 샘플), 같은 순간의 teacher 행동을 라벨로 함께 저장한다. 이 데이터로 2 epoch 학습(Huber 손실)한 뒤 데이터를 지우고, 갱신된 student로 다시 모은다. 2,000 iteration 반복한다.
+  \item 처음부터 student만 env를 움직인다($\beta=0$, teacher를 섞지 않음). student 행동에는 잡음(표준편차 0.05)을 더해 env에 넣고, 손실은 잡음 없는 평균 행동으로 계산한다.
+  \item 알려진 약점: 지난 데이터를 버려 드문 상황(큰 파도, 마커 가림)을 잊을 수 있고, 학습 초반 student가 엉뚱한 상태로 많이 가서 잡기 직전 같은 좋은 상태를 적게 본다.
+  \item teacher 보상에는 “미끄러짐 방지” 항이 있었다. 연구실 피드백에서 의미와 이름이 애매하다는 지적을 받았다.
+  \item 저수준: UR5 저수준 제어기는 구현돼 있다. RB10은 에셋이 완성되지 않아(제조사 답변 대기) 아직 쓰지 않는다.
+\end{itemize}
+
+\paragraph{v1 구성 (코딩 에이전트가 레포·학습 기록에서 확인, 12월 21일).}\leavevmode\par\nopagebreak
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}Y@{}}
+\toprule
+항목 & v1 \\
+\midrule
+장비 & UR5(CB3) + RH-P12-RN(A) + 손목 D435i(10$^\circ$ 기울인 마운트) + Iris, 베이스 Stewart \\
+시간 & 물리 120 Hz, decimation 4 $\to$ 정책 30 Hz, 에피소드 12 s \\
+teacher (try28s) & actor MLP 70 $\to$ 256 $\to$ 128 $\to$ 64 $\to$ 7, critic 87 입력. actor 70 = 일반 30 + 드론 특권 22 + 베이스 IMU 6 + 베이스 상태 12. 실물에서 얻을 수 있는 것 37, 특권 33(드론 참값 위치·자세·속도, 손가락 접촉력, 잡힘 감지, 베이스 참값 상태). 판정 단계별 보상 20항. PPO: 1,024 env $\times$ 24 step, $\gamma=0.995$, $\lambda=0.95$, lr $10^{-4}$(KL 0.01로 자동 조절), clip 0.2, 5 epoch $\times$ 4 minibatch, 엔트로피 0.003, 초기 std 0.5. v2와의 대응은 \S\ref{sec:teacherplan}의 대응표 \\
+행동 처리 & 팔: 자르기 $\to$ 지연 $\to$ EMA 0.5 $\to$ $\times$0.05 rad $\to$ 감속 규칙 $\to$ 목표 누적, 120 Hz 선형 보간. 그리퍼: 부호 $\to$ latch(한 번 닫으면 끝까지), 0.0043 rad/sub-step 램프 \\
+판정 & APPROACH $\to$ GRASPED $\to$ KILLED $\to$ HELD. 접촉 센서(양쪽 1 N)와 참 자세를 씀 $\to$ v2는 그리퍼 각도로 바꿈 \\
+증류 (attnI) & query 팔 24, 베이스 토큰 65(과거 60 + 예측 5), 이미지 patch 192(RGB-D $128\times96$), 블록 두 개 MHA, 약 19만 파라미터 \\
+대표 성능 & 성공률 small / mid / big / Pohang$\times$1 / Pohang$\times$3: teacher(try31ctl) 98.2 / 96.3 / 87.3 / 97.7 / 95.1, attnI(PPO 전) 90.4 / 89.3 / 67.4 / 91.4 / 81.4. student 실패는 대부분 그리퍼가 닫히는 약 2.2 s 동안 베이스 상하 운동으로 드론을 치는 경우 \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{v2에서 바꾸거나 더하는 것.}\leavevmode\par\nopagebreak
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{4.2cm}Y@{}}
+\toprule
+항목 & v1 & v2 \\
+\midrule
+증류 손실 & 행동 Huber & 팔 Huber + 그리퍼 BCE(teacher 닫기 확률이 정답) + 드론 상대 위치 보조 출력(가중치 약 0.1). 선택: $L_{\text{rand}}$, $L_{\text{embedding}}$ \\
+증류 데이터 & 매 iteration 버림 & 같음 + iteration마다 env 일부(예: 20\%)를 큰 파도·마커 가림 조건에 고정해 잊음을 막음. 선택: 초반 teacher 혼합 \\
+증류 기록 & & student–teacher 성공률 격차를 조건별로 기록 \\
+teacher 보상 & “미끄러짐 방지” 항 포함 & 파지 품질 보상(중심 맞춤 + 부드러운 접촉) + 파지 유지 성공 조건. 미끄러진 거리는 지표로 (\S\ref{sec:teacherplan}) \\
+\end{tabularx}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}Y@{}}
+\multicolumn{2}{@{}l}{\textit{v2에서 새로 정한 것}} \\
+teacher 정보 & 정보 원칙: student가 추론할 수 있는 정보 + 잡음, 미래는 예측기 출력, critic은 참값 전부 \\
+student 구조 & 작업 가설 Ours(이미지 cross attention + 예측기 미래 + 파지 후보 memory, \S\ref{sec:ours}) \\
+예측기 & 교체 가능한 슬롯, 기본 (B) 분해 예측 + AR \\
+베이스 입력 & L1 mocap(주 실험) + L2 IMU/AHRS(2차 실험) \\
+학습 설계 & 성공 정의, 보상 표, 종료 조건, env별 자동 curriculum (\S\ref{sec:teacherplan}) \\
+안전 & 125 Hz 안전 필터를 sim과 실물에 같게, 적대 정책 시험 \\
+평가 & MPC 계열·학습 방법과의 비교 절차와 지표 위계 (\S\ref{sec:claims}) \\
+\bottomrule
+\end{tabularx}
+}
+
+% ------------------------------------------------------------------
+\subsection{한 에피소드의 흐름 (사용자 정리, v2 구조)}\label{sec:episode}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+  rd/.style={base, draw=red!55!black, fill=red!6},
+  ok/.style={base, draw=green!45!black, fill=green!8, line width=1.1pt},
+  tbd/.style={base, dashed, draw=orange!80!black, fill=orange!6, line width=0.9pt}]
+% row 1
+\nd{s1}{0.35,0}{rd}{4.5cm}{1. 드론 접근}{드론이 베이스 쪽으로 날아옴\\ 상위: 호버링(학습) / MPC·조이스틱(평가)\\ 하위: 기하 제어기(학습) / PX4 SITL(평가)}
+\nd{s2}{6.2,0}{rd}{4.5cm}{2. 도달 영역 진입}{드론이 팔의 도달 영역(팔 베이스 좌표계)에 들어옴\\ sim 학습은 영역 안에서 시작}
+\nd{s3}{12.05,0}{g}{4.5cm}{3. 정책 시작}{수동 trigger(먼저) / 베이스 카메라 자동(나중)\\ 여기서부터 정책 실행}
+\draw[arr] (s1)--(s2); \draw[arr] (s2)--(s3);
+\draw[red!55!black, line width=0.8pt] ($(s1.north west)+(0,0.2)$) -- ++(0,0.2) -| ($(s2.north east)+(0,0.2)$);
+\node[lbl, text=red!55!black, anchor=south] at ($(s1.north east)!0.5!(s2.north west)+(0,0.45)$) {\textbf{드론 쪽 · 팔 정책이 학습하지 않음}};
+\draw[black!50, line width=0.8pt] ($(s3.north west)+(0,0.2)$) -- ++(0,0.2) -| ($(s3.north east)+(0,0.2)$);
+\node[lbl, anchor=south] at ($(s3.north)+(0,0.45)$) {\textbf{trigger}};
+% row 2
+\nd{s4}{0,-3.7}{g}{3.6cm}{4. 접근·추적}{TCP가 드론 아래로 가서, 예측을 써 베이스 운동과 드론 운동을 따라감}
+\nd{s5}{4.15,-3.7}{g}{3.6cm}{5. 그리퍼 닫기}{binary 닫기 명령. 손가락이 닫히는 약 2.2 s 동안에도 추적 유지}
+\nd{s6}{8.3,-3.7}{g}{3.6cm}{6. 파지 확인}{그리퍼 각도가 범위 안에서 $N$ s 유지(실제 신호, 접촉 센서 없음)}
+\nd{s7}{12.45,-3.7}{ok}{3.6cm}{7. 유지 $\to$ 성공}{드론이 정해진 시간 동안 안정되게 잡혀 있음 $\to$ 에피소드 성공}
+\draw[arr] (s4)--(s5); \draw[arr] (s5)--(s6); \draw[arr] (s6)--(s7);
+\draw[arr] (s3.south) -- ++(0,-0.75) -| (s4.north);
+% row 3
+\nd{rec}{4.15,-6.7}{tbd}{11.9cm}{복구 (결정 대기) — 정책은 계속 실행}{드론이 영역을 벗어남: 기다리거나 후퇴 $\to$ 단계 2로. \quad 파지 실패(놓침·미끄러짐·쳐냄): 그리퍼를 다시 열고 단계 4부터 재시도, 또는 후퇴(팔 + 그리퍼)}
+\nd{tmo}{12.45,-6.7}{v}{3.6cm}{시간 초과}{어느 단계에서든: 잡지 못하고 에피소드 종료}
+\draw[darr, draw=orange!80!black] (s4.south) -- (s4.south |- rec.north);
+\draw[darr, draw=orange!80!black] (s6.south) -- node[lbl, right, text=orange!80!black]{실패} (s6.south |- rec.north);
+\begin{scope}[on background layer]\node[ctn, fit=(s4)(s7)(rec)(tmo)] (pc) {};\end{scope}
+\node[lbl, anchor=south east] at (pc.north east) {\textbf{student 정책 실행 (25--30 Hz)}};
+\end{tikzpicture}
+\caption{v2의 한 에피소드(사용자 정리를 옮김). 빨간 상자는 드론 쪽이라 팔 정책이 배우지 않는 단계, 점선 주황 상자는 아직 정하지 않은 부분이다. 원본 그림의 관측 상자는 “베이스 IMU/AHRS”였는데, 12월 21일 결정으로 주 실험은 mocap 베이스 자세(L1), IMU/AHRS는 2차 실험(L2)이다.}
+\label{fig:episode}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{l1}{0,0}{p}{2.9cm}{관측}{베이스 자세(L1 mocap / L2 IMU·AHRS) · 팔 · 손목 카메라}
+\nd{l2}{3.4,0}{o}{2.9cm}{예측}{베이스 운동 · 드론 상대 운동 (예측기 슬롯)}
+\nd{l3}{6.8,0}{v}{2.9cm}{student 정책}{Ours (미래 주입 방식은 관문 2에서 확정)}
+\nd{l4}{10.2,0}{g}{2.9cm}{행동 규칙}{평활 · 한계(125 Hz 안전 필터) · 그리퍼 열기/닫기}
+\nd{l5}{13.6,0}{g}{2.9cm}{로봇}{팔과 그리퍼가 움직임}
+\draw[arr] (l1)--(l2); \draw[arr] (l2)--(l3); \draw[arr] (l3)--(l4); \draw[arr] (l4)--(l5);
+\draw[arr] (l5.south) -- ++(0,-0.55) -| node[lbl,pos=0.25,below]{다음 정책 step} (l1.south);
+\end{tikzpicture}
+\caption{정책 한 step 안의 흐름(단계 4--7과 복구 동안 매 step). 점선 상자는 구조를 아직 확정하지 않은 부분이다.}
+\label{fig:loop}
+\end{figure}
+
+\paragraph{이 구조에서 나오는 설계 결과.}
+\begin{enumerate}
+  \item \textbf{학습 에피소드는 단계 4--7이다.} 단계 1--3은 팔 정책이 배우지 않는다. sim 학습은 드론이 이미 도달 영역 안에 있는 상태로 시작하고(단계 2의 “영역 안에서 시작”, 영역의 정의는 \S\ref{sec:reach}), 드론 접근 방식(상위·하위 제어기)은 평가 조건의 한 축이 된다.
+  \item \textbf{닫힘 약 2.2 s 동안 추적이 필수다.} RH-P12-RN(A)는 다 닫히는 데 약 2.2 s가 걸린다(\S\ref{sec:hw}). 0.5--1 Hz 흔들림이면 손가락이 닫히는 동안 베이스가 1.1--2.2 주기 움직인다(검토용 계산). v1 student 실패의 대부분도 이 구간에서 드론을 친 경우였다. 그래서 정책은 닫기 명령 뒤에도 팔 명령을 계속 내고, 공통 닫기 규칙과 예측 길이 $H$는 “닫기 명령부터 손가락이 드론 몸체를 감쌀 때까지의 시간”(실측)을 기준으로 잡는다.
+  \item \textbf{파지 확인은 그리퍼 각도로 한다.} 힘·접촉 센서가 없으므로 “드론 몸체를 쥐었을 때의 각도 범위에서 $N$ s 유지”로 판정한다(다 닫히면 놓친 것). sim도 같은 신호로 판정해 sim과 실물의 판정 규칙을 맞춘다. 유지 단계(단계 7)의 “드론 안정”은 실물에서 mocap 드론 위치로, sim에서 참값으로 본다. teacher 학습 초기안의 성공 정의(\S\ref{sec:teacherplan})와 평가 지표(\S\ref{sec:metrics})가 이 정의를 따른다.
+  \item \textbf{복구는 결정 대기다.} 초기 teacher는 한 번 시도로 시작한다. 복구를 넣기로 하면 그리퍼 행동을 “닫기 한 번”에서 “열림/닫힘 목표”로 바꾸고, 재시도 단계와 후퇴를 에피소드에 넣으며, 첫 시도 성공률과 제한 시간 내 성공률을 따로 보고한다.
+  \item \textbf{시간 초과는 어느 단계에서나} 잡지 못한 것으로 끝낸다. 학습에서는 끝이 아니라 잘라낸 것으로 보고 가치로 이어 받는다.
+\end{enumerate}
+
+% ------------------------------------------------------------------
+\subsection{구현할 환경과 상황 (사용자 정리를 옮기고 지금 결정을 반영)}\label{sec:envs}
+
+\paragraph{환경 1. Isaac Sim–Stewart (학습과 주 sim 평가).}\leavevmode\par\nopagebreak
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.2cm}Y@{}}
+\toprule
+구성 & 내용 \\
+\midrule
+베이스 & Stewart 플랫폼 세 모드. sim\_base: 원하는 베이스 운동을 그대로 줌(사실상 윗판만 움직임, 다리는 없애거나 따라가기만). stewart\_base: 원하는 운동을 Stewart IK로 풀어 줌(실제 Stewart 움직임과 비슷). stable\_base: 정지. 제안: 학습은 sim\_base(+ 랜덤화), 평가에 stewart\_base 추가, stable\_base는 조용한 조건과 비교군 (S)의 정지 학습에 \\
+드론 & 1단계: 0.75배 Iris(실물 없음, 방법 검증과 sim2sim). 2단계: SPRY+(실물 실험 주 기종, 실측으로 에셋 제작). DJI 드론도 실물이 있다(선택, 기종 확인 필요). 하위 제어기: 기하 제어기(학습), 기하 제어기 또는 PX4 SITL(평가). 상위 제어기: 호버링(학습), 호버링 / MPC(베이스 AprilTag 관측, 일정 거리 유지) / 외부 입력(radiolink 조이스틱)을 평가에서 각각 \\
+팔·그리퍼 & RB10, UR5 + RH 1자유도 그리퍼. 상위 = 학습한 student 정책(우리 시스템은 MPC를 쓰지 않음, MPC는 비교군으로만). 두 팔의 기본 구조는 같음. \textbf{1단계 UR5}(CB3, 저수준 구현됨). 2단계 RB10은 에셋(링크 질량·무게중심 등)이 빠진 단종 모델 버전이라 제조사 답변을 기다리는 중 \\
+정책 입력 (25 또는 30 Hz) & 베이스 정보: L1은 mocap 수준 자세, L2는 IMU/AHRS(또는 카메라)에서 계산(방법 미정). 과거·현재·미래(예측기). 팔·그리퍼의 최근 몇 step. 손목 카메라 D456: 드론 바닥 마커 $\to$ 팔–드론 상대 위치·속도와 드론 상대 운동, 이미지 $\to$ 어디를 잡을지 \\
+정책 출력 & 팔: 위치 명령. 그리퍼(힘 센서 없음): binary 닫기·열기(기본) 또는 각도 위치 명령. 파지 판정은 특정 각도 범위로 몇 초 유지. 실패 시 복구는 미정 \\
+센서 & IMU/AHRS 30 Hz 이상, 카메라 2개(손목 D456, 베이스). 베이스 카메라 기종과 베이스 AprilTag의 위치·크기는 미정 \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{환경 2. Gazebo 해양–WAM-V (sim2sim).}
+\begin{itemize}
+  \item 베이스: WAM-V 배에 RB10 장착(1단계에서는 UR5로 먼저 확인할 수 있음). 윗판에 AprilTag를 붙일 곳이 없으면 판을 확장하거나, 함께 움직이는 가상 판에 붙이거나, 더 큰 배 모델을 찾는다.
+  \item 드론: Iris 0.75배 축소, SPRY+, DJI. 하위는 PX4 SITL, 상위는 호버링 / MPC / 외부 입력.
+  \item 팔: Isaac Sim에서 학습한 student를 그대로 적용. 정책 시작은 사람이 trigger를 누르는 방식을 먼저, 베이스 카메라가 드론 바닥 ArUco를 보고 도달 영역 안이면 시작하는 방식을 나중에 구현.
+  \item 쓰임: 물리 엔진·접촉 모델이 다른 시뮬레이터에서 먼저 돌려 보는 sim-to-sim 단계(Jeon 2026 리뷰의 교훈)이자 배 운동에서의 일반화 확인.
+\end{itemize}
+
+\paragraph{환경 3. 실물.}
+\begin{itemize}
+  \item 가정: 드론이 도달 영역에 들어온 상태에서 사람이 정책 trigger를 누른다(베이스 카메라 자동 시작은 나중).
+  \item 베이스: 철판을 사람이 잡고 흔든다(바닥에 바퀴를 다는 등의 방식은 미정). Stewart 플랫폼을 쓸 수 있으면 배 운동을 흉내 내거나, 팔 움직임에 따른 배 움직임(동적 결합)을 식으로 계산해 넣는다(Stewart 조건부 실험, 비교 실험 절).
+  \item 드론: 직접 조종으로 호버링하거나 조금만 움직인다. 드론 SDK가 없어 실물 MPC는 불가하고, 배를 따라가며 거리를 유지하는 MPC는 sim에서만 한다.
+  \item 팔: student 정책 실행.
+  \item mocap(드론과 베이스에 부착): 처음 정리에서는 “정책 입력에는 넣지 않고, 베이스 예측 성능 평가와 드론 따라가기 확인, 잡음 측정용”이었다. 12월 21일 결정으로 주 실험(L1)은 mocap 베이스 자세를 정책 입력으로 쓰고, IMU/AHRS 입력(L2)은 2차 실험으로 함께 한다. L2에서는 mocap이 추정 정확도를 재는 기준이 된다. 잰 잡음은 sim 랜덤화 범위에 넣는다.
+\end{itemize}
+
+\paragraph{학습 환경에 넣을 구성 요소 (이 문서의 결정에서 모음).}\leavevmode\par\nopagebreak
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.0cm}Y>{\raggedright\arraybackslash}p{2.6cm}@{}}
+\toprule
+구성 요소 & 내용 & 관련 절 \\
+\midrule
+베이스 운동 생성기 & 사인 합(주파수·진폭·위상), 협대역 랜덤, 기록 재생(철판·Stewart mocap), 충격 사건. 베이스는 물리적으로 움직임(순간이동 금지) & 학습 파이프라인 \\
+측정 모델 & 마커(거리·각도에 따른 편향과 잡음, 끊김 확률, 지연), 베이스 자세(L1 mocap 수준 잡음·지연·가림 / L2 IMU 편향·random walk), 카메라 장착 오프셋 & 설계 원칙, 랜덤화 \\
+손목 카메라 & D456 내부 파라미터와 장착 자세로 RGB·depth(seg는 결정 대기). 학습 해상도는 D456 화각에서 드론이 몇 픽셀인지 보고 다시 정한다(v1 D435i는 $128\times96$, 이 문서 그림의 $128\times128$·$16\times16$ 토큰은 예시값). depth 최소 거리 모델(설정에 맞춰)과 유효 마스크, depth 구멍·잡음, 렌더링 랜덤화(리셋 때)와 GPU 이미지 증강 & 시각 랜덤화, \S\ref{sec:d456} \\
+예측기 슬롯 & env 안에서 배치로 계산(AR 최소제곱은 배치 가능), 정책 시점으로 보간 & Student 후보 \\
+팔 저수준 & 제조사 위치 제어기처럼 행동하는 PD(식별값 중심 + 랜덤화), 실측 지연. 실물 팔(RB10)의 명령 지연을 재서 맞춤(\S\ref{sec:hw}) & 환경 \\
+안전 필터 (125 Hz) & sim과 실물이 같은 코드, 붕괴 감지, 필터 상태를 관측에 & 환경 \\
+그리퍼 & binary 명령, 닫힘 약 2.2 s(임시 실측, 재측정 예정, 실물의 가속 구간 반영), 각도 기반 파지 확인 & 이 절, \S\ref{sec:hw} \\
+드론 & 기하 제어기 호버링 + 느린 드리프트 + 돌풍 사건, 프로펠러 원판 충돌용 구, 파지 뒤 처리(결정 대기) & teacher 학습 초기안 \\
+에피소드 상태 기계 & 단계 4--7, 종료 조건, 시간 제한, (결정 시) 복구 & 이 절, teacher 학습 초기안 \\
+파지 후보 library & CAD 후보 $\times$ 접근 방향, sim 파지 시도로 만든 품질 표와 품질 MLP $Q$(미리 생성) & 후보 10 \\
+curriculum과 기록 & env별 단계, 실제로 뽑힌 랜덤화 값 기록 & teacher 학습 초기안 \\
+비교군 & (1) PID, (3)·(3$^+$) MPC(env 배치 계산), (3R), (S) & 비교 실험 \\
+평가 도구 & 조건 격자, 짝지은 seed, 실패 유형·신호 기록 & 주장·비교·지표 \\
+\bottomrule
+\end{tabularx}
+}
+
+% ------------------------------------------------------------------
+\subsection{장비 단계와 모듈 교체}\label{sec:modules}
+RB10은 제조사 자료를, SPRY+는 실측을 기다리는 동안 1단계 조합으로 방법을 검증하고, 에셋이 준비되면 모듈처럼 바꿔 끼운다(사용자 결정, 12월 21일). 바꿀 때 다시 학습하지만 학습 구조·보상·curriculum·평가 격자는 그대로 둔다.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.9cm}>{\raggedright\arraybackslash}p{2.4cm}>{\raggedright\arraybackslash}p{2.2cm}Y>{\raggedright\arraybackslash}p{3.6cm}@{}}
+\toprule
+모듈 & 1단계 (지금) & 2단계 & 바뀌는 설정값 & 바꿀 때 다시 하는 일 \\
+\midrule
+팔 & UR5 (CB3) & RB10 & URDF/USD, 관절 한계·최대 속도, 토크 한계, PD 게인(질량행렬로 다시 계산), TCP 오프셋, 플랜지 규격, 저수준 명령 방식·주기 & 도달 영역 지도, 게인, 안전 필터 한계, MPC 비교군의 팔 모델, 학습 \\
+드론 & 0.75배 Iris (sim 전용) & SPRY+ & 메시·질량·관성, 잡을 부위, 마커 크기·위치, 프로펠러 원판 구, 호버링 드리프트·하강 기류 & 파지 후보 library와 품질 MLP $Q$, 판정 각도 범위, 학습 \\
+그리퍼 & RH-P12-RN(A) & 같음 & 장착 브래킷(UR용 RH-P12-RN-UR $\to$ RB10용) & 장착 오프셋 \\
+손목 카메라 & D456 (마운트 제작 전에는 설계 위치를 가정) & 같음, 실제 마운트 & 내부 파라미터, 장착 자세, depth 설정 & 렌더링 설정, 장착 오프셋 랜덤화 범위 \\
+베이스·예측기·안전 필터 & 같음 & 같음 & 없음 & 없음. 베이스 예측기는 베이스 운동만 보고, 드론 쪽 예측(값 유지·등속)은 기종과 무관해서 그대로 쓴다 \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{코딩 규칙.}
+\begin{itemize}
+  \item 장비마다 바뀌는 값은 모듈별 설정 파일(팔, 드론, 카메라)에 모으고 CLI 인자로 고른다. 과제 코드에 장비 상수를 직접 쓰지 않는다.
+  \item 보상·판정의 길이 값은 장비 값에서 계산한다. 예: 포획 반경 $r_c$ = 그리퍼 입구 반폭 $-$ 여유, 파지 확인 각도 범위 = 잡을 부위 폭에서 계산한 각도 주변.
+  \item 두 단계가 같은 과제 코드, 보상, curriculum, 평가 격자를 쓴다.
+\end{itemize}
+
+\paragraph{[리뷰 의견] 장점과 주의점.}
+\begin{itemize}
+  \item 장점: 구조 결정(관문 2의 미래 주입 방식 등)을 1단계에서 하고, 2단계에서는 구조를 고정한 채 다시 학습만 한다. 그러면 구조가 최종 장비에 맞춰 조정된 것이 아니라는 근거가 되고, 논문에서 두 장비 조합의 sim 결과를 보일 수 있다.
+  \item 실물 드론은 SPRY+(주)와 DJI 드론이다. 0.75배 Iris는 실물이 없으므로 SPRY+ 실측과 에셋 제작이 실물 실험으로 가는 길목이다(측정 목록은 \S\ref{sec:unknowns}).
+  \item 실물 팔: 실물 UR5는 고장이라 쓰지 않는다(사용자 확인, 12월 22일). 실물 실험 팔은 RB10인데, 실물 RB10도 아직 준비되지 않았다(12월 22일). 그래서 실물 실험은 실물 RB10과 그 에셋을 기다린다. 1단계 UR5는 sim 전용이다.
+  \item RB10 제조사 답변이 늦어질 때의 대안 ([리뷰 의견]): 메시 부피와 가정한 밀도로 링크 질량·무게중심·관성을 먼저 추정해 2단계 sim 에셋을 만든다(실물 없이 지금 할 수 있음). 실물 RB10이 준비되면 관절 계단·사인 응답에 sim의 PD 게인과 지연을 맞춘다. 정책은 위치 명령을 내고 팔은 제조사 위치 제어기가 움직이므로, 정책이 겪는 것은 닫힌 루프의 추종 응답이다. 그 응답이 맞으면 링크 관성의 오차는 학습에 작게 들어간다. 제조사 값이 오면 바꾼다.
+  \item 논문의 주 sim 표는 실물 실험과 같은 조합(그 팔 + SPRY+)으로 맞추고, 0.75배 Iris 결과는 장비 일반화 표나 부록에 둔다. sim 표와 실물 표의 장비가 다르면 sim 결과로 실물 결과를 설명하기 어렵다.
+  \item 2단계에서 다시 하는 범위: teacher, Ours, 강한 비교군 1--2개, MPC 계열(팔 모델을 바꾼 뒤 다시 튜닝). 1단계의 ablation 전체는 반복하지 않는다.
+  \item 0.75배 Iris는 몸체의 특정 부분을 잡고, 그 폭은 그리퍼 입구(약 106 mm) 안에 들어온다(사용자 확인, 12월 22일).
+\end{itemize}
+
+% ------------------------------------------------------------------
+\subsection{확인된 하드웨어 값}\label{sec:hw}
+코딩 에이전트가 레포 설정, 학습 기록, 데이터 수집 레포 문서에서 확인한 값과 제조사 사양이다(12월 21일).
+
+\paragraph{UR5 (1단계 팔).}\leavevmode\par\nopagebreak
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.0cm}Y@{}}
+\toprule
+항목 & 값 \\
+\midrule
+시리즈 & CB3(e-Series 아님). URDF·메시는 ur\_description 3.5.1의 ur5 \\
+실물 저수준 명령 & UR ROS 2 드라이버 forward\_position\_controller $\to$ URScript servoJ(lookahead 0.03--0.2 s, 기본 0.1 s) \\
+실물 제어기 주기 & 125 Hz(/joint\_states 125 Hz 실측) \\
+실물 명령 발행 & 데이터 수집 레포의 VLA 클라이언트가 /joint\_command를 60 Hz로 발행. RL 정책용 실물 배포 클라이언트는 아직 없음 \\
+sim 명령 경로 & 정책 30 Hz $\to$ 관절 목표를 4 물리 step(33 ms) 동안 선형 보간 $\to$ 120 Hz implicit PD \\
+실물 상태 & 고장, 실물 실험에 쓰지 않는다(사용자 확인, 12월 22일). UR5는 1단계 sim 전용 \\
+\bottomrule
+\end{tabularx}
+}
+
+[리뷰 의견] 실물 팔이 RB10이므로 저수준 층의 sim–실물 맞춤은 RB10에서 한다. 맞출 것은 UR5 기록에서 드러난 세 가지와 같다. (1) 주기: sim 물리 주기와 실물 제어기 주기(UR5는 120 Hz 대 125 Hz였다). (2) 평활과 지연: sim의 선형 보간과 실물 명령 방식의 지연(UR5 servoJ는 lookahead 기본 100 ms였다). 실물 지연을 재서 sim 행동 지연 랜덤화에 넣는다. (3) 안전 필터가 낸 목표를 실물 팔이 얼마나 따라가는지 계단 응답으로 확인한다. RB10의 명령 방식과 주기는 아직 모른다(\S\ref{sec:unknowns}).
+
+\paragraph{그리퍼 RH-P12-RN(A).}\leavevmode\par\nopagebreak
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.0cm}Y@{}}
+\toprule
+항목 & 값 \\
+\midrule
+모델 & ROBOTIS RH-P12-RN(A), UR 브래킷 RH-P12-RN-UR \\
+입구 폭 (최대 열림) & 약 106 mm. 반폭 53 mm가 포획 반경 $r_c$의 상한 \\
+관절 범위 & 0--1.1351 rad(65.04$^\circ$), raw 명령 0--1150. 빈손으로 닫으면 64.23$^\circ$에서 손가락끼리 닿아 멈춤 \\
+닫힘 시간 & sim 2.2 s(목표를 0.516 rad/s로 옮김, 가속 구간 없음). 실물 임시 측정: 열림 $\to$ 닫힘 약 2.24 s, 닫힘 $\to$ 열림 약 2.20 s(재측정 예정, 실물 Profile Acceleration 300) \\
+각도 읽기 & sim 정책 관측 30 Hz. 실물 /gripper/joint\_states 30 Hz는 데이터 수집 노드의 발행 주기이고, 그리퍼(Dynamixel) 자체는 더 빠르게 읽을 수 있음 \\
+쥐는 토크 & 2.28 N$\cdot$m(400 mA $\approx$ 손가락당 20 N $\times$ 2 $\times$ 0.057 m로 환산). 사양 170 N이 손가락당인지 합계인지 미확인(2배 차이 가능) \\
+\bottomrule
+\end{tabularx}
+}
+파지 확인 각도 범위는 빈손 닫힘 각도(64.23$^\circ$)보다 확실히 작은 쪽에서, 잡을 부위 폭으로 계산해 정한다(v1 판정은 62$^\circ$ 미만).
+
+\subsubsection*{손목 카메라 RealSense D456 (기종 확정, 마운트 미제작)}\label{sec:d456}
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.0cm}Y@{}}
+\toprule
+항목 & 값 (제조사 사양과 데이터 수집 레포 기록) \\
+\midrule
+기종 & D455 기반, IP65, IMU 내장, 스테레오 기준선 95 mm, depth·RGB 센서 모두 글로벌 셔터. 연구실에 1대(펌웨어 5.17.3.10), 지금은 데이터 수집의 third view 카메라 \\
+RGB 화각 & 사양 90$^\circ\times$65$^\circ$(1280$\times$800). 640$\times$480 스트림은 가로가 잘려 약 79$^\circ\times$64$^\circ$(연구실에서 직접 잰 내부 파라미터 $f_x$ 386.4로 계산한 값. 사용자가 측정값을 정리해 줄 예정) \\
+depth 화각 & 87$^\circ\times$58$^\circ$(Intel ARK에는 86$^\circ\times$57$^\circ$) \\
+depth 최소 거리 & 최고 해상도(1280$\times$720)에서 약 52 cm, 권장 범위 0.6--6 m. disparity shift를 올리면 최소 거리가 줄고 최대 거리도 줄어든다 \\
+프레임률 & depth 최대 90 fps(낮은 해상도), RGB 1280$\times$800에서 30 fps. 데이터 수집에서는 RGB 640$\times$480 @ 30 fps \\
+크기·고정 & 124 $\times$ 29 $\times$ 26 mm, 뒷면 M4 $\times$ 2(간격 95 mm). 지금 D435i 손목 마운트(M3, 간격 45 mm)에는 못 달아 새 마운트가 필요하다. 기존 마운트의 플랜지 쪽은 UR 플랜지(ISO 9409-1-50-4-M6) 기준이고, RB10 플랜지가 같은지는 확인하지 않음 \\
+sim & D456 메시가 없어 외형이 같은 D455 메시로 대신함. 지금 sim 손목 카메라는 D435i 값이라 D456 내부 파라미터와 depth 최소 거리 모델로 바꿔야 함 \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{D456에서 나오는 설계 결과.}
+\begin{enumerate}
+  \item \textbf{depth 해상도: 최고 해상도로 먼저 해 보고, 부족하면 낮춘다.} 기본은 최고 해상도(최소 거리 약 52 cm)다(사용자 결정, 12월 22일). sim에 같은 최소 거리와 유효 마스크를 넣으면 sim과 실물이 같은 조건이 된다. 낮은 해상도로 바꾸면 sim 카메라 설정이 바뀌므로 student만 다시 학습한다(teacher는 이미지를 보지 않음). 그래서 depth 설정은 카메라 설정 파일의 값으로 두고, 1단계 student의 근거리 결과(파지 직전 드론 상대 위치 오차, 파지 품질)를 보고 낮출지 정한다. 낮출 때의 참고값: 스테레오 최소 거리는 대략 $Z_{\min}\approx f_{\text{px}}B/126$($f_{\text{px}}$ = depth 초점 거리 픽셀 수, $B$ = 기준선, 126 = 기본 disparity 탐색 폭)이라 가로 해상도에 비례한다. 87$^\circ$, 1280에서 $f_{\text{px}}\approx674$, $Z_{\min}\approx51$ cm로 사양 52 cm와 맞는다. 같은 식으로 848$\times$480 약 34 cm, 640$\times$360 약 25 cm, 424$\times$240 약 17 cm다. disparity shift $D$를 더하면 $Z_{\min}\approx f_{\text{px}}B/(126+D)$, $Z_{\max}\approx f_{\text{px}}B/D$로 바뀐다(예: 424$\times$240에 $D=20$이면 약 15 cm--1.1 m). 모두 검토용 계산이라 실측으로 확인한다. 정책 입력은 어차피 $128\times96$ 수준으로 줄이므로, 낮은 해상도 depth 스트림으로 바꿔도 정책이 잃는 정보는 거의 없다.
+  \item \textbf{마운트 위치가 잡는 순간의 depth를 정한다.} 잡는 순간 카메라–드론 거리는 (카메라에서 TCP까지 시선 방향 거리) + (TCP–드론 거리)다. 카메라를 손가락 끝에서 뒤로 물릴수록 잡기 직전까지 depth가 남지만, 손가락이 시야를 더 가리고 마커가 화면 가장자리로 갈 수 있다. 마운트를 설계할 때 이 거리를 위 최소 거리와 함께 본다.
+  \item \textbf{그래도 마지막 구간은 depth가 빌 수 있다.} depth 0을 “없음”으로 다루는 유효 마스크 채널을 두고(v1에서 0이 patch 평균에 섞인 문제), 잡기 직전은 RGB·마커·이력·memory로 버티게 학습한다(시각 랜덤화의 “잡기 직전 구간”).
+  \item \textbf{넓은 화각}: 드론이 화면 밖으로 덜 나가지만 같은 해상도에서 더 작게 찍힌다. 학습 해상도와 patch 크기는 전형적인 거리에서 드론이 몇 픽셀인지 보고 정한다. 마커 검출은 정책 해상도가 아니라 원래 해상도 RGB에서 한다.
+  \item \textbf{글로벌 셔터}: 팔과 베이스가 함께 움직여도 롤링 셔터 왜곡이 없어 이미지 기반 위치 추정에 유리하다(v1 D435i의 RGB는 롤링 셔터).
+  \item \textbf{프레임과 정책 주기}: 카메라 한 대면 30 fps. 정책 25 Hz면 프레임 나이(0--1 프레임)를 지연 랜덤화로 넣고, 카메라 두 대면 둘 사이의 시간 차도 랜덤화한다.
+\end{enumerate}
+
+% ------------------------------------------------------------------
+\subsection{도달 영역과 여유 구역}\label{sec:reach}
+팔을 쭉 뻗은 자세는 팔꿈치 특이점에 가깝고, 도달 한계 근처의 드론은 베이스가 조금만 흔들려도 영역 밖으로 나간다. 그래서 영역을 세 겹으로 정의한다. 모두 \textbf{팔 베이스 좌표계}(베이스와 함께 움직임)에서 정의하고, 팔마다(UR5, 나중에 RB10) 따로 만든다.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.8cm}Y>{\raggedright\arraybackslash}p{4.2cm}@{}}
+\toprule
+영역 & 정의 & 쓰임 \\
+\midrule
+도달 가능 영역 $R_{\text{reach}}$ & 아래에서 접근하는 자세(그리퍼가 위를 향함, 허용 원뿔 $\pm\theta_a$ 안)로 IK가 풀리고, (1) 관절 한계 여유 $\ge\Delta q_{\min}$, (2) manipulability $w(q)=\sqrt{\det(JJ^\top)}\ge w_{\min}$(팔꿈치·손목 특이점 근처 제외), (3) 어깨에서의 거리 $\le\rho_{\max}\times$ 공칭 도달 거리, (4) 플랫폼·테이블·자기 충돌 여유와 높이 범위(프로펠러 여유, 카메라 시야)를 모두 만족하는 점 & 안전 필터의 손끝 목표 상한(밖으로 나가는 명령을 자름), 실패 판정 \\
+잡기 목표 영역 $R_{\text{core}}$ & $R_{\text{reach}}$를 안쪽으로 깎은 영역. 깎는 폭 = 베이스 흔들림이 만드는 드론 상대 운동 진폭 $A_{\text{rel}}$ + 드론 드리프트 여유(예: 표준편차의 3배) + 접근 여유 & sim 시작 분포, 실물 정책 시작 조건, 드론 위치별 성공률 지도의 격자, 평가 조건의 드론 배치 \\
+경계 여유대 $R_{\text{warn}}$ & $R_{\text{reach}}$에서 $R_{\text{core}}$를 뺀 띠 & 드론이 여기에 머물면 복구 대상(기다리거나 후퇴, v2 구조의 단계 2로). 시작점으로는 쓰지 않음 \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{만드는 방법.}
+\begin{enumerate}
+  \item 팔 베이스 좌표계 격자(예: 2 cm)의 점마다 아래 접근 자세로 IK를 여러 초기값에서 풀고, 관절 여유·manipulability·충돌을 검사해 $R_{\text{reach}}$ 복셀 지도를 만든다. 오프라인에서 한 번 계산한다.
+  \item 조건별로 $A_{\text{rel}}$만큼 깎아 $R_{\text{core}}$를 만든다. $A_{\text{rel}}\approx$ heave 진폭 $+\,r\theta$(지렛대, $r$ = 베이스 회전 중심에서 드론까지 거리). 평가 격자의 진폭(heave 3/6/10 cm, roll·pitch 2/4/6$^\circ$)에서 $r=0.6$ m이면 $A_{\text{rel}}$이 최대 약 5/10/16 cm다(두 성분을 단순히 더한 최악값, 검토용 계산). 큰 진폭 조건은 깎는 폭이 커서 $R_{\text{core}}$가 많이 줄고, 비면 그 조건은 이 팔로 불가능한 것으로 보고한다(물리적 한계).
+  \item 초기값(제안, 팔 식별 뒤 조정): $\rho_{\max}=0.80$--$0.85$(1단계 UR5 공칭 도달 거리 0.85 m 기준 약 0.68--0.72 m. 2단계 RB10은 그 팔의 도달 거리로 다시 계산), 관절 여유 10$^\circ$, $w_{\min}$ = 작업 공간 안 최대 manipulability의 20--30\%, 접근 원뿔 $\pm20^\circ$.
+  \item 드론의 상대 위치는 흔들림으로 계속 움직이므로, “지금 위치”가 아니라 “최근 창의 평균 위치 $\pm$ 진폭”이 $R_{\text{core}}$ 안인지로 판단한다.
+  \item 같은 지도를 sim 시작 분포, 실물 정책 시작(베이스 카메라나 mocap으로 본 드론 위치가 $R_{\text{core}}$ 안이면 trigger 가능), 안전 필터($R_{\text{reach}}$ 밖 목표 자르기), 평가(드론 위치별 성공률 지도)에 함께 쓴다. 파지 후보 library의 도달성 특징(후보 토큰)도 같은 IK 계산에서 나온다.
+\end{enumerate}
+
+% ------------------------------------------------------------------
+\subsection{실물 실험 안전 절차 (드론 쪽 포함)}\label{sec:realsafety}
+팔 쪽 안전(125 Hz 안전 필터, 붕괴 감지, 적대 정책 시험)은 학습 파이프라인 절에 있다. 여기는 프로펠러가 도는 드론 옆에서 잡는 실험의 절차다.
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.8cm}Y@{}}
+\toprule
+역할 & 맡는 일 \\
+\midrule
+드론 조종자 & 조종기에 지정한 비상 정지(kill switch), 착륙·복귀 판단, 파지 뒤 추력 처리(처음에는 수동) \\
+팔 운영자 & 정책 시작 trigger, 팔 비상정지 버튼, 보호 정지 확인 \\
+베이스 담당 & 철판을 흔드는 사람 또는 Stewart 운영자(Stewart 비상정지를 팔과 연동) \\
+\bottomrule
+\end{tabularx}
+
+\begin{enumerate}
+  \item \textbf{단계적 시험}: (1) 받침대에 고정한 가짜 드론(프로펠러 없음, Stewart 방식 B) $\to$ (2) 실제 드론을 모터를 끄고 프로펠러를 뗀 채 고정구에 매단 상태 $\to$ (3) 프로펠러를 달고 낮은 호버링, 필요하면 위쪽으로 줄을 묶어 이탈 범위를 제한(줄이 팔에 감기지 않게 위로만) $\to$ (4) 자유 호버링. 단계마다 성공 기준을 통과해야 다음으로 간다.
+  \item \textbf{하드웨어}: 기체에 맞는 프로펠러 가드가 있는지 확인한다. 그리퍼는 몸체·랜딩 기어에만 닿도록 파지 후보에서 프로펠러 원판 근처를 뺀다(후보 10의 library). 안전 필터에 프로펠러 원판 금지 구를 둔다.
+  \item \textbf{자동 중단}: 드론이 $R_{\text{reach}}$ 밖으로 나감, 마커 끊김이 정해진 시간 이상, 안전 필터의 붕괴 감지, 팔 보호 정지 $\to$ 정책을 멈추고 팔을 후퇴 자세로. \textbf{수동 중단}: 드론 자세·고도 이상, 사람 접근 $\to$ kill switch와 팔 비상정지.
+  \item \textbf{파지 뒤}: 추력 차단 또는 모드 전환(결정 대기)은 처음에는 조종자가 손으로 하고, 절차가 안정된 뒤에 자동화를 검토한다.
+  \item \textbf{손으로 흔드는 철판}: 흔드는 사람이 팔 작업 공간 안으로 들어가지 않게 손잡이를 길게 만든다. 초기 시험은 안전 필터의 속도·가속도 한계를 낮춘다.
+  \item \textbf{기타}: mocap으로 드론 허용 상자(geofence)를 정해 벗어나면 경고·착륙, 배터리·비행 시간 확인, 실험 전 점검표, 모든 시행 기록(비교 실험 절의 실물 rollout 기록 규약).
+\end{enumerate}
+
+% ------------------------------------------------------------------
+\subsection{계산 자원}\label{sec:compute}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.4cm}>{\raggedright\arraybackslash}p{5.6cm}Y@{}}
+\toprule
+장비 & 사양 & 맡길 일 \\
+\midrule
+데스크탑 & Ubuntu 24.04, RTX 4070 Ti SUPER(VRAM 16 GB), 드라이버 595.91.07(최대 CUDA 13.2), i5-14600KF, RAM 32 GB & 개발·디버깅, teacher 학습(v1 teacher도 여기서 학습), 평가 실행, (추론 지연을 잰 뒤) 실물 정책 실행 \\
+GPU 서버 1 & MaxQ 6000 1장(VRAM 96 GB), 드라이버 580.196.07, CUDA 13.0 & 카메라 env가 많은 student 증류·PPO 미세조정, 본 실험 학습 대부분 \\
+GPU 서버 2 & A6000(VRAM 약 48 GB), Ubuntu 20.04, 드라이버 535.183.01, CUDA 12.2 & 드라이버가 낮아 Isaac Sim/Lab에는 부적절. Isaac이 필요 없는 일(예측기 오프라인 벤치마크, 품질 MLP $Q$ 학습, 결과 분석) \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{소프트웨어 (v1 실측, v2도 같게 시작).}\leavevmode\par\nopagebreak
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.0cm}Y@{}}
+\toprule
+항목 & 값 \\
+\midrule
+Isaac Lab / Isaac Sim & 3.0.0 / 6.2.0.0(pip) \\
+물리 & PhysX, 120 Hz(dt 1/120), decimation 4 $\to$ 정책 30 Hz \\
+PyTorch / RSL-RL & 2.11.0+cu130 / rsl-rl-lib 5.5.1 \\
+카메라 & CameraCfg. Isaac Lab 3.0에서는 TiledCameraCfg가 deprecated이고 Camera가 env 전체를 한 번에 그리는 tiled 렌더링을 기본으로 한다. 렌더러 Isaac RTX, 정책 step마다 1회(30 Hz) 렌더링 \\
+v1 학습 해상도 & $128\times96$, RGB + depth(distance\_to\_image\_plane). 실물 D435i 640$\times$480의 화각을 그대로 두고 해상도만 1/5. 녹화용 640$\times$480 \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{v1 실측 (데스크탑, 각 학습을 GPU에 혼자 띄워 30 iteration 동안 잰 VRAM 포함).}\leavevmode\par\nopagebreak
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.0cm}YY@{}}
+\toprule
+ & v1 teacher (try28s) & v1 증류 (attnI) \\
+\midrule
+env 수 & 1,024(렌더링 없음) & 256(손목 RGB-D $128\times96$) \\
+step / iteration & 24 & 24 \\
+iteration 수 & 3,000(이전 teacher에서 이어 학습). 24개 run 계보 합계 약 46,000 iteration, 약 55.5시간(초반 2,048 env, Stewart 단계부터 1,024) & 2,000(처음부터) \\
+iteration당 시간 & 약 6.5 s(수집 6.38 + 학습 0.14, 중앙값) & 약 9.0 s(수집 8.54 + 학습 0.49, 중앙값) \\
+처리량 & 약 3,770 step/s & 약 680 step/s \\
+전체 시간 & 5.4 h & 5.1 h \\
+VRAM (프로세스 최대) & 3,634 MiB(약 3.5 GiB). GPU 전체 4,437 MiB(화면 등 약 650 MiB 포함) & 8,412 MiB(약 8.2 GiB). GPU 전체 9,175 MiB \\
+\bottomrule
+\end{tabularx}
+}
+\begin{itemize}
+  \item 카메라를 쓰면 env 수가 1/4인데도 VRAM이 teacher의 약 2.3배이고, 수집 시간의 대부분이 렌더링이다. 데스크탑에서 카메라 env를 늘릴 여유는 크지 않으므로 카메라 env가 많은 학습은 96 GB 서버에 둔다.
+  \item VRAM은 학습 초반 30 iteration의 최대값이다(버퍼를 처음 만들 때 대부분 잡혀 긴 학습에서도 크게 늘지 않는 게 보통). 값에는 PyTorch뿐 아니라 Isaac Sim, PhysX, 렌더러 메모리가 모두 들어 있다. v2 teacher의 env 4096개가 데스크탑에 들어가는지는 짧게 띄워 재서 정한다.
+\end{itemize}
+
+\paragraph{학습 시간 추산 (검토용 계산, v1 속도 기준).} 1회 시간은 v1 실측을 그대로 썼다. v2는 관측·env 수·그리퍼 규칙이 바뀌므로 첫 실행에서 다시 잰다.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.3cm}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{2.3cm}Y@{}}
+\toprule
+학습 & 규모 & 횟수 & 1회 시간 $\to$ 합계 \\
+\midrule
+teacher PPO & 렌더링 없는 env 수천 개 & seed 3 & v1 계보 합계 약 55 h를 참고 크기로 $\to$ 약 165 h \\
+teacher ablation (관문 1) & 미래·memory·드론 속도 유무 & 3 $\times$ seed 1--3 & 같은 크기 $\to$ 약 165--500 h. 먼저 seed 1개, 짧게 정한 같은 예산으로 비교하면 줄어든다 \\
+student 예비 (관문 2) & 카메라 env, 짧게 & 6 $\times$ seed 1 & 1,000 iteration $\times$ 9 s $\approx$ 2.5 h $\to$ 약 15 h \\
+본 실험 (표 1·표 2) & 카메라 env & 13 $\times$ seed 3 = 39 & 2,000 iteration $\times$ 9 s $\approx$ 5 h $\to$ 약 195 h(모두 카메라 증류라고 볼 때의 상한) \\
+PPO 미세조정 & 카메라 env, 비대칭 critic & Ours와 주요 비교군, 약 12 & v1 학생 PPO 399 iteration $\approx$ 1 h $\to$ 약 12 h \\
+평가 & 15칸, 칸마다 256 에피소드 & 방법 약 11개 & 한 칸 = 256 env $\times$ 최대 300 step $\approx$ 77,000 step $\div$ 680 step/s $\approx$ 2 분 $\to$ 약 5 h(스윕 별도, 카메라 없는 방법은 더 빠름) \\
+2단계 교체 뒤 & teacher, Ours, 강한 비교군 1--2 & seed 3씩 & 약 165 h + 약 60 h \\
+\bottomrule
+\end{tabularx}
+}
+합계는 GPU 한 장 기준 1단계 약 560--890 h, 2단계 약 225 h다. teacher 학습이 가장 크므로, teacher 첫 seed를 일찍 돌려 1회 시간을 재고 관문 1 ablation의 예산을 정한다. 데스크탑과 96 GB 서버를 함께 쓰면 벽시계 시간은 대략 절반이다.
+
+% ------------------------------------------------------------------
+\subsection{아직 모르는 값과 측정 목록}\label{sec:unknowns}
+v1 기록, 소프트웨어 버전, UR5, 그리퍼, D456 사양은 채웠다(\S\ref{sec:compute}, \S\ref{sec:hw}). 남은 값은 아래와 같다.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{5.4cm}Y>{\raggedright\arraybackslash}p{3.0cm}@{}}
+\toprule
+값 & 쓰는 곳 & 얻는 곳 \\
+\midrule
+실물 RB10 준비 시점 & 실물 실험, 논문의 실물 절 & 연구실 \\
+RB10 명령 지연과 관절 계단·사인 응답 & 저수준 층, sim 지연 랜덤화, 제조사 값이 늦을 때의 sim 응답 맞춤 & 실물 RB10 준비 뒤 실측 \\
+0.75배 Iris의 잡을 부위 치수와 마커 위치 & 1단계 파지 후보 library, 판정 각도 범위 & 코딩 에이전트 \\
+DJI 드론 기종과 실물 실험에 쓸지 & 실물 조건, 에셋 & 연구실 \\
+SPRY+ 에셋 값(아래 측정 목록) & 2단계 드론, 실물 실험 & 실측 \\
+D456 직접 잰 값 정리, 손목 장착 뒤 확인(아래 목록) & sim 카메라, 학습 해상도, depth 설정 & 사용자 측정값 + 장착 뒤 실측 \\
+D456 손목 마운트의 손목 기준 위치·각도 & sim 카메라 장착 자세, 잡기 직전 depth & 마운트 설계 \\
+RB10 링크 질량·무게중심·관성, 토크 한계, 관절 최대 속도, 플랜지 규격, 저수준 명령 방식·주기 & 2단계 팔, 게인, 도달 영역 & 제조사 \\
+베이스 카메라 기종, 베이스 AprilTag 위치·크기 & 드론 추종 MPC(sim), 정책 자동 시작 & 결정·실측 \\
+mocap 기종·주기·지연·잡음 & L1 잡음 모델 & 실측 \\
+IMU/AHRS 기종·주기·잡음, 팔 베이스 기준 오프셋 & L2 잡음 모델 & 데이터시트 + 실측 \\
+Stewart 사용 가능 여부와 사양(하중, 스트로크, 최대 가속도) & 실물 조건표 & 연구실 \\
+손으로 흔든 철판의 실제 운동(진폭, 주파수 스펙트럼) & 조건 격자, 랜덤화 범위 & mocap 기록 \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{SPRY+ 에셋을 만들기 위한 측정 목록.}
+\begin{itemize}
+  \item \textbf{외형}: 전체 치수(축간 거리, 높이), 프로펠러 지름과 위치(프로펠러 원판 금지 구), 프로펠러 가드 유무·치수, 잡을 부위(몸체 하부·랜딩 기어 등)의 단면 치수와 재질(마찰). 가능하면 CAD 또는 3D 스캔.
+  \item \textbf{질량·무게중심}: 배터리를 단 비행 상태로 저울 측정, 두 점에 매달아 무게중심 위치.
+  \item \textbf{관성}: 매달아 흔드는 진자 시험(bifilar 등) 또는 CAD 추정. 잡힌 뒤 흔들림과 접촉 반응에 쓰인다.
+  \item \textbf{비행}: 최대 추력(추력 대 무게 비), 실물 호버링 드리프트(mocap 위치의 표준편차와 주파수), 그리퍼 높이별 하강 기류.
+  \item \textbf{마커}: 바닥 ArUco의 크기, 위치, 사전(dictionary).
+  \item \textbf{안전}: 비상 정지 방법, 파지 뒤 추력 처리 방법(실물 절차와 sim을 같게).
+\end{itemize}
+
+\paragraph{D456 값 목록 (이미 잰 값이 있으면 그 값을 쓴다).}
+\begin{itemize}
+  \item 쓸 스트림별(RGB, depth) 내부 파라미터와 depth–RGB 외부 파라미터. 직접 잰 값(third view 설정 파일의 $f_x$ 386.4 등)을 정리해 sim 카메라에 넣는다.
+  \item 최고 해상도 depth의 실제 최소 거리(평평한 판을 다가가며 잼)와 0.2--1 m의 depth 잡음. 나중에 해상도를 낮출 때는 그 설정에서 다시 잰다.
+  \item 한 대·두 대일 때 실제 fps, 프레임 시각 기록과 지연.
+  \item 노출 설정(자동/고정)에서 드론·마커가 흐려지지 않는지, 프로펠러가 도는 드론의 모습.
+  \item 마운트 제작 뒤: 손목 기준 카메라 자세(CAD 값 + 실측 확인), 잡기 직전 손가락 가림 정도.
+\end{itemize}
+
+\clearpage
+\section{주장, 비교 방법, 지표 (연구실 중간 피드백 반영)}\label{sec:claims}
+
+연구실 중간 피드백(2026년 12월 21일)의 네 질문에 한곳에서 답하는 절이다. 각 비교군·실험의 세부는 뒤의 “비교 실험” 절(\S\ref{sec:compare}), teacher 보상의 세부는 “학습 파이프라인” 절의 teacher 학습 초기안(\S\ref{sec:teacherplan})에 있다.
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.6cm}Y>{\raggedright\arraybackslash}p{2.0cm}@{}}
+\toprule
+피드백 질문 & 이 문서의 답 & 위치 \\
+\midrule
+1. 기존 MPC보다 성능이 많이 나올까 & MPC가 약해지는 조건과 Ours가 버티는 이유를 실험 전에 가설로 고정한다. student를 만들기 전에 teacher와 MPC를 같은 정보로 먼저 비교한다. 평가는 손끝 위치 오차(추종)와 파지 성공의 두 층으로 한다 & \S\ref{sec:vsmpc} \\
+2. 비교군을 어떻게 비교하나 & 그리퍼까지 제어하는 MPC, Residual MPC, 다른 학습 방법을 같은 측정·예측기·안전 필터·성공 판정에서, 같은 에피소드로 짝지어 비교한다 & \S\ref{sec:protocol} \\
+3. 어떤 수치로 우세를 보이나 & 주 지표(파지 성공률, 성공 영역 넓이), 파지 품질(닫는 순간 오차, 접촉 상대 속도), 추종 오차, 강건성 곡선의 위계를 두고, 지표마다 앞설 조건을 미리 적는다 & \S\ref{sec:metrics} \\
+4. “미끄러짐 방지” 보상이 애매함 & 원인 쪽은 \textbf{파지 품질 보상}(중심 맞춤 + 부드러운 접촉), 결과 쪽은 \textbf{파지 확인 + 파지 유지 성공 조건}(그리퍼 각도가 범위 안에서 유지되고, 닫은 뒤 흔들림 속에서 드론이 그리퍼 안에서 안정)으로 바꾼다 & \S\ref{sec:teacherplan} \\
+\bottomrule
+\end{tabularx}
+
+% ------------------------------------------------------------------
+\subsection{작업 가설 Ours와 기여 (사용자 결정, 12월 21일)}\label{sec:ours}
+기여를 내세우기 좋은 구조로 다음을 주 구조로 둔다. \textbf{Ours = 후보 1(상태–이미지 cross attention) + 예측기 슬롯의 미래 + 후보 10의 파지 후보 memory(+M, 완성형 10-SQ)}. 남은 선택은 미래를 넣는 방식 하나다.
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.8cm}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{3.0cm}Y@{}}
+\toprule
+이름 & 미래를 넣는 방식 & 후보 번호로 & 비고 \\
+\midrule
+Ours-A & 상태–궤적 cross attention (“언제”를 attention으로 고름) & 3 + M (또는 3e + M) & trajectory attention profile로 해석 가능 \\
+Ours-C & query에 이어 붙이기 (GRU로 거르면 2-R) & 2-R + M (또는 2 + M) & 더 단순, 토큰 수가 적어 attention 이득이 작을 때 \\
+\bottomrule
+\end{tabularx}
+
+\textbf{결정 규칙}: Student 정책 후보 절(\S\ref{sec:cand})의 규칙을 그대로 쓴다. Ours-A가 빠른 흔들림이나 예측 오차 개입에서 Ours-C보다 확실히 나을 때만 Ours-A를 주 결과로 하고, 비슷하면 Ours-C를 주 결과로, Ours-A는 분석용으로 보고한다. 미래 정보의 표현(베이스 상태 미래 대 미래 오차 $e(\tau)$)도 같은 때 2$\times$2로 고른다. 결정 시점은 아래 관문 2(작은 student 예비 실험)다.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{im}{0,0}{g}{3.2cm}{손목 이미지}{RGB·depth (seg는 결정 필요)}
+\nd{qi}{4.3,0}{p}{3.2cm}{Query 입력}{팔·그리퍼 상태, $a_{t-1}$, 베이스, 이력 요약, 드론 추정}
+\nd{lib}{8.6,0}{o}{3.2cm}{파지 후보 memory}{CAD 후보 $\times$ 품질 $q^S_i$, $Q$}
+\nd{pr}{12.9,0}{o}{3.2cm}{예측기 슬롯}{베이스 자세 기록 $\to$ 미래}
+\nd{it}{0,-1.7}{g}{3.2cm}{이미지 토큰}{CNN $\to$ $256\times64$ + 위치 표현}
+\nd{qp}{4.3,-1.7}{p}{3.2cm}{Q}{블록마다 Linear}
+\nd{ct}{8.6,-1.7}{o}{3.2cm}{후보 토큰 $N$개}{$e_i$, $q^S_i$, $q^D_i$, 도달성}
+\nd{tt}{12.9,-1.7}{o}{3.2cm}{궤적 토큰 (Ours-A)}{$e(\tau)$ 또는 베이스 미래, $\tau$}
+\nd{a1}{0,-3.6}{g}{3.2cm}{상태–이미지}{cross attention $\to$ 어디}
+\nd{a2}{8.6,-3.6}{o}{3.2cm}{상태–후보}{cross attention $\to$ 어느 파지}
+\nd{a3}{12.9,-3.6}{o}{3.2cm}{상태–궤적 (Ours-A)}{cross attention $\to$ 언제}
+\nd{mlp}{5.4,-5.4}{g}{4.6cm}{Concat $\to$ MLP}{[query 원본 ; 어디 ; 어느 파지 ; 언제]}
+\nd{o1}{4.3,-7.0}{g}{2.0cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{6.5,-7.0}{g}{2.0cm}{그리퍼 닫기}{Bernoulli}
+\draw[arr] (im)--(it); \draw[arr] (qi)--(qp); \draw[arr] (lib)--(ct); \draw[arr] (pr)--(tt);
+\draw[arr] (it)--node[lbl,right]{K, V}(a1);
+\draw[arr] (ct)--node[lbl,right]{K, V}(a2);
+\draw[arr] (tt)--node[lbl,right]{K, V}(a3);
+\draw[arr] (qp.south) -- ++(0,-0.5) -| node[lbl,pos=0.2,above]{Q} ([xshift=1.0cm]a1.north);
+\draw[arr] (qp.south) -- ++(0,-0.5) -| ([xshift=-1.0cm]a2.north);
+\draw[arr] (qp.south) -- ++(0,-0.5) -| ([xshift=-1.0cm]a3.north);
+\draw[darr] (pr.north) -- ++(0,0.65) -| node[lbl,pos=0.25,above]{Ours-C: 미래를 query에 이어 붙임 (2-R은 GRU를 거침)} (qi.north);
+\draw[arr] (a1.south) |- (mlp.west);
+\draw[arr] (a2.south) |- ([yshift=0.15cm]mlp.east);
+\draw[arr] (a3.south) |- ([yshift=-0.15cm]mlp.east);
+\coordinate (sx) at (6.35,0);
+\draw[sk] (qi.east) -- (sx) -- (sx |- mlp.north);
+\draw[arr] ([xshift=-1.1cm]mlp.south) -- ([xshift=-1.1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1.1cm]mlp.south) -- ([xshift=1.1cm]mlp.south |- o2.north);
+\end{tikzpicture}
+\caption{작업 가설 Ours. 회색은 후보 1과 같은 부분, 보라색은 query 경로, 주황색은 memory와 미래가 더해진 부분이다. Ours-A는 오른쪽 궤적 토큰과 상태–궤적 attention을 쓰고, Ours-C는 그 대신 점선처럼 미래를 query에 이어 붙인다. 보라색 굵은 선은 query 원본이 MLP로 바로 가는 연결이다. 분석 그림(visual attention map, 후보 가중치 $\alpha$, trajectory attention profile)은 생략했다.}
+\label{fig:ours}
+\end{figure}
+
+\paragraph{기여 문구 초안.} cross attention으로 시각 토큰을 조건으로 넣는 것은 VLA 행동 모듈(GR00T N1 System 1 등)에서도 쓰는 표준 구조다. 그래서 구조 자체보다 \textbf{무엇을 토큰으로 두고 상태가 고르게 했는지}와 \textbf{그것이 언제 도움이 되는지}를 기여로 쓴다.
+\begin{enumerate}[label=C\arabic*.]
+  \item \textbf{문제와 시스템}: 흔들리는 베이스(Stewart 플랫폼, 손으로 흔드는 철판) 위 팔이 1자유도 그리퍼로 호버링 드론 몸체를 직접 잡는다. 기존 드론 회수 연구는 전자석·자석 캐처·줄처럼 위치 오차를 흡수하는 장치를 써서 닫는 시점 문제를 피했다(Xu 2024a·b, Wu 2025). sim과 실물 모두에서 보인다.
+  \item \textbf{student 구조}: 상태 query가 세 정보원에서 지금 필요한 것을 고른다. 이미지 칸(\emph{어디}), 품질을 실은 파지 후보 memory(\emph{어느 파지점·자세}), 예측 미래(\emph{언제}). 파지 후보와 품질을 student까지 유지하는 점이 DQ-Net(후보가 teacher에만 있어 student 격차가 큼)과 다르다.
+  \item \textbf{학습 틀}: teacher부터 예측기 출력을 받는 정보 원칙으로, 예측기를 재학습 없이 바꿔 끼울 수 있다(예측기 슬롯).
+  \item \textbf{분석}: 그리퍼까지 제어하는 MPC, Residual MPC, 다른 학습 방법과 같은 조건에서 비교해, 학습 제어가 이득인 조건(빠른 흔들림, 예측 오차, 마커 끊김, 닫는 순간)과 이득이 없는 조건을 개입 실험으로 보인다.
+\end{enumerate}
+
+% ------------------------------------------------------------------
+\subsection{MPC보다 어디서, 왜 나은가 (피드백 1)}\label{sec:vsmpc}
+연구실 의견: 읽은 MPC 논문들은 끝에 1자유도 그리퍼가 없고 전자석·자석으로 잡는다. 그러니 (a) MPC에 그리퍼를 붙여 닫기까지 제어하는 버전, (b) Residual MPC, (c) 다른 학습 방법을 넣어 적절한 수치로 비교해야 한다. 이 문서의 대응은 (a) = (3)과 (3$^+$), (b) = (3R), (c) = (1$'$), (S), 후보 9, 7-R이다(표 \ref{tab:baselines}).
+
+\paragraph{가설 (실험 전에 고정한다).} “많이 나올까”는 실험 전에 약속할 수 없다. 대신 MPC 계열이 \emph{어떤 이유로} 약해지는 조건을 먼저 적고, 그 조건에서만 우세를 주장한다.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.5cm}YY>{\raggedright\arraybackslash}p{2.7cm}@{}}
+\toprule
+조건 & MPC 계열이 약해지는 이유 & Ours가 버틸 이유 & 확인 실험 \\
+\midrule
+느리고 규칙적인 베이스, 정확한 예측 & 약해지지 않는다. 모델이 맞고 미래가 정확하다 & 해당 없음. 비슷할 것으로 예상하고 그대로 보고한다(Nader, STDArm도 느린 조건은 단순 보정으로 충분) & 격자의 낮은 주파수 칸 \\
+빠르거나 불규칙한 베이스 & 예측 오차가 커지고 지연·위상·편향 같은 구조가 생긴다. 무제약 MPC의 첫 행동은 예측 오차의 \textbf{고정 가중 합}이라 틀린 미래를 그대로 따라간다 & 이력·현재 측정과 섞어 예측을 덜 믿을 수 있다. Ours-A는 시점별 가중치를 상황에 따라 바꾼다 & 주파수$\times$진폭 격자, 처음 보는 운동, 예측 오차 개입 \\
+지연과 닫힘 시간이 클 때 ($T=\Delta t+t_c$) & 모델 속 지연·$t_c$가 실제와 다르면 닫는 시점이 어긋난다 & 지연·$t_c$를 랜덤화한 sim에서 결과(파지 유지)를 보고 배운다. $L_{\text{rand}}$로 지연을 스스로 식별할 수 있다 & 지연 스윕 \\
+마커가 끊길 때 & $e(\tau)$의 입력이 비어 마지막 값을 유지할 뿐이다 & 이미지 토큰에서 드론을 다시 찾고, memory 토큰과 이력으로 버틴다 & 마커 끊김 길이 스윕 \\
+닫는 순간과 접촉 & 그리퍼 닫힘 동역학, 하강 기류, 접촉은 모델 밖이고 비용에 근사로만 들어간다 & 파지 유지 성공과 파지 품질 보상으로 접촉 결과를 직접 배운다. 후보 품질 $q^D_i$가 지금 잡기 좋은 후보를 알려 준다 & 닫는 순간 오차, 접촉 상대 속도, 실패 유형 \\
+파지 자세 선택 & (3$^+$)는 정해 둔 파지점 하나(또는 규칙)를 노린다 & memory에서 상황에 맞는 후보를 고른다 & Ours 대 Ours$-$M, 10-rule \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{(3R)에 대한 예상.} Residual MPC는 가장 강한 비교군이 될 가능성이 크다. MPC가 이미 예측을 쓰고, 잔차가 지연 보상이나 닫는 순간 감속처럼 MPC에 없는 것을 배울 수 있기 때문이다. 그래도 (1) 예측이 틀리면 MPC 목표 자체가 틀리고 잔차는 최대 보정 거리 $\lambda$ 안에서만 고칠 수 있으며, (2) 이미지가 없어 마커가 끊기면 정보가 없다. 그래서 Ours와 (3R)의 차이는 \textbf{예측 오차 개입}과 \textbf{마커 끊김}에서 가장 크게 날 것으로 본다. 빠르지만 잘 관측되는 조건에서는 (3R)이 Ours와 비슷할 수 있고, 그 결과도 그대로 보고한다.
+
+\paragraph{두 층 평가 (사용자 제안).}\leavevmode\par\nopagebreak
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.4cm}YY@{}}
+\toprule
+ & 층 1: 추종 (손끝 위치 오차) & 층 2: 파지 \\
+\midrule
+묻는 것 & 손끝의 정해진 점(그리퍼 파지 중심, TCP)이 드론 파지점을 얼마나 잘 따라가나 & 실제로 잡고 놓치지 않나 \\
+방법 & 닫기를 막고 같은 베이스 운동을 재생한다. sim은 드론 고정 호버, 실물은 Stewart 방식 B(가짜 드론). 학습 정책은 닫기 가지만 끄고, 파지 자세 근처에 머무는지 먼저 확인한다. 보조로 정상 파지 에피소드의 닫기 직전 1 s 구간도 쓴다 & 정상 에피소드. 한 에피소드에 한 번 닫기 \\
+지표 & 오차 RMS·최대, 흔들림 감쇠율 $r(f)$, 위상 지연 & 성공률, 닫는 순간 파지 오차, 접촉 상대 속도, 실패 유형 \\
+예상 & 느린 조건에서는 MPC가 같거나 나을 수 있다(이 오차를 직접 최소화하므로). 빠른 조건에서 비슷하거나 Ours가 약간 나음 & 차이는 주로 여기서 난다: 추종은 필요조건이고, 닫는 시점과 접촉이 성공을 가른다 \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{가장 싼 사전 확인: teacher 대 MPC (관문 1).} student를 만들기 전에 teacher와 (3), (3$^+$), (3R)을 같은 조건 격자에서 비교한다. 정보 원칙상 teacher는 MPC와 거의 같은 정보(예측기 출력, 잡음 섞인 드론·베이스 상태, 파지 후보)를 받고 이미지는 보지 않는다. 그래서 이 비교가 곧 “같은 정보에서 학습 제어 대 MPC”다.
+\begin{itemize}
+  \item teacher가 어려운 조건에서 앞서면: 그대로 진행한다.
+  \item 모든 조건에서 비슷하면: student에서 MPC를 크게 이기기 어렵다. 주장의 무게를 MPC가 정보를 잃는 조건(마커 끊김, 이미지)과 memory 쪽으로 옮기고, Ours-R(MPC 출발점)을 검토한다.
+  \item teacher가 뒤지면: 보상·curriculum과 sim 팔 모델(MPC와 같은 식별값인지)부터 점검한다.
+\end{itemize}
+같은 단계에서 teacher ablation(미래 유무, memory 유무, 드론 속도 유무)을 학습 곡선과 성공률로 보고, 효과가 없는 요소는 student 후보에서 뺀다.
+
+% ------------------------------------------------------------------
+\subsection{비교 방법 (피드백 2)}\label{sec:protocol}
+
+\paragraph{원칙.}
+\begin{enumerate}
+  \item \textbf{비교군 하나는 질문 하나에 답한다.} 바꾸는 부분 말고는 모두 같게 둔다(아래 공유 조건).
+  \item \textbf{비교군을 일부러 강하게 만든다.} 원 논문에 없던 1자유도 그리퍼 닫기를 붙일 때도 원 논문의 핵심 요소는 남기고, 그리퍼를 다루는 항을 더한다((3$^+$)). 강화했다는 사실을 논문에 밝힌다.
+  \item \textbf{튜닝 예산을 같게, 공개한다.} 비학습 방법(PID, MPC 계열)은 학습 조건 격자에서만 하이퍼파라미터(horizon, 가중치, $k$, $v_{\max}$, $\kappa$)를 정해진 횟수 탐색한다. 학습 방법은 같은 환경 step 예산과 seed 3개. 평가 조건은 튜닝에 쓰지 않는다.
+  \item \textbf{같은 에피소드로 짝짓는다.} 같은 seed로 베이스 운동, 드론 드리프트, 시작 자세, 랜덤화 값을 모든 방법에 똑같이 재생한다. 실물은 Stewart로 같은 궤적을 재생한다.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\small
+\caption{시스템 비교군 (본문 표 1의 후보). “닫기” 열의 R2는 공통 닫기 규칙(\S\ref{sec:compare})이다.}
+\label{tab:baselines}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.25cm}>{\raggedright\arraybackslash}p{3.5cm}>{\raggedright\arraybackslash}p{2.2cm}Y>{\raggedright\arraybackslash}p{1.15cm}@{}}
+\toprule
+칸 & 방법 & 닫기 & 답하는 질문 & 위치 \\
+\midrule
+(1) & 반응형 PID (현재 $\mathbf e^B$만) & R2 & 과제 난이도, 하한 & 본문 \\
+(1$'$) & 학습 반응형 (Catch It!식 상태 RL, 예측·이력 없음) & 학습 & 학습만으로 충분한가 & 본문 \\
+(3) & 예측 MPC + 그리퍼 규칙 (Woolfrey식) & R2 & MPC에 그리퍼를 규칙으로 붙이면 & 본문 \\
+(3$^+$) & 파지 인식 MPC (포획 시각·접촉 속도·yaw 항) & MPC가 결정 & \textbf{MPC로 그리퍼까지 제어}하면. 주 모델 기반 비교군 & 본문 \\
+(3R) & Residual MPC (Jeon식, MPC + MLP 잔차) & 잔차 정책이 학습 & 모델 기반 예측 + 일반 학습 보정으로 충분한가 & 본문 \\
+(S) & 정지 학습 + 행동 쪽 기구학 보정 (STDArm식) & R2 & 흔들림을 배우지 않고 기구학으로 보정하면 & 본문 \\
+9 & DQ-Net식 student (같은 teacher) & 학습 & 가장 가까운 학습 선행 연구 & 본문 \\
+7-R & DextrAH-G식 student (CNN + GRU) & 학습 & 흔한 이미지 student 구조 & 본문/부록 \\
+(4) & Xu식 신뢰도 계획 & R3 & 외부 방법 재현 & 부록 \\
+teacher & 정보 원칙의 teacher & 학습 & 상한, student 격차 & 본문 \\
+Ours & Ours-A 또는 Ours-C & 학습 & & 본문 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+(3R)의 닫기는 Ours처럼 잔차 정책의 Bernoulli 가지가 함께 배운다(중간 피드백 뒤 변경: 학습 + MPC 쪽에서 가장 강한 비교군으로 둠). R2로 닫는 (3R)은 선택 변형이다. 학습 쪽은 “teacher 없이 이미지로 바로 RL”(비대칭 critic)을 파이프라인 비교로 부록에 둔다.
+
+\paragraph{공유 조건.}\leavevmode\par\nopagebreak
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.2cm}Y@{}}
+\toprule
+항목 & 모든 방법에 같게 둘 것 \\
+\midrule
+측정 & 드론 추정(마커 + FK, 같은 잡음·지연·끊김 모델), 베이스 자세(L1 mocap 수준) \\
+예측기 & 같은 슬롯의 같은 예측기, 같은 예측 길이 $H$. 닫기 규칙의 $e(t+t_c)$도 같은 슬롯에서 \\
+주기와 하위 층 & 상위 25--30 Hz, 그 아래 125 Hz 저수준 위치 제어기와 안전 필터(sim과 실물 동일) \\
+팔 모델 & MPC 계열은 sim에 쓴 것과 같은 팔 식별값(지연·게인)을 모델에 넣는다 \\
+판정과 절차 & 같은 시간 제한, 같은 성공 판정(파지 유지), 같은 닫은 뒤 절차(추력 차단), 같은 시작 분포 \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{조건 격자 (sim).}\leavevmode\par\nopagebreak
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.0cm}Y>{\raggedright\arraybackslash}p{3.4cm}@{}}
+\toprule
+묶음 & 값 (초기안) & 쓰임 \\
+\midrule
+주 격자 & 베이스 주파수 \{0.2, 0.5, 1.0, 1.5, 2.0\} Hz $\times$ 진폭 \{작음, 중간, 큼\} (예: heave 3/6/10 cm와 roll·pitch 2/4/6$^\circ$ 조합) = 15칸. 학습 분포는 일부 칸(예: 1.5 Hz 이하)으로 정하고 나머지는 처음 보는 칸으로 표시 & 표 1, 성공 영역 경계 \\
+한 축 스윕 & 기준점(예: 1.0 Hz, 중간 진폭)에서 지연 \{0, 40, 80, 120\} ms, 마커 끊김 길이 \{0, 0.25, 0.5, 1.0\} s, 드론 드리프트 표준편차 \{1, 2, 4\} cm & 강건성 곡선 \\
+예측 오차 개입 & 예측 $e(\tau)$에 잡음·편향·배율(0.5--1.5$\times$)·지연(0--100 ms)을 수준별로 & 개입 곡선 \\
+처음 보는 운동 & 배와 비슷한 협대역 랜덤, 손으로 흔든 철판 기록 재생, Stewart 실측 재생 & 일반화 \\
+베이스 입력 수준 & L1(mocap 수준, 주 실험) 대 L2(IMU/AHRS 추정, 2차 실험)를 같은 격자에서. 두 student는 같은 teacher(베이스 잡음을 L2 수준까지 랜덤화)에서 증류 & IMU 추정 오차가 성공률을 얼마나 깎나 \\
+조용한 조건 & 정지 베이스 & 불필요한 움직임 점검 \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{시행 수와 통계 (검토용 계산).}
+\begin{itemize}
+  \item \textbf{sim}: 칸마다 256 에피소드(256 env 한 배치). 성공률 80\% 근처에서 95\% Wilson 구간 폭이 약 $\pm$5\%p, 50\%에서 약 $\pm$6\%p다. 같은 256 에피소드로 짝지은 정확 McNemar 검정은 10\%p 차이(어긋난 쌍 15\% 대 5\%)를 검출력 약 0.95로, 5\%p 차이를 약 0.5로 잡는다.
+  \item \textbf{학습 seed}: 학습 방법은 seed 3개를 각각 평가하고, seed 간 범위를 함께 적는다. 오차 막대가 seed 간인지 에피소드 간인지 캡션에 쓴다.
+  \item \textbf{여러 비교}: Ours 대 각 비교군의 검정은 Holm 보정. 연속 지표(닫는 순간 오차, 접촉 상대 속도, 포획 시간)는 중앙값·사분위와 짝지은 Wilcoxon 부호 순위 검정. 성공 영역 넓이는 에피소드 부트스트랩 구간.
+  \item \textbf{실물}: 조건·방법당 30회면 80\% 근처 구간이 약 $\pm$14\%p, 50회면 약 $\pm$11\%p다. 같은 Stewart 궤적으로 짝지으면 30회에서 30\%p 차이를 검출력 약 0.7, 50회에서 약 0.94로 잡는다(어긋난 쌍 비율 5\% 가정). 그래서 실물은 차이가 클 조건(빠른 흔들림, 마커 끊김) 2--3개 $\times$ 방법 3--4개 $\times$ 30--50회로 하고, 작은 차이는 sim으로 말한다.
+\end{itemize}
+
+\paragraph{진행 순서와 결정 관문.}\leavevmode\par\nopagebreak
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{g0}{0,0}{g}{2.8cm}{관문 0}{비교군 준비: (1), (3), (3$^+$) 구현·튜닝}
+\nd{g1}{3.3,0}{o,thick}{2.8cm}{관문 1}{teacher 대 (3), (3$^+$), (3R)}
+\nd{g2}{6.6,0}{o,thick}{2.8cm}{관문 2}{작은 student 예비 실험 $\to$ Ours 동결}
+\nd{g3}{9.9,0}{g}{2.8cm}{본 실험 (sim)}{표 1, 표 2, 스윕, 개입}
+\nd{g4}{13.2,0}{g}{2.8cm}{실물}{Stewart B $\to$ A $\to$ 철판}
+\draw[arr] (g0)--(g1); \draw[arr] (g1)--(g2); \draw[arr] (g2)--(g3); \draw[arr] (g3)--(g4);
+\end{tikzpicture}
+\caption{진행 순서. 주황색 굵은 상자가 다음 단계로 갈지 정하는 관문이다.}
+\label{fig:gates}
+\end{figure}
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.2cm}Y>{\raggedright\arraybackslash}p{4.4cm}@{}}
+\toprule
+단계 & 하는 일 & 넘어가는 조건 \\
+\midrule
+관문 0 & 비교군 구현과 튜닝. 느린 조건에서 비교군이 제대로 도는지 확인 & (3$^+$)가 느린 칸에서 높은 성공률을 낸다(약한 비교군을 이기는 것은 의미 없음) \\
+관문 1 & teacher 학습 뒤 teacher 대 MPC 계열, teacher ablation & 어려운 칸에서 teacher가 앞서거나, 아니면 주장 조정(위) \\
+관문 2 & 짧은 student 학습: 1, 1+M, 2-R(+M), 3(+M), 7, 9 & Ours-A/C와 미래 표현을 정하고 \textbf{동결}. 이후 구조를 바꾸지 않음 \\
+본 실험 & 표 1, 표 2, 강건성 곡선, 개입 실험 & 모든 칸 256 에피소드, seed 3 \\
+실물 & Stewart 방식 B(가짜 드론) $\to$ 방식 A(실제 드론) $\to$ 손으로 흔드는 철판(이중맹검) & Ours, (3$^+$), (3R) 또는 가장 강한 학습 비교군 \\
+\bottomrule
+\end{tabularx}
+규모 예(검토용 계산): 표 1의 학습 비교군 5개((1$'$), (3R), (S), 9, 7-R) + 표 2 ablation 7개 + Ours = 13개 $\times$ seed 3 = 학습 39회. student 쪽(9, 7-R, ablation)은 teacher를 공유하고, (S)만 정지 베이스용 teacher·student를 따로 학습한다.
+
+\paragraph{본문 표·그림 배치.}\leavevmode\par\nopagebreak
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}Y@{}}
+\toprule
+위치 & 내용 \\
+\midrule
+표 1 (시스템 비교) & 행 = 표 \ref{tab:baselines}의 방법. 열 = 조건 묶음(느림·규칙 / 빠름 / 처음 보는 운동 / 마커 끊김)의 성공률[구간], 성공 영역 넓이, 닫는 순간 파지 오차 중앙값 \\
+표 2 (ablation) & Ours에서 하나씩 뺀다: $-$M, M 대신 10-rule, $-$미래(= 1+M), 미래 주입 바꾸기(A$\leftrightarrow$C), 미래 표현 바꾸기($e(\tau)\leftrightarrow$ 베이스 미래), $-$상태 조건(고정 query, 후보 6형), $-$이미지(후보 8 + M). 열에 teacher–student 격차 \\
+표 3 (입력 수준) & L1 대 L2: Ours, (3$^+$), (3R)의 조건 묶음별 성공률과 하락 폭. L2의 베이스 추정 오차(mocap 기준)를 함께 적는다 \\
+그림 & 성공 영역 경계(주파수$\times$진폭, 방법별 겹침), 예측 오차 개입 곡선, 지연·마커 끊김 스윕, 추종 시험 $r(f)$, 대표 에피소드(거리 시계열 + 닫는 순간 + attention profile + 후보 가중치 $\alpha$), 닫는 순간 탄착군 \\
+부록 & 후보 4, 5, 9$'$, 11, 7-F, (4), 예측기 교체 강건성, 파이프라인 변형(teacher 없이 RL, 두 단계 학습), 닫기 2$\times$2, (1$^+$), 이미지 토큰 격자 수, 입력 표현 축(Ours 대 Ours-raw), L1 대 L2 베이스 입력의 세부 \\
+\bottomrule
+\end{tabularx}
+
+% ------------------------------------------------------------------
+\subsection{우세를 보일 지표 (피드백 3)}\label{sec:metrics}
+지표가 많으면 원하는 것만 골라 보고한다는 의심을 받는다. 그래서 위계를 정하고, 지표마다 “Ours가 앞설 조건”을 실험 전에 적어 둔다.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.9cm}>{\raggedright\arraybackslash}p{3.3cm}Y>{\raggedright\arraybackslash}p{2.6cm}@{}}
+\toprule
+층 & 지표 & 정의 & 보이는 것 \\
+\midrule
+주 지표 & 파지 성공률 & 성공 = 파지 확인(그리퍼 각도가 드론을 쥔 범위에서 $N$ s 유지, 접촉 센서 없이 sim·실물이 같은 신호) + 파지 유지(닫은 뒤 $T_{\text{hold}}$, 초기 1 s 동안 베이스가 계속 흔들리는 가운데 드론이 그리퍼 안에서 안정, 실물은 mocap) + 충돌·안전 정지 없음 + 시간 제한 안(v2 구조의 단계 6--7). 지금은 한 번 시도이고, 복구를 넣으면 첫 시도 성공률과 제한 시간 내 성공률을 따로 낸다. 조건별, 95\% Wilson 구간 & 잘 잡는가 \\
+ & 성공 영역 넓이 $A_{80}$, 한계 주파수 $f_{50}$ & 주파수$\times$진폭 격자에서 성공률 80\% 이상인 칸의 비율(또는 보간한 넓이). 진폭별로 성공률이 50\% 아래로 떨어지는 주파수 & 어디까지 버티나 (대표 숫자 하나) \\
+파지 품질 & 닫는 순간 파지 오차 & 닫힘이 끝날 때 드론 파지점과 그리퍼 중심의 거리. 시행마다 점으로 그린 탄착군 & 더 정확히 잡는가 \\
+ & 접촉 상대 속도 & 손가락이 드론에 닿는 순간 그리퍼–드론 상대 속도 & 더 부드럽게 잡는가 \\
+ & 파지 후 변위 & 닫은 뒤 $T_{\text{hold}}$ 동안 그리퍼 좌표계에서 드론 파지점이 움직인 거리(“미끄러짐”을 측정값으로) & 단단히 잡았는가 \\
+ & (yaw를 쓰면) 정렬 오차 & 닫는 순간 닫힘 축과 드론을 잡을 축의 각 & \\
+추종 & 오차 RMS·최대, $r(f)$, 위상 지연 & 층 1 추종 시험(\S\ref{sec:vsmpc}). $r$ = 실제 손끝 오차 RMS $\div$ 관절을 굳혔을 때의 손끝 오차 RMS & 손끝이 원하는 위치로 가는가 \\
+강건성 곡선 & 예측 오차 개입, 지연, 마커 끊김, 처음 보는 운동 & 오차·지연·끊김을 키울 때의 성공률 곡선과 그 아래 넓이. 처음 보는 운동은 학습 분포 대비 성공률 하락 폭 & 조건이 나빠질 때 덜 무너지는가 \\
+효율·실용 & 포획 시간, 실패 유형, 관절 속도·가속도, 안전 필터 개입률, 추론 지연·FLOPs & 포획 시간은 성공 에피소드 중앙값과 실패를 포함한 누적 곡선. 실패 유형 = 일찍 닫음 / 늦게 닫음 / 충돌 / 시간 초과 / 닫은 뒤 놓침 / 안전 정지 & 실물에 맞는가, 왜 실패하나 \\
+분석 & attention map, 후보 가중치 $\alpha$, trajectory attention profile, 그림자 MPC & 검증 방법 절 & 우세의 이유 설명 (우세 주장의 근거로는 안 씀) \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{실험 전 예상 (사후 해석 방지).}\leavevmode\par\nopagebreak
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}YY>{\raggedright\arraybackslash}p{3.4cm}@{}}
+\toprule
+지표 & Ours가 앞설 것으로 보는 조건 & 비슷할 것으로 보는 조건 & 근거 \\
+\midrule
+파지 성공률 & 빠른·불규칙한 베이스, 큰 지연, 마커 끊김 & 느리고 규칙적인 베이스 & 가설 표 \\
+$A_{80}$, $f_{50}$ & 높은 주파수 쪽 경계가 밀려남 & 낮은 주파수 쪽 경계 & 같음 \\
+닫는 순간 오차, 접촉 속도 & (3)·(S)보다 대부분 조건에서 작음. (3$^+$)·(3R)보다는 빠른 조건에서 작음 & 느린 조건의 (3$^+$) & 닫는 시점과 접촉 결과를 학습 \\
+파지 후 변위 & 빠른 조건 & 느린 조건 & 중심 맞춤, 부드러운 접촉, 좋은 후보 선택 \\
+추종 오차, $r(f)$ & 빠른 조건에서 비슷하거나 약간 작음 & 느린 조건에서는 MPC가 같거나 나을 수 있음 & MPC는 이 오차를 직접 최소화 \\
+개입 곡선 & 오차가 클수록 하락이 완만 & 오차 0 근처 & 예측을 덜 믿는 능력 \\
+포획 시간 & 우열을 주장하지 않음 & & 흔들림의 좋은 순간을 기다리면 시간이 길어질 수 있음. 성공률과 같이 해석 \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{대표 숫자 (초록·서론용).} 다음 네 숫자를 미리 정한다. (1) 빠른 흔들림(1 Hz 이상) 칸에서 (3$^+$)·(3R) 대비 성공률 차이(\%p), (2) 성공 영역 넓이 비, (3) 닫는 순간 파지 오차 중앙값 감소율, (4) 예측 오차를 일정 수준 넣었을 때의 성공률 유지. 실물은 방법별 성공률[구간]을 같은 조건에서 나란히 적는다.
+
+\paragraph{보고 규칙.} 비교군 수치는 다른 논문에서 가져오지 않고 같은 조건에서 직접 돌린다. 우세가 없는 조건도 표에서 빼지 않는다. 비교군 튜닝 과정(탐색 범위, 시도 수)을 부록에 적는다. 결과 보고의 나머지 형식(재시도 규칙, 조건별 고정 에피소드 수, 신호 그림 등)은 비교 실험 절의 결과 보고를 따른다.
+
+% ------------------------------------------------------------------
+\subsection{관련 연구 비교}\label{sec:related}
+리뷰한 논문을 한 표로 모았다(상세는 논문별 리뷰 문서). 마지막 열은 서론·관련 연구에서 쓸 차이와, 비교군으로 쓰는 경우 그 칸이다.
+
+{\footnotesize
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.0cm}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{1.7cm}>{\raggedright\arraybackslash}p{2.0cm}>{\raggedright\arraybackslash}p{2.9cm}Y@{}}
+\toprule
+논문 & 문제와 베이스 & 잡는 방식 & 미래 예측 & 방법 & 우리와 차이 (비교군) \\
+\midrule
+Woolfrey 2021 (T-RO) & 움직이는 플랫폼 위 팔의 손끝 자세 유지·추종 & 잡지 않음 & 베이스 자세 AR & 예측 MPC & 잡기·닫는 시점 없음, 학습 없음 ((3)) \\
+Xu 2024a (T-RO) & 떠 있는 베이스 위 팔의 공중 정지 물체 포획(드론 회수) & 전자석 & 물체 상대 위치 WN + 신뢰도 & 신뢰도 게이트 + 포획점 최적화, 개루프 실행 & 오차를 흡수하는 장치, 개루프 ((4)) \\
+Xu 2024b (Ocean Eng.) & USV 위 팔로 여러 UAV 착륙 보조 & 자석 + 줄 & 없음 & 예측 없는 제어 + 적응 추정기, 야외 mocap & 관대한 장치, 예측·학습 없음 \\
+Wu 2025 (arXiv) & 파도 위 드론 회수 & 자석 캐처 & 상대 위치 직접 예측 & 학습형 필터(KalmanNet++) + RHMPC & 관대한 장치, 필터만 학습 \\
+Li \& Cai 2025 (RA-L) & 수면 위 팔의 물체 파지 & 그리퍼(가까우면 닫음) & 없음 & 수정 visual servo + 결합 보상, Stewart HIL & 예측 없음, 단순한 닫기 규칙 ((2)) \\
+Nader 2024 (IFAC) & USV 위 팔의 정지 물체 집기 & 위에서 집기 & 없음 & SAC, 참값 상태 & sim만, 느린 파도 ((S)의 선례) \\
+STDArm 2025 (RSS) & 흔들리는 베이스 위 시각 운동 정책 & 정책 그대로 & 베이스 자세 LSTM·GRU & 정지 데이터 학습 + 행동 쪽 안정화기 & 흔들림을 학습하지 않음 ((S)) \\
+Kim 2026 (arXiv) & 베이스 흔들림 외란 보상 & 잡지 않음 & 외란 관측기 & NMPC + DOB + 잔차 RL, 안정성 경계 & 추종 과제, 잡기 없음 \\
+Catch It! 2025 (ICRA) & 이동 베이스 + 다지 손, 던진 물체 잡기 & 다지 손 & 없음 & 상태 기반 2단계 PPO & 베이스는 정책이 움직임(외란 아님), teacher-student 없음 ((1$'$)) \\
+DQ-Net 2026 (AAAI) & 다리 달린 팔로 움직이는 물체 잡기 & 그리퍼 & 없음(프레임 이력) & teacher-student, 파지 후보 모듈은 teacher만 & 파지 후보가 student에 없음 (후보 9) \\
+DextrAH-G 2024 (CoRL) & 고정 베이스 팔–손 파지 & 다지 손 & 없음 & teacher-student, geometric fabrics & 베이스 고정, 정지 물체 (7-R) \\
+Ma 2022 (RA-L) & 다리 달린 모바일 매니퓰레이터 & 해당 없음 & 미래 렌치(자기 계획) & RL 다리 + MPC 팔 & 미래가 자기 계획이라 정확함 (2-R의 출처) \\
+Jeon 2026 (T-RO) & 다리 보행 & 해당 없음 & MPC & GPU MPC + 잔차 RL & (3R)의 출처 \\
+He 2025 (Sci.\ Robot.) & 다리 보행, 지형 & 해당 없음 & 없음 & 상태 query–지도 cross attention & 우리 구조의 출발점 \\
+\textbf{Ours} & 흔들리는 베이스 위 팔로 호버링 드론 몸체 파지 & 1자유도 그리퍼, 닫기 학습 & 예측기 슬롯(분해 예측) & teacher-student, 상태 query가 이미지·파지 후보·예측 미래에서 고름 & \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{서론에 쓸 빈자리.} (1) 드론 회수 연구(Xu 2024a·b, Wu 2025)는 전자석·자석·줄로 오차를 흡수해 1자유도 그리퍼의 닫는 시점 문제를 다루지 않았다. (2) 흔들리는 베이스 위 조작 연구(Woolfrey, STDArm, Kim)는 추종·보정이 중심이고 잡기를 학습하지 않았다. (3) 동적 파지 학습(Catch It!, DQ-Net)은 베이스 흔들림이 외란이 아니거나, 파지 후보가 student까지 가지 않았다.
+
+% ------------------------------------------------------------------
+\subsection{논문 구성안 (IROS 2027)}\label{sec:outline}
+투고 규칙은 IROS 2026 공식 Call for Papers를 기준으로 준비하고, IROS 2027 Call for Papers가 나오면 같은 항목을 대조한다.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.4cm}Y@{}}
+\toprule
+항목 & 내용 \\
+\midrule
+분량 & 최대 8쪽(US letter), 참고문헌·부록 포함. 추가 쪽 구매 없음(예전 6 + 2 방식 폐지) \\
+양식 & IEEE 2단 학회 양식. LaTeX는 PaperPlaza의 ieeeconf 클래스(\texttt{root.tex}, \texttt{\textbackslash documentclass[letterpaper, 10 pt, conference]\{ieeeconf\}}) \\
+파일 & PDF 6 MB 이하, PaperPlaza로 투고. 글꼴은 Type 1(Type 3 비트맵 글꼴은 그림 안의 글꼴까지 피함) \\
+심사 & 이중 익명. PDF에서 저자 이름·소속을 지운다(LaTeX는 censor 패키지 권장). IEEE RAS의 이중 익명 규칙을 따른다(자기 인용은 3인칭, 동영상·그림에도 소속이 드러나지 않게) \\
+동영상 & 선택 첨부. 길이·크기 제한은 그 해 규정을 따른다 \\
+투고 기한 & 2027.03.01 \\
+LaTeX 파일 & 같은 ieeeconf 양식으로 두 벌을 둔다. \texttt{IROS2027\_blank}: 내용 없이 양식만. \texttt{IROS2027\_draft}: 이 절의 분량 배분대로 절·그림·표 자리와 TODO, 회색 채움 글을 넣은 초안(8쪽) \\
+\bottomrule
+\end{tabularx}
+}
+
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.4cm}Y>{\raggedright\arraybackslash}p{1.1cm}>{\raggedright\arraybackslash}p{4.0cm}@{}}
+\toprule
+절 & 내용 & 분량 & 그림·표 \\
+\midrule
+I. 서론 & 문제, 어려움 세 가지(베이스 흔들림, 1자유도 그리퍼의 닫는 시점, 마커 끊김), 기존 회수 연구의 관대한 장치, 기여 C1--C4 & 0.75쪽 & 그림 1: 흔들리는 베이스 위 실물 RB10이 SPRY+를 잡는 장면 + attention 지도 \\
+II. 관련 연구 & 움직이는 베이스 위 조작 / 동적 파지 학습 / attention과 미래 정보를 받는 정책 & 0.5쪽 & \\
+III. 문제 설정 & 좌표계와 드론 추정 $\mathbf e^B$, 입력 수준 L1·L2, 성공 정의(파지 확인 + 유지), 한 에피소드의 흐름 & 0.5쪽 & \\
+IV. 방법 & A. teacher(정보 원칙, 보상, curriculum), B. student(Ours 구조, 예측기 슬롯, 파지 후보 memory), C. 증류와 미세조정, D. 안전 층 & 2쪽 & 그림 2: Ours 구조 \\
+V. 실험 & 설정(sim 조건 격자, 비교군, 장비 두 조합), 시스템 비교, 성공 영역, 예측 오차 개입, ablation, L1 대 L2와 장비 교체, 실물 & 2.75쪽 & 표 I(시스템 비교), 그림 3(성공 영역 경계), 그림 4(예측 오차 개입 곡선), 표 II(ablation), 표 III(L1 대 L2 $	imes$ 1단계·2단계 장비), 그림 5(실물 연속 장면 + attention), 표 IV(실물 성공률) \\
+VI. 결론 & 한계(정해진 운동의 플랫폼이라 팔 반작용이 베이스로 돌아가지 않음, L1의 mocap 의존)와 다음 단계 & 0.25쪽 & \\
+참고문헌 & & 약 0.75쪽 & \\
+\bottomrule
+\end{tabularx}
+}
+동영상 첨부를 함께 준비한다(실물 시행, 실패 사례, attention 지도).
+
+
+\clearpage
+\section{설계 원칙과 student 입력}
+
+\subsection{설계 원칙과 이름 규칙}
+\begin{itemize}
+  \item \textbf{원칙}: cross attention은 상태에 따라 골라야 할 \emph{후보들의 집합}이 있을 때 유용하다. query = “지금 나는 어떤 상태인가”, K/V = 후보들, 각 토큰 = “무엇 + 어디(또는 언제)”.
+  \item \textbf{이름 규칙}: “query 출처–K/V 내용 cross attention”.
+  \begin{itemize}
+    \item 상태–이미지 cross attention (state-conditioned visual cross-attention)
+    \item 상태–베이스 궤적 cross attention (state-conditioned base-trajectory cross-attention)
+    \item 상태–이미지·궤적 통합 cross attention (state-conditioned joint visual–trajectory cross-attention)
+    \item 고정 query–이미지 cross attention (learned-query visual attention pooling)
+    \item 시각화: visual attention map(이미지 위 2D 지도), trajectory attention profile(시간축 위 1D 곡선)
+  \end{itemize}
+  \item \textbf{표기 규칙}: $[a\,;\,b]$ = 특징(열) 방향 concat(벡터가 길어짐). 토큰 개수를 늘리는 경우는 “행 방향 이어 붙이기”라고 따로 쓴다.
+  \item \textbf{그림 색 규칙}: 회색 = 후보 1과 같은 부분(이미지 경로, attention, MLP, 출력), 보라색 = 상태와 query 경로, 주황색 = 그 후보에서 추가·변경된 부분, 점선 상자 = 시각화용(학습에 안 씀), 보라색 굵은 선 = 원래 상태 입력을 MLP에 바로 넣는 연결.
+\end{itemize}
+
+\subsection{Query 구성 (모든 후보 공통)}
+\begin{tabularx}{\textwidth}{@{}p{3.2cm}p{4.3cm}Y@{}}
+\toprule
+묶음 & 항목 & 넣는 이유 \\
+\midrule
+팔 (현재) & 관절 위치·속도, EE 위치·자세 & 팔의 상태. EE 자세는 손목 카메라 자세이기도 해서 이미지의 “어디”를 행동 좌표계로 해석하는 데 필요 \\
+그리퍼 (현재) & 열림 정도 또는 열림/닫힘 & 잡기 전인지 잡는 중인지 \\
+직전 행동 & $a_{t-1}$ & 행동의 연속성 \\
+베이스 (현재) & 자세(중력 방향)·각속도. L1(주 실험)은 mocap 수준 자세라 위치·선속도까지, L2(2차 실험)는 IMU/AHRS 추정 & 베이스가 지금 얼마나 기울고 흔들리는지 \\
+이력 요약 & 팔·베이스·드론 최근 기록 & 주기적 베이스 운동, drift, 지연 보정 (He 2025와 다른 점) \\
+드론 추정 & TCP 기준 오차 $\mathbf{e}^B$, 상대 속도, 유효 여부, 경과 시간 (\S\ref{sec:drone}) & “대략 저기에 목표가 있다” (He 2025의 속도 명령과 비슷한 역할) \\
+\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+  \item \textbf{이력 요약 방식}: 기본값은 1D CNN(고정 창, 유효 여부 채널 포함). GRU는 숨은 상태를 PPO와 DAgger에서 이어 가야 해서 번거롭고, 시간축 self-attention은 창이 길거나 빠진 값(마커 끊김)이 많을 때 유리하다. 셋의 비교는 우선순위 낮은 ablation. 어떤 방식이든 \emph{모든 후보에서 똑같이} 둔다.
+  \item \textbf{query는 하나로 합친다}: 어디를 볼지는 팔과 베이스 상태가 함께 정한다. 전체 상태를 넣어도 $W_Q$가 필요한 부분만 쓰도록 학습할 수 있어 손으로 나누는 것보다 일반적이다. “같은 입력, 출력 head별로 query 분리”는 ablation으로.
+  \item \textbf{정규화}: 크기가 다른 값이 섞이니 관측 정규화 또는 LayerNorm 후 Linear.
+  \item 이력 버퍼 $N$(예측기 입력), 궤적 토큰의 과거 $P$, 예측 길이 $H$는 서로 다른 값이다. $P\le N$이고 같은 베이스 자세 버퍼(L1 mocap 수준 / L2 IMU·AHRS)에서 꺼낸다.
+\end{itemize}
+
+\subsection{드론 추정 항목의 정의 (DQ-Net 리뷰 중 추가)}\label{sec:drone}
+Query의 “드론 추정”을 \textbf{팔 베이스 좌표계에서 본 TCP 기준 오차}로 정한다. 손목 카메라와 TCP가 모두 팔(손목 링크 L6)에 붙어 있으므로 관절 엔코더와 FK만으로 계산되고, \textbf{베이스 자세 추정은 필요 없다}.
+\[
+  \mathbf{p}^{B}_{\text{drone}} = T_{B\leftarrow L6}(\mathbf{q})\, T_{L6\leftarrow C}\, T_{C\leftarrow M}\, \mathbf{p}^{M}_{\text{grasp}},\qquad
+  \mathbf{p}^{B}_{\text{TCP}} = T_{B\leftarrow L6}(\mathbf{q})\, \mathbf{p}^{L6}_{\text{TCP}},\qquad
+  \mathbf{e}^{B} = \mathbf{p}^{B}_{\text{drone}} - \mathbf{p}^{B}_{\text{TCP}}
+\]
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{d1}{0,0}{g}{3.6cm}{손목 카메라 이미지}{촬영 시각 $t_{img}$}
+\nd{d2}{0,-1.5}{o}{3.6cm}{ArUco 검출 + PnP}{$T_{C\leftarrow M}$, 실패하면 유효 여부 0}
+\nd{d3}{0,-3.0}{g}{3.6cm}{파지점 오프셋}{$\mathbf{p}^{M}_{\text{grasp}}$ (고정)}
+\nd{d4}{0,-4.5}{g}{3.6cm}{카메라 외부 파라미터}{$T_{L6\leftarrow C}$ (고정)}
+\nd{r1}{6.2,0}{p}{3.6cm}{팔 관절각 $\mathbf{q}(t_{img})$}{엔코더, 촬영 시각에 맞춤}
+\nd{r2}{6.2,-1.5}{p}{3.6cm}{FK}{$T_{B\leftarrow L6}(\mathbf{q})$}
+\nd{r3}{6.2,-4.5}{p}{3.6cm}{TCP 위치}{$\mathbf{p}^{B}_{\text{TCP}}=T_{B\leftarrow L6}\,\mathbf{p}^{L6}_{\text{TCP}}$}
+\nd{m1}{3.0,-6.3}{o,thick}{5.6cm}{드론 파지점 (팔 베이스 기준)}{$\mathbf{p}^{B}_{\text{drone}}=T_{B\leftarrow L6}\,T_{L6\leftarrow C}\,T_{C\leftarrow M}\,\mathbf{p}^{M}_{\text{grasp}}$}
+\nd{er}{3.0,-8.0}{o,thick}{5.0cm}{TCP 기준 오차}{$\mathbf{e}^{B}=\mathbf{p}^{B}_{\text{drone}}-\mathbf{p}^{B}_{\text{TCP}}$}
+\nd{ou}{3.0,-9.7}{p}{6.4cm}{드론 추정 (query 입력, 8차원)}{$[\,\mathbf{e}^{B}\;3\,;\ \text{상대 속도}\;3\,;\ \text{유효 여부}\;1\,;\ \text{경과 시간}\;1\,]$}
+\nd{im}{9.2,-8.0}{v}{2.8cm}{베이스 자세 (선택)}{L1 mocap / L2 IMU, 중력 기준 표현·지연 보정}
+\draw[arr] (d1)--(d2); \draw[arr] (d2)--(d3); \draw[arr] (d3)--(d4);
+\draw[arr] (r1)--(r2); \draw[arr] (r2)--(r3);
+\draw[arr] (d4.south) -- ++(0,-0.35) -| ([xshift=-1.6cm]m1.north);
+\draw[arr] (r2.west) -| ([xshift=1.0cm]m1.north);
+\draw[arr] (r3.south) |- (er.east);
+\draw[arr] (m1)--(er); \draw[arr] (er)--(ou);
+\draw[darr] (im.south) |- ([yshift=-0.25cm]er.east);
+\end{tikzpicture}
+\caption{드론 추정 항목의 계산 흐름. 주황색은 마커에서 오는 값, 보라색은 로봇 상태에서 오는 값이다. 점선 베이스 자세는 오차를 중력 기준으로 바꾸거나 지연을 보정할 때만 쓴다.}
+\end{figure}
+
+\begin{tabularx}{\textwidth}{@{}p{3.2cm}p{1.0cm}Y@{}}
+\toprule
+항목 & 차원 & 설명 \\
+\midrule
+$\mathbf{e}^{B}$ & 3 & 팔 베이스 좌표계에서 TCP $\to$ 드론 파지점 \\
+상대 속도 & 3 & $\mathbf{e}^{B}$의 시간 변화(필터로 추정). 베이스 좌표계에서 미분하므로 베이스 회전에 의한 겉보기 속도($-\boldsymbol{\omega}\times\mathbf{r}$)가 자동으로 들어간다(DQ-Net 코드는 선속도 차만 써서 이 항이 빠짐) \\
+유효 여부 & 1 & 이번 프레임에서 마커가 검출됐는지 \\
+경과 시간 & 1 & 마지막으로 검출된 뒤 지난 시간. 끊기면 마지막 값을 유지하고 이 값이 커진다 \\
+\bottomrule
+\end{tabularx}
+
+\vspace{4pt}
+\begin{tabularx}{\textwidth}{@{}p{4.4cm}p{4.6cm}Y@{}}
+\toprule
+오차를 표현하는 좌표계 & 필요한 것 & 베이스 자세 추정 \\
+\midrule
+TCP(또는 카메라) 기준 & 고정 변환만 & 불필요 \\
+팔 베이스 기준 (\textbf{기본값}) & + 관절각 FK & 불필요 \\
+중력 정렬 / 월드 기준 & + 베이스 자세(L1 mocap 수준 / L2 IMU), 경우에 따라 위치 & 필요 \\
+\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+  \item \textbf{베이스 자세가 쓰이는 곳}: (1) 중력·월드 기준으로 보면 거의 정지한 드론과 흔들리는 베이스의 움직임을 나눌 수 있다. (2) 이미지 처리 지연 동안의 베이스 운동을 베이스 자세 기록(L1 mocap, L2 IMU)으로 반영해 현재 시점 오차로 보정한다. (3) 후보 2의 베이스 미래 예측과 묶으면 미래 오차도 예측할 수 있다.
+  \item \textbf{시간 맞추기}: FK에는 현재가 아니라 \textbf{이미지를 찍은 순간의 관절각}을 쓴다.
+  \item \textbf{PnP 오차}: 작은 마커는 광축(깊이) 방향 오차가 크고 자세가 뒤집히는 모호성이 있다. 시뮬레이션에서는 거리·각도에 따른 잡음, 끊김 확률, 지연을 가진 측정 모델로 흉내 낸다.
+  \item \textbf{teacher와 student}: teacher는 같은 정의의 시뮬레이터 참값, student는 마커 추정값을 받는다. “같은 의미, 다른 품질”이라 distillation 격차를 줄인다. DQ-Net은 student가 물체 위치를 직접 받지 못해 격차가 컸다(Level 4에서 teacher 74.3\% $\to$ student 41.0\%).
+  \item \textbf{후보와의 관계}: 새 후보가 아니라 모든 후보(1$\sim$10)에 공통인 query 항목의 정의다. 후보 8은 이 값만으로 드론 정보를 받는다. 후보 1과 함께 쓰면 마커가 보일 때는 $\mathbf{e}^{B}$가 주 정보가 되고, 끊기면 attention이 이미지에서 드론을 찾는다. 추가 ablation: “드론 추정 입력 있음/없음”.
+  \item EE 위치와 마커 위치를 따로 넣어도 정책이 차이를 계산할 수는 있지만, 같은 좌표계의 차이를 직접 주면 학습이 쉽다. DQ-Net teacher도 물체, 손끝, 손끝 목표를 모두 팔 베이스 기준으로 맞춰 넣는다.
+  \item \textbf{미래 예측을 붙일 때 (Xu 2024 리뷰 중 추가)}: 자기회귀 예측의 대상은 $\mathbf{e}^{B}$가 아니라 $\mathbf{p}^{B}_{\text{drone}}$이다. $\mathbf{e}^{B}$에는 정책이 움직인 팔(TCP)이 섞여 있어 “과거 $\to$ 미래” 패턴이 정책 행동에 따라 바뀐다. 드론 위치를 예측한 뒤 $e(\tau)=\hat{\mathbf{p}}^{B}_{\text{drone}}(t+\tau)-\mathbf{p}^{B}_{\text{TCP}}(t)$로 바꾼다(\S\ref{sec:etau}). Woolfrey 2021 리뷰 중 보강: 기본은 베이스와 드론 월드 위치를 따로 예측해 합치는 분해 예측이고, 이 오차를 쓰는 변형이 후보 2e, 3e다.
+  \item \textbf{상대 자세 (확인 필요, Xu 2024 리뷰 중 추가)}: 8차원에 상대 자세가 없다. 1자유도 그리퍼는 닫힘 방향을 드론 yaw에 맞춰야 하므로 상대 yaw를 명시적으로 넣을지 정한다. 지금은 이미지 토큰과 후보 10의 파지 자세(grasp library)에 기대고 있다. 참고: Xu 2024는 전자석이라 위치 3차원만, DQ-Net teacher는 물체 rpy와 파지 자세를 넣었다. 정렬은 보상으로도 줄 수 있다(Catch It! 리뷰 중 추가): Catch It!의 방향항(손바닥 법선 vs 물체 속도) 대신 그리퍼 닫힘 축 vs 드론을 잡을 축.
+\end{itemize}
+
+\subsection{이미지 토큰의 위치 표현 A$\sim$E}\label{sec:pos}
+\begin{tabularx}{\textwidth}{@{}lp{4.6cm}cY@{}}
+\toprule
+ & 표현 & $k$ & 특징 \\
+\midrule
+A & 정규화한 픽셀 좌표 $(u,v)$ & 2 & 가장 단순. 거리 정보 없음. 카메라 기준이라 팔이 움직이면 같은 픽셀의 실제 방향이 바뀜. \textbf{시작점} \\
+B & 3D 점 $(x,y,z)$: depth를 역투영해 베이스 기준으로 & 3 & He 2025의 xyz와 가장 비슷. 너무 가까운 거리나 얇은 구조(프로펠러, 프레임)에서 depth가 빔 \\
+C & 베이스 기준 카메라 광선 (단위 벡터) & 3 & depth 없이 항상 계산. 팔 움직임과 무관한 방향. 거리 없음. EE 기준 광선은 $(u,v)$와 정보량이 거의 같아 제외 \\
+D & [베이스 기준 광선 3, depth 1, 유효 여부 1] & 5 & depth가 비면 유효 여부가 0이 돼서 정책이 그 값을 믿지 않도록 학습 \\
+E (선택) & 위 표현 + 마커 기준 상대 위치 $(\Delta u,\Delta v,$ 유효 여부$)$ & +3 & 드론 근처를 찾기 쉬움. 마커 의존이 커질 수 있음 \\
+\bottomrule
+\end{tabularx}
+
+진행 순서: A로 시작 $\to$ depth 품질에 따라 B 또는 D $\to$ 원하면 E. 거리 정보가 없는 A, C는 query의 마커 추정값으로 보완한다.
+
+\textbf{마커 값 자체를 모든 토큰에 붙이면 효과가 없다.} 모든 토큰에 같은 값 $m$을 더하면 점수가 $q\cdot x_iW_K+q\cdot mW_K$가 되고, 두 번째 항은 모든 토큰에 같아 softmax에서 사라진다. 그래서 E처럼 토큰마다 다른 값(마커 위치까지의 차이)으로 바꿔야 의미가 생긴다.
+
+\textbf{depth의 한계}: 최소·최대 측정 거리, 얇거나 빠른 물체(도는 프로펠러), 반사·검은 표면, 햇빛에서 값이 빈다. 정확한 범위는 카메라 데이터시트로 확인. Isaac Sim의 depth는 완벽하니, 최소·최대 거리 잘라내기, 구멍, 노이즈를 일부러 넣어야 한다.
+
+\subsection{입력 표현 축과 기하 bias (선택, DQ-Net 리뷰 중 제안)}\label{sec:inputrep}
+막연한 원래 값 대신 기구학으로 계산한 값(같은 좌표계의 차이, FK, 좌표 변환)을 넣으면 네트워크가 FK·좌표 변환·빼기를 다시 배우지 않아도 되고, key에 “가까움·정렬”이 직접 들어가 attention 가중치의 해석도 쉬워진다. 물리량이라 sim2real에도 유리하다(\S\ref{sec:etau}의 원칙과 같음).
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.8cm}Y@{}}
+\toprule
+위치 & 기구학 계산값 \\
+\midrule
+query & TCP 기준 드론 오차 $\mathbf e^B$, 상대 속도(\S\ref{sec:drone}), (선택) 닫힘 방향과 드론 yaw의 정렬각 \\
+후보 토큰 & 후보별 오차 $e_i$, DLS 한 번으로 푼 필요 관절 변화량 크기, 관절 한계 여유, manipulability \\
+이미지 토큰 & 카메라 파라미터 + FK로 각 칸을 베이스 기준 광선이나 3D 점으로(위치 표현 A$\sim$E) \\
+궤적 토큰 & 미래 오차 $e(\tau)$(베이스 예측 + FK) \\
+attention 점수 (선택) & 기하 bias: $\text{score}_i \mathrel{+}= -\beta\lVert e_i\rVert^2$, $\beta$는 학습하고 작게 시작 \\
+\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+  \item \textbf{새 후보 번호가 아니라 “입력 표현” 축}이다: Ours(기구학 계산값) 대 Ours-raw(원래 값: EE 자세와 마커 위치를 따로). “엔지니어링 아니냐”는 지적에 대비해 성공률과 학습 곡선으로 비교한다(부록).
+  \item 주의: 계산값은 마커·hand-eye 캘리브레이션·FK 오차를 물려받으므로 학습 때 잡음을 넣고 원래 값도 query에 함께 둔다. 기하 bias가 강하면 멀지만 더 좋은 파지 후보를 무시할 수 있어 $\beta$를 작게 시작한다.
+\end{itemize}
+
+
+\clearpage
+\section{Student 정책 후보}
+
+\subsection{Student 정책 후보 1$\sim$10}\label{sec:cand}
+\enlargethispage{2\baselineskip}
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.2cm} >{\raggedright\arraybackslash}p{5.6cm} Y >{\raggedright\arraybackslash}p{3.0cm}@{}}
+\toprule
+후보 & 구조 & 답하는 질문 & 우선순위 \\
+\midrule
+1 & 상태–이미지 cross attention (주 구조의 바탕) & 주 구조 & 필수 \\
+2 & 1 + 베이스 예측 미래를 query에 이어 붙임 & 미래 정보가 도움이 되나 & 필수 (미래 주입 비교 세트) \\
+2-R & 2에서 예측 미래 + 상태를 GRU로 거른 뒤 이어 붙임 (Ma 2022식, Ma 리뷰 중 추가) & attention 대신 시간에 걸쳐 걸러 보기만 해도 되나 & 필수 (비교 세트, Ours-C 후보) \\
+3 & 1 + 상태–베이스 궤적 cross attention (모듈형) & 미래를 attention으로 넣는 게 나은가 & 필수 (비교 세트, Ours-A 후보) \\
+2e, 3e & 2, 3에서 미래 정보를 미래 오차 $e(\tau)$로 바꿈 (Woolfrey 리뷰 중 추가) & 입력 가공 효과와 구조 효과를 나눔(2$\times$2) & 필수 (미래 표현 결정) \\
+4 & 상태–이미지·궤적 통합 cross attention (통합형) & 블록을 나누는 게 나은가 & 선택 \\
+5 & 상태 + 이미지 (+ 궤적) 토큰 self-attention transformer & 더 큰 구조가 필요한가 & 권장 \\
+6 & 고정 query–이미지 cross attention & 상태 조건이 도움이 되나 & 권장 (표 2의 $-$상태 조건) \\
+7 & CNN 압축 + MLP (MLP baseline). 7-R: + GRU = DextrAH-G식 student(이어 붙이기 + GRU, DextrAH-G 리뷰 중 추가) & attention이 도움이 되나 & 필수 (7-R은 표 1 비교군) \\
+7-F & 상태로 FiLM 조건을 준 CNN + pooling + MLP (GR00T N1·DiT 검토 뒤 추가) & 상태 조건을 왜 attention으로 주나 & 선택 \\
+8 & 마커만 쓰는 student (이미지 없음) & 이미지가 도움이 되나 & 필수 (표 2의 $-$이미지는 8 + M) \\
+9 & DQ-Net식: 프레임 벡터 + 상태 토큰 시간축 self-attention, 프레임 평균 (9$'$는 $s'$ 사용) & 공간 선택이 필요한가, 누가 질문하나 & 권장 (표 1 비교군, 가장 가까운 선행 연구)\\
+10 & 주 후보 + 파지 지점 memory 모듈 (+M): 품질을 실은 후보 토큰 cross attention & memory와 품질이 도움이 되나 & 필수 (Ours에 포함) \\
+Ours-R & Ours의 출력만 팔 MPC 위 잔차로 (Jeon 2026 리뷰 중 추가) & MPC를 출발점으로 두면 더 잘 배우나 & 예비 선택지·ablation (잠정) \\
+\bottomrule
+\end{tabularx}
+
+작업 가설 Ours(\S\ref{sec:ours}): \textbf{Ours-A = 3 + M}, \textbf{Ours-C = 2-R(또는 2) + M}. M은 후보 10의 memory 모듈(완성형 10-SQ)이다.
+
+
+진행 순서(관문과 맞춤, \S\ref{sec:protocol}): 관문 2 예비 실험에서 1, 1 + M, 2-R + M, 3 + M, 7, 9를 짧게 돌려 Ours-A/C와 미래 표현을 정한다. 본 실험에서 표 1·표 2의 칸(2, 2e/3e, 6, 8 + M, 10-rule 등)과 7-R을 돌리고, 시간이 남으면 5, 7-F, 4, 9$'$, 11을 부록용으로 돌린다. 후보 10에 필요한 drone grasp library와 품질 MLP $Q$는 첫 단계와 함께 미리 만들어 둔다. 모든 후보에서 CNN, query 입력, 이력 요약, 출력 크기, 학습 예산을 똑같이 둔다.
+
+\textbf{미래 주입 방식 비교와 Ours 결정 규칙 (GR00T N1 리뷰 뒤 결정)}: (0) \textbf{주 구조 (사용자 결정, 12월 21일)}: Ours는 후보 1 + 예측기 미래 + 후보 10(+M)이다. 아래 규칙은 그 안에서 미래를 넣는 방식(Ours-A = 3 + M, Ours-C = 2-R 또는 2 + M)만 정한다(\S\ref{sec:ours}). (1) \textbf{필수 비교 세트}: 후보 2(이어 붙이기), 2-R(GRU를 거쳐 이어 붙이기), 3(궤적 cross attention)을 모두 돌리고, 입력 표현 2$\times$2(2, 3, 2e, 3e)와 함께 본다. (2) \textbf{Ours는 결과로 정한다}: 후보 3은 빠른 흔들림 조건이나 예측 오차 개입에서 2·2-R보다 확실히 나을 때만 Ours로 하고, 비슷하면 더 단순한 쪽(2-R 또는 2)을 Ours로 하며 후보 3은 trajectory attention profile 분석용으로 보고한다. (3) \textbf{근거}: 미래 궤적 토큰은 몇 개에서 십여 개라 이미지 토큰 256개에서 고를 때보다 attention의 선택 이득이 작을 수 있다. Ma 2022에서도 빠른 조건의 미래 입력은 MLP와 RNN이 비슷했고(2.9--3.2$^\circ$), 차이는 미래를 넣느냐에서 났다(지금만 4.6$^\circ$, 없음 약 10$^\circ$). 후보 3이 앞설 수 있는 곳은 잡는 순간까지 남은 시간에 따라 봐야 할 시점이 바뀔 때와 먼 미래 예측이 틀릴 때(예측 오차 개입 실험으로 확인)다. (4) \textbf{기여 문구}: cross attention으로 시각 토큰을 조건으로 넣는 것은 VLA 행동 모듈(GR00T N1 System 1)에서도 쓰는 표준 구조이므로, 특정 구조보다 “예측한 미래를 student에 넣는 것과 그것이 도움이 되는 조건(빠른 흔들림, 예측 오차), 교체 가능한 예측기 슬롯, 흔들리는 베이스 위의 teacher-student”를 중심에 두고 구조는 결과에 따라 붙인다. memory를 주 구조에 넣은 뒤의 기여 문구 초안은 \S\ref{sec:ours}에 있다.
+
+\textbf{후보 7-F (선택, GR00T N1·DiT 검토 뒤 추가)}: 상태로 FiLM 조건을 준 CNN(층마다 상태에서 회귀한 배율·이동으로 특징을 조절) + pooling + MLP. “상태 조건을 왜 attention으로 주나, FiLM이 아니라?”에 답한다(후보 6은 상태 조건 없음, 후보 7은 attention 없음이라 이 질문에는 답하지 못한다). 근거: DiT에서는 전역 조건을 넣을 때 adaLN(배율·이동 조절)이 cross attention보다 나았고, RT-1도 FiLM으로 언어 조건을 CNN에 넣었다. 시간이 남거나 질문을 받으면 돌린다.
+
+\textbf{Ma 2022 리뷰 중 추가}: (1) \textbf{2-R}(선택): 후보 2에서 예측 미래 + 상태를 GRU로 걸러 이어 붙인다(Ma student의 wrench RNN). “attention 대신 시간에 걸쳐 걸러 보기만 해도 되나”에 답한다. Ma는 예측에 체계적 오차가 없어 RNN과 MLP가 비슷했지만, 우리 예측기 오차는 지연·편향처럼 구조가 있어 차이가 날 수 있다. (2) Ma의 정보 사다리(렌치 없음 / 지금 렌치만 / 미래 MLP / 미래 RNN)에서 “지금 정보만” 칸은 우리 후보 1이다(query에 지금 베이스 상태와 이력 요약이 이미 있음). 이력 요약을 뺀 변형은 이력의 가치를 보이는 선택 ablation이다. (3) 모든 후보는 \textbf{같은 teacher}에서 증류하고 미세조정 예산을 같게 둔다(“비교 실험” 절의 비교 설계).
+
+\textbf{출력 잔차형 변형 Ours-R (Jeon 2026 리뷰 중 추가; Kim 2026 뒤 잠정 결정: 주 구조는 잔차형이 아닌 지금 형태를 유지하고, Ours-R은 teacher 학습에서 탐색이 막힐 때 꺼내는 예비 선택지이자 ablation. 문서 검토 때 확정)}: 주 구조는 그대로 두고 출력만 팔 MPC 위 잔차로 바꾼다($p_{\text{cmd}}=p_{\text{MPC}}+\lambda a$, 마지막 층 0 초기화). 좋은 점: 성공 보상이 드문 과제에서 탐색이 쉬워짐(학습 초기부터 MPC가 드론 쪽으로 데려감), 편법 억제, 학습 뒤에도 MPC 손잡이(horizon, 가중치)로 조정 가능, 위치끼리 섞어 Jeon의 토크 섞기 문제가 없음. 걸리는 점: 배치 때도 MPC가 필요하고 예측기에 두 번 의존(MPC 목표 + 정책 입력), cross-attention의 효과가 MPC에 가려질 수 있어 따로 보여야 함, 학습 시간 증가, 잔차와 MPC의 몫을 나눠 분석해야 함. 일반 MLP 잔차인 (3R) 비교군과는 다른 질문이다. 잠정 결정의 근거: Jeon과 Kim 2026 모두 잔차의 이득이 기준 제어기가 이미 강하고 보상이 촘촘한 추종 과제에서 나왔다. 성공 보상이 드문 우리 과제와 조건이 다르고, 주 구조를 비잔차로 두면 cross-attention의 기여가 MPC에 가려지지 않는다.
+
+후보 9, 10은 DQ-Net 리뷰 중 추가했다. 9$'$, 후보 10의 변형(10-rule, 10-S, 10-SQ, 10-SQb, 10-CGN), 선택 후보 11(후보 3 $\times$ 10의 시공간 결합: 토큰 = (후보 $i$, 미래 $\tau$)의 오차 $e_i(\tau)$), 그리고 본문 표 1(비교군)·표 2(ablation)·부록으로 나누는 배치 제안은 DQ-Net 리뷰 문서에 정리한다.
+
+% ======================= 후보 1 =======================
+\clearpage
+\subsubsection*{후보 1. 상태–이미지 cross attention (주 구조)}
+He 2025의 지도 자리에 손목 이미지를 넣은 구조다. 상태 query가 이미지 토큰 중 지금 상태에서 중요한 영역을 골라 “무엇 + 어디”로 요약한다.
+\begin{itemize}
+  \item K, V: 손목 이미지 $\to$ CNN $n$층(He 2025보다 깊게, downsample 포함, 수용 영역이 드론 부위를 덮도록) $\to$ $16\times16\times(64-k)$ $\oplus$ 위치 표현 $k$ $\to$ 펼쳐서 $256\times64$ 토큰 $\to$ $W_K, W_V$
+  \item Q: query 입력 $\to$ 정규화 $\to$ Linear $\to$ $1\times64$. MHA head 8$\sim$16개.
+  \item 출력 $1\times64$: 지금 상태에서 연관도가 높은 이미지 영역 위주로 value를 가중 평균한 “무엇 + 어디”. 학습이 잘 되면 잡을 부위의 모양과 위치가 담긴다.
+  \item MLP 입력: [query 원본 입력 ; attention 출력]. 가중치 $1\times256$을 $16\times16$(CNN을 거친 격자)으로 되돌려 이미지에 겹치면 visual attention map.
+  \item 해상도: 이 절 그림의 $128\times128$ 입력과 $16\times16$ 격자는 예시값이다. 손목 카메라 D456의 화각에서 드론이 몇 픽셀인지 보고 다시 정한다(4:3 스트림이면 예: $128\times96$ $\to$ $16\times12$ 격자, v1과 같은 비율). depth는 유효 마스크 채널과 함께 넣는다(\S\ref{sec:d456}).
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{im1}{0,0}{g}{3.0cm}{손목 이미지}{$128\times128$, RGB·depth (seg는 결정 대기)}
+\nd{im2}{0,-1.5}{g}{3.0cm}{CNN $n$층}{downsample $\to16\times16\times61$}
+\nd{im3}{0,-3.0}{g}{3.0cm}{$\oplus$ 위치 정보}{칸마다 $k$차원 (A$\sim$E)}
+\nd{im4}{0,-4.5}{g}{3.0cm}{이미지 토큰 $\to$ K, V}{$256\times64$}
+\nd{q1}{5.6,-0.1}{p}{3.0cm}{현재 상태}{팔, EE, 그리퍼, $a_{t-1}$, 베이스}
+\nd{q2}{5.6,-1.3}{p}{3.0cm}{이력 요약}{팔·베이스·드론, 1D CNN}
+\nd{q3}{5.6,-2.5}{p}{3.0cm}{드론 추정}{TCP 기준 오차·속도}
+\begin{scope}[on background layer]\node[ctn, fit=(q1)(q3)] (qc) {};\end{scope}
+\node[lbl, anchor=south west] at (qc.north west) {Query 입력 (concat)};
+\nd{qp}{5.6,-4.5}{p}{3.0cm}{정규화 $\to$ Linear}{Q: $1\times64$}
+\nd{att}{2.8,-6.3}{g}{4.4cm}{상태–이미지 cross attention}{MHA, head 8$\sim$16 $\to1\times64$}
+\nd{vis}{-1.1,-8.1}{v}{2.6cm}{Visual attention map}{$1\times256\to16\times16$}
+\nd{mlp}{2.8,-8.1}{g}{3.4cm}{Concat $\to$ MLP}{[query 원본 ; 출력 $1\times64$]}
+\nd{o1}{1.8,-9.8}{g}{1.6cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{3.8,-9.8}{g}{1.6cm}{그리퍼 명령}{Bernoulli}
+\draw[arr] (im1)--(im2); \draw[arr] (im2)--(im3); \draw[arr] (im3)--(im4);
+\draw[arr] (qc.south -| qp.north) -- (qp.north);
+\draw[arr] (im4.south) -- ++(0,-0.45) -| node[lbl,pos=0.3,above]{K, V} ([xshift=-1.2cm]att.north);
+\draw[arr] (qp.south) -- ++(0,-0.45) -| node[lbl,pos=0.3,above]{Q} ([xshift=1.2cm]att.north);
+\draw[arr] (att)--(mlp);
+\draw[darr] (att.west) -| (vis.north);
+\draw[arr] ([xshift=-1cm]mlp.south) -- ([xshift=-1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1cm]mlp.south) -- ([xshift=1cm]mlp.south |- o2.north);
+\draw[sk] (qc.east) -- ++(0.5,0) |- (mlp.east);
+\end{tikzpicture}
+\caption{후보 1. 오른쪽 보라색 선은 query 원본 입력이 MLP로 바로 가는 연결이다. attention 출력에는 query 자신의 값이 들어 있지 않아서 이 연결이 필요하다.}
+\end{figure}
+
+% ======================= 후보 2 =======================
+\clearpage
+\subsubsection*{후보 2. 후보 1 + 베이스 예측 미래 (단순 이어 붙이기)}
+베이스 예측기(교체 가능한 모듈 슬롯. 기본은 학습이 필요 없는 AR, 아래 “베이스 예측기 슬롯” 참고)가 베이스 자세 기록의 최근 $N$ step(L1 주 실험: mocap 수준 6자유도 자세, L2: IMU/AHRS 추정)으로 앞으로 $H$ step의 베이스 상태를 예측하고, 이를 펼친 벡터(예: $H\times m=10\times6=60$)를 query 입력에 이어 붙인다. query 원본 연결 때문에 MLP에도 들어간다. 정책 구조의 변화는 이것뿐이라 후보 1과의 차이를 그대로 미래 정보의 효과로 볼 수 있다. teacher도 정보 원칙(“학습 파이프라인” 절)에 따라 예측기 출력을 받고, 정답 미래는 critic만 받는다(Ma 2022 리뷰 중 정정: 처음에는 “teacher는 정답 미래”로 적었으나 DextrAH-G 리뷰 때 정한 정보 원칙과 어긋남).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{imu}{0,1.9}{o}{3.0cm}{베이스 자세 기록}{최근 $N$ step (L1 mocap / L2 IMU)}
+\nd{pred}{5.6,1.9}{o}{3.0cm}{베이스 예측기 (슬롯)}{기본 AR, 벤치마크로 확정}
+\nd{im1}{0,0}{g}{3.0cm}{손목 이미지}{$128\times128$}
+\nd{im2}{0,-1.5}{g}{3.0cm}{CNN $n$층}{$\to16\times16\times61$}
+\nd{im3}{0,-3.0}{g}{3.0cm}{$\oplus$ 위치 정보}{칸마다 $k$차원}
+\nd{im4}{0,-4.5}{g}{3.0cm}{이미지 토큰 $\to$ K, V}{$256\times64$}
+\nd{qf}{5.6,-0.1}{o}{3.0cm}{+ 베이스 예측 미래}{$1\times60$ ($H\times m$ 펼침)}
+\nd{q1}{5.6,-1.3}{p}{3.0cm}{현재 상태}{팔, EE, 그리퍼, $a_{t-1}$, 베이스}
+\nd{q2}{5.6,-2.5}{p}{3.0cm}{이력 요약}{팔·베이스·드론, 1D CNN}
+\nd{q3}{5.6,-3.7}{p}{3.0cm}{드론 추정}{TCP 기준 오차·속도}
+\begin{scope}[on background layer]\node[ctn, fit=(qf)(q3)] (qc) {};\end{scope}
+\node[lbl, anchor=south east] at (qc.north east) {Query 입력};
+\nd{qp}{5.6,-5.7}{p}{3.0cm}{정규화 $\to$ Linear}{Q: $1\times64$}
+\nd{att}{2.8,-7.5}{g}{4.4cm}{상태–이미지 cross attention}{MHA $\to1\times64$}
+\nd{vis}{-1.1,-9.3}{v}{2.6cm}{Visual attention map}{$1\times256\to16\times16$}
+\nd{mlp}{2.8,-9.3}{g}{3.4cm}{Concat $\to$ MLP}{[query 원본(미래 포함) ; 출력]}
+\nd{o1}{1.8,-11.0}{g}{1.6cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{3.8,-11.0}{g}{1.6cm}{그리퍼 명령}{Bernoulli}
+\draw[arr] (imu)--(pred);
+\draw[arr] ([xshift=-1.0cm]pred.south) -- ([xshift=-1.0cm]qf.north);
+\draw[arr] (im1)--(im2); \draw[arr] (im2)--(im3); \draw[arr] (im3)--(im4);
+\draw[arr] (qc.south -| qp.north) -- (qp.north);
+\draw[arr] (im4.south) -- ++(0,-1.65) -| node[lbl,pos=0.3,above]{K, V} ([xshift=-1.2cm]att.north);
+\draw[arr] (qp.south) -- ++(0,-0.45) -| node[lbl,pos=0.3,above]{Q} ([xshift=1.2cm]att.north);
+\draw[arr] (att)--(mlp);
+\draw[darr] (att.west) -| (vis.north);
+\draw[arr] ([xshift=-1cm]mlp.south) -- ([xshift=-1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1cm]mlp.south) -- ([xshift=1cm]mlp.south |- o2.north);
+\draw[sk] (qc.east) -- ++(0.5,0) |- (mlp.east);
+\end{tikzpicture}
+\caption{후보 2. 주황색이 후보 1에서 추가된 부분(베이스 자세 기록 $\to$ 예측기 $\to$ query 입력의 미래 벡터)이다. 그림은 student 기준이다.}
+\end{figure}
+
+\paragraph{베이스 예측기 슬롯 (Xu 2024 리뷰 중 추가).} 미래 예측을 잘하게 만드는 것은 이 연구의 기여가 아니다. 그래서 후보 2와 3(그리고 후보 4)의 베이스 예측기는 \textbf{교체 가능한 모듈 슬롯}으로 두고, 충분히 정확하고 빠른 것을 가져다 쓴다.
+
+\begin{tabularx}{\textwidth}{@{}p{3.0cm}p{3.6cm}Y@{}}
+\toprule
+슬롯 후보 & 종류 & 메모 \\
+\midrule
+AR+MLP & 학습형, 오프라인 학습 후 고정 & 이전 문서의 기본값. 학습형 후보로 남김 \\
+WN (Xu 2024) & 채널마다 온라인 3차 웨이블릿 NAR & 학습 불필요, 매 step 재식별. 실측 배 roll·pitch·yaw로 검증(10 step 앞 MAE 1.03$^\circ$). 약 10 Hz 간격, 창 약 5 s로 쓰인 것으로 보임 \\
+\textbf{AR (지금 기본)} & 선형, 온라인 & 가장 기본인 데이터 기반 기준선(사인파는 AR로 정확히 표현). 학습 없이 매 주기 최소제곱으로 다시 맞추므로 sim과 실제의 운동 스펙트럼 차이에 그 자리에서 적응한다(Woolfrey 2021). 차수·주기·창 길이는 한 세트로 정한다: 잡음이 있으면 이론 최소 차수($K$개 사인파 + 오프셋이면 AR($2K$)+절편)보다 높여야 하고, 같은 차수라도 주기가 높으면 과거가 덮는 시간이 짧아 나빠진다 \\
+EKF (사인파 합) & 모델 기반 & 규칙적인 플랫폼 운동에서 강함 \\
+GRU-NARX & 학습형, 여러 채널을 함께 & 채널 사이 결합을 씀 \\
+LSTM$\,\|\,$GRU (STDArm 리뷰 중 추가) & 학습형, 지금 자세 기준 상대 자세 1 s(200 Hz) $\to$ 0.5 s, 플랫폼당 약 5분 데이터 & 예측 오차는 원 논문에 없음 \\
+값 유지 / 등속 & 가장 단순 & 이걸 못 이기면 예측기가 의미 없음. 등속은 0.1 s 앞에선 좋지만 0.5 s 앞·1 Hz 운동에선 값 유지보다 나쁠 수 있다(Wu 2025 리뷰의 검토용 계산: 진폭 34.7 cm 사인, 완벽한 필터 가정 시 0.5 s 앞 RMS 91 vs 49 cm) \\
+\mbox{KalmanNet++} (Wu 2025) & 학습형 필터 + 외삽, 직접 예측(A) & 칼만 이득만 학습(Mamba + 상황 지수 하이퍼넷). 현재 상태 추정만 좋아지고 미래는 $f$ 외삽이 정한다 $\to$ 현재값이 정확한 L1에서는 이득이 작고, 잡음 많은 탑재 센서(L2)에서 후보. 구조는 KalmanNet + Adaptive KalmanNet에서 왔음 \\
+\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+  \item \textbf{고르는 방법}: 오프라인 예측 벤치마크(예측 거리를 초 단위로, 절댓값 오차, 한 주기 계산 시간, 병렬 환경에서 돌릴 수 있는지)로 하나를 골라 본 실험에서 \textbf{고정}한다. 후보 2와 3은 같은 예측기와 같은 $H$를 쓴다. \textbf{지금 기본은 AR}이다: 학습이 필요 없고, 매 주기 다시 맞춰 sim과 실물의 운동 스펙트럼 차이에 적응하며, 다단계 예측 분산을 바로 주고, env 수천 개에 배치 최소제곱으로 돌릴 수 있다. 합성 신호 확인에서도 차수·주기·창을 맞춘 AR이 값 유지·등속보다 0.5 s 앞 오차가 작았다(아래 표들, 검토용 계산). 예측기는 가져다 쓰는 부품이라 기여가 아니지만, 예측 성능은 오프라인 벤치마크로 따로 확인해 보고한다.
+  \item \textbf{직접 선례와 학습 신호 (Ma 2022 리뷰 중 추가)}: Ma는 “미래 시퀀스 입력 자리 + 학습 때 합성 신호 + 배치 때 MPC 계획으로 교체, 재학습 없음”으로 이 슬롯과 같은 구조다. Ma는 학습 신호(무작위 다항식)의 오차를 미래 시점별 상자그림으로 보였다(그림 3b, 0.8 s 앞 중앙값 약 4 N, 힘 범위의 약 6\%). 우리도 오프라인 벤치마크에서 예측기 오차를 $\tau$별로 그리고, student 학습 때 넣는 미래 신호의 오차를 같은 그림에 겹쳐 맞는지 확인한다. 우리 예측기 오차는 지연·위상·편향처럼 구조가 있어 “참 미래 + 가우시안 잡음”보다 sim 안에서 실제 예측기를 그대로 돌리는 쪽이 분포를 맞춘다.
+  \item \textbf{정책 수준 비교}: “미래 없음 vs 고른 예측기” 하나면 충분하다. 여유가 있으면 “다른 예측기로 바꿔도 정책이 잘 되는가”(강건성)를 부록에 둔다.
+  \item \textbf{불확실성}: Xu의 신뢰도 튜브처럼 시점별 기대 오차 $c(\tau)$를 후보 3 시간 정보의 선택 입력으로 넣을 수 있다. 넣는다면 ANEES 등으로 그 값이 정직한지 먼저 확인한다. 불확실성을 파지·대기 판단이나 제약에 쓸 때는 \textbf{클수록 조여지는 방향}이어야 한다: $\lVert d\rVert\le r_c-\kappa\sigma_{\max}$이면 닫기, $\kappa\sigma_{\max}>r_c$면 대기($r_c$: 그리퍼 허용 오차). Wu 2025의 식 22는 $\Sigma$가 클수록 느슨해져, 검토용 계산에서 $\sigma=2$ cm일 때 “만족”한 위치의 실제 포획 확률이 0.25였다(Wu 2025 리뷰 중 추가).
+  \item \textbf{기여 대비 (Wu 2025 리뷰 중 추가)}: Adaptive KalmanNet과 KalmanNet++는 해상 상태 같은 상황 지수를 \textbf{밖에서 받아} 필터를 조절한다. 우리 student는 이력을 cross attention으로 보며 상황을 \textbf{스스로 읽는다}. 관련 연구와 기여 문장 후보.
+  \item \textbf{주기 맞추기}: 예측기 주기(예: 10 Hz)와 정책 주기(25$\sim$30 Hz)가 다르면 예측 궤적을 스플라인으로 정책 시점에 보간한다.
+  \item AR+MLP는 이전 문서의 기본값이라 학습형 후보로 슬롯에 남긴다(Xu 리뷰 중 한때 “생략 권장”으로 분류했던 것을 정정).
+  \item \textbf{AR의 불확실성 (Woolfrey 2021 리뷰 중 추가)}: AR은 잔차 분산 $\sigma^2$로 $h$ step 앞 예측 분산 $\sigma^2(1+\psi_1^2+\cdots+\psi_{h-1}^2)$를 바로 준다($\psi_j$: AR을 과거 잡음의 가중합으로 다시 쓴 계수). $c(\tau)$의 가장 싼 출처다.
+\end{itemize}
+
+\paragraph{슬롯 안의 예측 방식: 분해 예측 vs 직접 예측 (Woolfrey 2021 리뷰 중 추가).} 미래 오차 변형(후보 2e, 3e)에서는 슬롯의 출력이 \textbf{베이스 기준 미래 드론 위치} $\hat p^B_d(t+\tau)$다. 출력이 같으므로 안쪽 방식을 바꿔도 정책 구조와 teacher는 그대로다.
+\begin{itemize}
+  \item \textbf{(B) 분해 예측, 기본 (Woolfrey식)}: 베이스 자세는 AR 등으로, 드론의 월드 위치는 값 유지(최근 1 s 평균)나 등속으로 따로 예측한 뒤 $\hat p^B_d(t+\tau)=\hat R_B(t+\tau)^\top\big(\hat p^W_d(t+\tau)-\hat p_B(t+\tau)\big)$로 합친다. 베이스 관성 자세가 필요하다(L1: sim 참값 + mocap 수준 잡음, 실험 mocap). L2에서는 자세를 AHRS로 얻고 병진은 베이스 카메라로 보완하거나 (A)로 바꾼다(결정 대기).
+  \item \textbf{(A) 직접 예측, 대안 (Xu식)}: $p^B_d$의 과거값으로 바로 예측한다. 상대 위치만 있으면 되지만, 빠른 주기 운동(베이스)과 느린 불규칙 운동(드론)이 한 신호에 섞이고, 마커가 끊기면 입력이 빈다. 베이스 위치를 얻기 어려운 배 시나리오, 드론이 베이스를 따라가도록 제어되는 경우에 맞다. Wu 2025(같은 연구실)도 이 방식이다. 배에 단 카메라는 배 기준 상대 자세를 바로 주므로 실제 해상 센서 구성에서는 A가 자연스럽고, B를 쓰려면 베이스 자세(L2, AHRS)가 따로 필요하다(Wu 2025 리뷰 중 추가).
+\end{itemize}
+
+\begin{tabularx}{\textwidth}{@{}p{5.6cm}YYY@{}}
+\toprule
+합성 조건 (3D RMSE, mm, 0.2 / 0.5 / 1.0 s 앞) & 값 유지 & (A) 직접 & (B) 분해 \\
+\midrule
+드론 정지, 상대 측정 잡음 1 mm & 19 / 45 / 75 & 7 / 22 / 58 & 5 / 18 / 48 \\
+드론 드리프트, 잡음 1 mm & 21 / 48 / 77 & 18 / 48 / 94 & 16 / 25 / 55 \\
+드론 드리프트, 잡음 5 mm (카메라 수준) & 23 / 48 / 78 & 24 / 55 / 99 & 16 / 25 / 55 \\
+위 조건 + 마커 1 s 끊김 & 86 / 94 / 109 & 108 / 110 / 110 & 25 / 31 / 55 \\
+\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+  \item 가정(리뷰 중 직접 만든 합성 시나리오): 베이스 roll 3$^\circ$+1$^\circ$, pitch 2$^\circ$+0.8$^\circ$, heave 5+2 cm의 사인파 합. 드론은 팔 베이스에서 약 1 m, 드리프트는 표준편차 2 cm·시간 상수 5 s의 느린 무작위 운동. 10 Hz, 창 5 s, 둘 다 AR(10)+절편, 베이스 측정 잡음 0.5 mm·0.05$^\circ$. (A)는 섞인 신호에 맞춰 조율하지 않았으므로 격차는 줄 수 있지만, 마커 끊김에서의 차이는 구조에서 나온다.
+  \item B가 유리한 이유: 성질이 다른 두 운동을 나누고, 잡음 성격도 나눈다(깨끗한 베이스 측정 vs 잡음 큰 PnP $\to$ 느린 드론 쪽만 강하게 평균해도 지연 문제가 적다). 마커가 끊겨도 베이스 측정으로 상대 위치가 계속 갱신된다.
+  \item 비교 위치: 구조 비교 표가 아니라 \textbf{예측기 슬롯 비교}(오프라인 벤치마크 + 정책 수준 “Ours + B” vs “Ours + A” 한 행). 슬롯 교체 평가는 (1) 재학습 없이 교체(공짜, 바꿔 끼울 수 있다는 근거) $\to$ (2) 격차가 크면 같은 teacher로 DAgger만 다시.
+\end{itemize}
+
+% ======================= 후보 3 =======================
+\clearpage
+\subsubsection*{후보 3. 후보 1 + 상태–베이스 궤적 cross attention (모듈형)}
+베이스의 최근 실제 $P$ step과 예측 미래 $H$ step을 이은 시간축을 궤적 토큰으로 만들고, 같은 query가 이미지 블록과 궤적 블록을 각각 본다. 블록마다 Linear, $W_Q/W_K/W_V/W_O$와 softmax를 따로 가져서 “어디”와 “언제”가 항상 출력에 들어간다.
+\begin{itemize}
+  \item 궤적 토큰: 시점마다 베이스 상태 $m$차원(예: 중력 방향 3 + 각속도 3. L1에서는 heave 같은 병진 성분을 더할 수 있음) $\to$ 시간축 1D CNN(예측기가 아니라 예측이 끝난 궤적을 처리하는 부품, 시점 주변의 “올라가는 중, 꼭대기, 내려가는 중” 같은 운동 모양) $\oplus$ 시간 정보(상대 시간 $\tau$, 미래 여부, 선택으로 예측 불확실성) $\to$ $T\times64$ ($T=P+H$, 예: 20). head 4개 정도.
+  \item 선택 특징 (Ma 2022 리뷰 중 추가): 과거 시점 토큰에 “그 시점에 대해 예전에 했던 예측과 실제의 차이”(예측 잔차)를 붙이면 정책이 예측기의 최근 신뢰도를 직접 본다. Ma student의 wrench RNN이 예측 이력 + proprio로 암묵적으로 하던 일을 명시적으로 주는 것이다. $P>0$일 때만 넣을 자리가 있다.
+  \item query에는 베이스 미래를 \textbf{넣지 않는다}. 미래는 궤적 토큰으로만 들어가야 후보 2와 공정하게 비교된다(예측기와 $H$도 같게).
+  \item MLP 입력: [query 원본 ; 이미지 출력 ; 궤적 출력]. 출력 1: “어디를 볼지”(잡을 부위), 출력 2: “언제를 볼지”(팔을 미리 움직이거나 그리퍼를 닫을 때 참고할 시점의 베이스 운동).
+  \item $P=0$(미래만)으로 두면 query의 이력 요약과 겹치지 않고, 후보 2와의 차이가 “미래를 넣는 방식” 하나로 좁혀진다.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,scale=0.97,every node/.style={transform shape}]
+\nd{imu}{11.2,3.5}{o}{3.0cm}{베이스 자세 기록}{최근 $N$ step (L1 mocap / L2 IMU)}
+\nd{pred}{11.2,1.9}{o}{3.0cm}{베이스 예측기 (슬롯)}{기본 AR, 벤치마크로 확정}
+\nd{im1}{0,0}{g}{3.0cm}{손목 이미지}{$128\times128$}
+\nd{im2}{0,-1.5}{g}{3.0cm}{CNN $n$층}{$\to16\times16\times61$}
+\nd{im3}{0,-3.0}{g}{3.0cm}{$\oplus$ 위치 정보}{칸마다 $k$차원}
+\nd{im4}{0,-4.5}{g}{3.0cm}{이미지 토큰 $\to$ K, V}{$256\times64$}
+\nd{tr1}{11.2,0}{o}{3.0cm}{베이스 궤적}{과거 $P$ + 미래 $H$}
+\nd{tr2}{11.2,-1.5}{o}{3.0cm}{1D CNN (시간축)}{시점별 feature}
+\nd{tr3}{11.2,-3.0}{o}{3.0cm}{$\oplus$ 시간 정보}{$\tau$, 미래 여부}
+\nd{tr4}{11.2,-4.5}{o}{3.0cm}{궤적 토큰 $\to$ K, V}{$T\times64$ (예: 20)}
+\nd{q1}{5.6,-0.1}{p}{3.0cm}{현재 상태}{팔, EE, 그리퍼, $a_{t-1}$, 베이스}
+\nd{q2}{5.6,-1.3}{p}{3.0cm}{이력 요약}{팔·베이스·드론, 1D CNN}
+\nd{q3}{5.6,-2.5}{p}{3.0cm}{드론 추정}{TCP 기준 오차·속도}
+\begin{scope}[on background layer]\node[ctn, fit=(q1)(q3)] (qc) {};\end{scope}
+\node[lbl, anchor=south west] at (qc.north west) {Query 입력 (미래 없음)};
+\nd{qp}{6.1,-4.5}{p}{2.4cm}{정규화 $\to$ Linear$\times$2}{Q 이미지, Q 궤적}
+\nd{a1}{0,-6.5}{g}{3.0cm}{상태–이미지}{attention $\to1\times64$ (어디)}
+\nd{a2}{11.2,-6.5}{o}{3.0cm}{상태–베이스 궤적}{attention $\to1\times64$ (언제)}
+\nd{mlp}{5.6,-8.5}{g}{3.4cm}{Concat $\to$ MLP}{[query 원본 ; 어디 ; 언제]}
+\nd{v1}{0,-10.4}{v}{2.8cm}{Visual attention map}{$1\times256\to16\times16$}
+\nd{v2}{11.2,-10.4}{v}{3.0cm}{Trajectory attention profile}{$1\times T$ 시점 가중치}
+\nd{o1}{4.5,-10.4}{g}{1.6cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{6.7,-10.4}{g}{1.6cm}{그리퍼 명령}{Bernoulli}
+\draw[arr] (imu)--node[lbl,left]{} (pred);
+\draw[arr] (pred)--node[lbl,left]{미래 $H$} (tr1);
+\draw[arr] (imu.east) -- ++(0.45,0) |- node[lbl,pos=0.25,right]{과거 $P$} (tr1.east);
+\draw[arr] (im1)--(im2); \draw[arr] (im2)--(im3); \draw[arr] (im3)--(im4);
+\draw[arr] (tr1)--(tr2); \draw[arr] (tr2)--(tr3); \draw[arr] (tr3)--(tr4);
+\draw[arr] (qc.south -| qp.north) -- (qp.north);
+\draw[arr] (im4)--node[lbl,right]{K, V}(a1);
+\draw[arr] (tr4)--node[lbl,right]{K, V}(a2);
+\draw[arr] (qp.south) -- ++(0,-0.5) -| node[lbl,pos=0.1,above]{Q} ([xshift=1.0cm]a1.north);
+\draw[arr] (qp.south) -- ++(0,-0.5) -| ([xshift=-1.0cm]a2.north);
+\draw[arr] (a1.south) |- (mlp.west);
+\draw[arr] (a2.south) |- (mlp.east);
+\draw[darr] ([xshift=-1.0cm]a1.south) -- ([xshift=-1.0cm]a1.south |- v1.north);
+\draw[darr] ([xshift=1.0cm]a2.south) -- ([xshift=1.0cm]a2.south |- v2.north);
+\draw[arr] ([xshift=-1.1cm]mlp.south) -- ([xshift=-1.1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1.1cm]mlp.south) -- ([xshift=1.1cm]mlp.south |- o2.north);
+\coordinate (sx) at (4.25,0);
+\draw[sk] (sx |- qc.south) -- (sx |- mlp.north);
+\end{tikzpicture}
+\caption{후보 3. 주황색이 추가된 궤적 경로다. 베이스 자세 기록은 과거 $P$ step으로 바로 가고, 예측기는 미래 $H$ step을 만든다. 1D CNN은 예측기가 아니라 이어 붙인 궤적을 처리한다. 보라색 선(query 원본 $\to$ MLP)은 Q 선을 넘어간다.}
+\end{figure}
+
+% ======================= 후보 2e, 3e (Woolfrey 2021 리뷰 중 추가) =======================
+\clearpage
+\subsubsection*{후보 2e, 3e. 미래 정보를 미래 오차 $e(\tau)$로 바꾼 변형 (Woolfrey 2021 리뷰 중 추가)}
+후보 2와 3에서 미래 정보를 \textbf{베이스 상태(원인)} 대신 \textbf{미래 드론–그리퍼 오차 $e(\tau)$(결과)}로 바꾼다. 정책 구조는 그대로다. $e(\tau)=\hat p^B_d(t+\tau)-p^B_{\text{TCP}}(t)$는 Woolfrey 2021 식 9의 $\hat e_p(t+i)=\hat p^B_D(t+i)-p^B_E(t)$와 같은 정의다(미래 목표 $-$ \textbf{현재} 손끝). Woolfrey의 MPC는 이 오차를 명시적으로 최적화하고, student는 같은 오차 토큰에서 행동으로 가는 사상을 학습한다.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{bs}{0,0}{o}{3.2cm}{베이스 자세 기록}{sim 참값 / 실험 mocap}
+\nd{dr}{5.6,0}{p}{3.2cm}{드론 추정}{$p^B_d(t)$, 마커}
+\nd{bp}{0,-1.7}{o}{3.2cm}{베이스 예측기 (슬롯)}{AR 등, $\hat R_B,\hat p_B$ ($t+\tau$)}
+\nd{dw}{5.6,-1.7}{o}{3.2cm}{드론 월드 위치}{$R_B p^B_d+p_B$, 값 유지/등속}
+\nd{cb}{2.8,-3.5}{o,thick}{6.2cm}{미래 드론 위치 (베이스 기준)}{$\hat p^B_d(t+\tau)=\hat R_B^\top(\hat p^W_d-\hat p_B)$ \quad (B) 분해 예측}
+\nd{tc}{9.4,-3.5}{p}{2.6cm}{TCP 위치}{$p^B_{\text{TCP}}(t)$, FK}
+\nd{er}{2.8,-5.3}{o,thick}{5.4cm}{미래 오차 $e(\tau)$, $\tau=1\dots H$}{$\hat p^B_d(t+\tau)-p^B_{\text{TCP}}(t)$}
+\nd{v2}{0,-7.1}{g}{3.4cm}{후보 2e}{펼쳐서 query에 이어 붙임}
+\nd{v3}{5.6,-7.1}{g}{3.4cm}{후보 3e}{궤적 토큰 $\to$ cross attention}
+\draw[arr] (bs)--(bp); \draw[arr] (dr)--(dw);
+\draw[arr] (bs.east) -- ++(1.2,0) |- (dw.west);
+\draw[arr] (bp.south) -- (bp.south |- cb.north);
+\draw[arr] (dw.south) -- (dw.south |- cb.north);
+\draw[arr] (tc.south) |- (er.east);
+\draw[arr] (cb)--(er);
+\draw[arr] (er.south) -- ++(0,-0.45) -| (v2.north);
+\draw[arr] (er.south) -- ++(0,-0.45) -| (v3.north);
+\end{tikzpicture}
+\caption{후보 2e, 3e의 미래 오차 만들기. 주황색은 슬롯과 오차 계산, 보라색은 측정값이다. 슬롯 안을 직접 예측(A)으로 바꿔도 출력 $\hat p^B_d(t+\tau)$와 그 아래는 그대로다. teacher는 정보 원칙에 따라 같은 예측기로 만든 $e(\tau)$를 받고, 참값 미래 $e(\tau)$(드론의 실제 움직임 포함)는 critic이 받는다(Ma 2022 리뷰 중 정정).}
+\end{figure}
+
+\paragraph{2$\times$2 비교: 입력 가공 효과와 구조 효과를 나눈다.} $e(\tau)$로 성능이 크게 오르면 “cross attention 덕이 아니라 입력을 잘 가공한 덕”이라는 반론이 나올 수 있다.
+
+\begin{tabularx}{\textwidth}{@{}p{4.6cm}YY@{}}
+\toprule
+ & 이어 붙이기 & cross attention \\
+\midrule
+베이스 상태 미래 (원인) & 후보 2 & 후보 3 \\
+미래 오차 $e(\tau)$ (결과) & 후보 2e & 후보 3e \\
+\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+  \item 같은 행끼리 비교 = \textbf{구조 효과}(입력이 같다). 같은 열끼리 비교 = \textbf{가공 효과}(구조가 같다). 3e $>$ 2e이면 “가공한 입력에서도 attention이 이득”이라 주장이 단단해진다.
+  \item 기대하는 이득: 정책이 회전과 빼기(각도 $\times$ 거리의 곱)를 속으로 배우지 않아도 된다. attention이 고르는 시점이 “드론이 그리퍼에 가장 가까워지는 순간”으로 바로 읽혀 trajectory attention profile 해석이 깔끔해진다. 플랫폼(Stewart, 철판, 배)이 달라도 $e(\tau)$의 분포는 비슷해 처음 보는 베이스 운동에 유리할 수 있다.
+  \item 대가: 드론 운동 모델·베이스 예측의 오류가 깔끔해 보이는 숫자로 들어와 정책이 과신할 수 있다. 그래서 측정값인 현재 $\mathbf{e}^B$(query)와 베이스 상태 이력은 그대로 두고, $c(\tau)$는 선택으로 넣는다.
+  \item 접촉 직전에는 드론이 팔·그리퍼 근처 기류로 흔들려 어떤 예측도 나빠질 수 있다. 그 구간은 현재 $\mathbf{e}^B$와 이미지 토큰이 주 정보가 된다. “가까워질수록 미래 토큰 가중치가 줄어드는가”를 attention profile로 확인한다.
+\end{itemize}
+
+\begin{tabularx}{\textwidth}{@{}p{3.6cm}p{1.2cm}Y@{}}
+\toprule
+토큰 항목 (시점 $\tau$마다) & 차원 & 이유 \\
+\midrule
+$e(\tau)$, 베이스 기준 & 3 & 방향이 있어야 어느 쪽으로 움직일지 안다. 행동과 같은 좌표계 \\
+$\lVert e(\tau)\rVert$ & 1 & attention 점수는 내적이라 거리 값이 있으면 “가장 가까운 시점”을 찾기 쉽다 \\
+$\tau$, 미래 여부 & 2 & 후보 3과 같음 \\
+(선택) $e(\tau)/\tau$ & 3 & Woolfrey 식 10에서 착안: $\tau$초 안에 닿으려면 필요한 평균 속도. 행동(속도)과 단위가 같다 \\
+(선택) 상대 yaw 오차 & 2 & 1자유도 그리퍼 정렬. sin, cos로 \\
+(선택) $c(\tau)$ & 1 & 예측 불확실성 \\
+\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+  \item 그리퍼 기준 $e^{EE}(\tau)=R_{EE}^\top e(\tau)$는 “아래에서 접근”처럼 접근 방향이 중요할 때 추가한다. 위치·자세 오차의 정규화 기준(작업 공간 크기, 허용 각도)을 정해 적어 둔다(Woolfrey는 위치 m와 쿼터니언 벡터 부분을 $G=I$로 같은 무게로 섞었다).
+  \item 후보 2e의 펼친 벡터는 예: $H\times4=10\times4=40$. 후보 2와 3처럼 2e와 3e는 같은 슬롯과 같은 $H$를 쓴다.
+\end{itemize}
+
+% ======================= 후보 4 =======================
+\clearpage
+\subsubsection*{후보 4. 상태–이미지·궤적 통합 cross attention (통합형, ablation용)}
+이미지 토큰과 궤적 토큰에 종류 embedding($e_{\text{이미지}}$, $e_{\text{궤적}}$, 각각 학습되는 64차원 벡터)을 더한 뒤 \textbf{토큰(행) 방향}으로 이어 붙여 $(256+T)\times64$ 한 집합을 만들고, Linear와 Q가 하나인 블록 하나로 처리한다.
+\begin{itemize}
+  \item 종류 embedding은 섞인 집합에서 토큰 종류를 알려준다. 원-핫 표시를 이어 붙이고 선형 변환한 것과 수학적으로 같다.
+  \item softmax는 head마다 따로라 head끼리 역할을 나눌 수는 있지만 보장은 없고, 한 head 안에서는 256 대 $T$의 개수 불균형 때문에 궤적 정보가 묻힐 수 있다(대책: 이미지 토큰을 $8\times8$로 줄이기, head 역할 masking).
+  \item 출력 $1\times64$: 이미지 칸과 궤적 시점 구분 없이 한 목록에서 골라 섞은 요약. MLP 입력: [query 원본 ; 출력]. 가중치 $1\times(256+T)$를 앞 256개와 뒤 $T$개로 나눠 그리고, head별 이미지·궤적 비중을 본다.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,scale=0.97,every node/.style={transform shape}]
+\nd{imu}{11.2,3.5}{o}{3.0cm}{베이스 자세 기록}{최근 $N$ step (L1 mocap / L2 IMU)}
+\nd{pred}{11.2,1.9}{o}{3.0cm}{베이스 예측기 (슬롯)}{기본 AR, 벤치마크로 확정}
+\nd{im1}{0,0}{g}{3.0cm}{손목 이미지}{$128\times128$}
+\nd{im2}{0,-1.5}{g}{3.0cm}{CNN $n$층}{$\to16\times16\times61$}
+\nd{im3}{0,-3.0}{g}{3.0cm}{$\oplus$ 위치 정보}{칸마다 $k$차원}
+\nd{im4}{0,-4.5}{g}{3.0cm}{이미지 토큰}{$256\times64$ + $e_{\text{이미지}}$}
+\nd{tr1}{11.2,0}{o}{3.0cm}{베이스 궤적}{과거 $P$ + 미래 $H$}
+\nd{tr2}{11.2,-1.5}{o}{3.0cm}{1D CNN (시간축)}{시점별 feature}
+\nd{tr3}{11.2,-3.0}{o}{3.0cm}{$\oplus$ 시간 정보}{$\tau$, 미래 여부}
+\nd{tr4}{11.2,-4.5}{o}{3.0cm}{궤적 토큰}{$T\times64$ + $e_{\text{궤적}}$}
+\nd{q1}{5.6,-0.1}{p}{3.0cm}{현재 상태}{팔, EE, 그리퍼, $a_{t-1}$, 베이스}
+\nd{q2}{5.6,-1.3}{p}{3.0cm}{이력 요약}{팔·베이스·드론, 1D CNN}
+\nd{q3}{5.6,-2.5}{p}{3.0cm}{드론 추정}{TCP 기준 오차·속도}
+\begin{scope}[on background layer]\node[ctn, fit=(q1)(q3)] (qc) {};\end{scope}
+\node[lbl, anchor=south west] at (qc.north west) {Query 입력};
+\nd{qp}{6.1,-4.5}{p}{2.4cm}{정규화 $\to$ Linear}{Q: $1\times64$ (하나)}
+\nd{att}{6.1,-6.5}{g,thick}{3.2cm}{Cross attention 하나}{K, V: 이미지 + 궤적}
+\nd{vis}{11.2,-6.5}{v}{3.0cm}{Attention 가중치}{$1\times(256+T)$: map·profile}
+\nd{mlp}{5.6,-8.5}{g}{3.4cm}{Concat $\to$ MLP}{[query 원본 ; 출력 $1\times64$]}
+\nd{o1}{4.5,-10.3}{g}{1.6cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{6.7,-10.3}{g}{1.6cm}{그리퍼 명령}{Bernoulli}
+\draw[arr] (imu)--(pred);
+\draw[arr] (pred)--node[lbl,left]{미래 $H$} (tr1);
+\draw[arr] (imu.east) -- ++(0.45,0) |- node[lbl,pos=0.25,right]{과거 $P$} (tr1.east);
+\draw[arr] (im1)--(im2); \draw[arr] (im2)--(im3); \draw[arr] (im3)--(im4);
+\draw[arr] (tr1)--(tr2); \draw[arr] (tr2)--(tr3); \draw[arr] (tr3)--(tr4);
+\draw[arr] (qc.south -| qp.north) -- (qp.north);
+\draw[arr] (im4.south) -- ++(0,-0.5) -| node[lbl,pos=0.3,above]{K, V (이미지)} ([xshift=-1.0cm]att.north);
+\draw[arr] (tr4.south) -- ++(0,-0.5) -| node[lbl,pos=0.3,above]{K, V (궤적)} ([xshift=1.0cm]att.north);
+\draw[arr] (qp)--node[lbl,right]{Q}(att);
+\draw[darr] (att.east) -- (vis.west);
+\draw[arr] (att.south) -- (att.south |- mlp.north);
+\draw[arr] ([xshift=-1.1cm]mlp.south) -- ([xshift=-1.1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1.1cm]mlp.south) -- ([xshift=1.1cm]mlp.south |- o2.north);
+\coordinate (sx) at (4.25,0);
+\draw[sk] (sx |- qc.south) -- (sx |- mlp.north);
+\end{tikzpicture}
+\caption{후보 4. 두 토큰 집합이 종류 embedding을 더한 뒤 하나의 K, V 집합으로 들어간다(굵은 테두리 블록). 위쪽 토큰 만들기는 후보 3과 같다.}
+\end{figure}
+
+% ======================= 후보 5 =======================
+\clearpage
+\subsubsection*{후보 5. 상태 + 이미지 (+ 궤적) 토큰 self-attention transformer (비교군)}
+상태도 토큰 하나로 만들어 이미지 토큰(후보 3과 비교할 때는 궤적 토큰도)과 행 방향으로 이어 붙이고, Transformer encoder $L$층(예: 2)을 거친 뒤 상태 토큰 자리의 출력만 꺼낸다. He 2025의 transformer encoder ablation과 같은 역할이다.
+\begin{itemize}
+  \item 한 층: (1) self-attention: Q, K, V가 모두 같은 토큰 집합에서 나오고 점수표가 $257\times257$, 토큰마다 다른 모든 토큰의 value를 가중 평균 (2) Add \& LayerNorm: $X_1=\mathrm{LN}(X+A)$ (3) FFN: 토큰마다 같은 MLP($64\to256\to64$)를 따로 적용해 비선형 가공 (4) Add \& LayerNorm. 출력 크기가 같아 $L$번 쌓을 수 있다.
+  \item 1층에서 상태 토큰은 후보 1과 비슷한 일을 하고, 동시에 이미지 토큰들도 상태와 다른 이미지 토큰을 보며 갱신된다. 2층에서는 이미 맥락이 반영된 토큰을 다시 본다.
+  \item 계산량: 점수가 층·head마다 약 6.6만 개(후보 1은 256개). 다만 토큰이 수백 개라 2층이면 GPU에서 실시간 추론은 문제없을 가능성이 높고, 앞단 이미지 CNN 계산도 크다. 실제 로봇 컴퓨터에서 재 볼 것.
+  \item He 2025에서 transformer encoder는 학습 중 도달 단계도, 처음 보는 지형의 성공률도 낮았다. 연구에서는 드론이 같아도 sim2real(조명, 배경), 불규칙한 베이스 운동, 수동 조종 드론, 센서 오차가 분포 변화이고, 이미지 토큰끼리 섞이면서 시뮬레이션 배경 단서에 기대는 지름길을 배울 위험이 있다(가설).
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,scale=0.97,every node/.style={transform shape}]
+\nd{im1}{0,0}{g}{3.0cm}{손목 이미지}{$128\times128$}
+\nd{im2}{0,-1.5}{g}{3.0cm}{CNN $n$층 $\oplus$ 위치 정보}{$16\times16\times64$}
+\nd{im3}{0,-3.0}{g}{3.0cm}{이미지 토큰}{$256\times64$ + $e_{\text{이미지}}$}
+\nd{tr1}{11.2,0}{o}{3.0cm}{베이스 궤적}{자세 과거 + 예측 미래}
+\nd{tr2}{11.2,-1.5}{o}{3.0cm}{1D CNN $\oplus$ 시간 정보}{시점별 feature $\oplus\,\tau$}
+\nd{tr3}{11.2,-3.0}{o}{3.0cm}{궤적 토큰 (선택)}{$T\times64$ + $e_{\text{궤적}}$}
+\nd{q1}{5.6,-0.1}{p}{3.0cm}{현재 상태}{팔, EE, 그리퍼, $a_{t-1}$, 베이스}
+\nd{q2}{5.6,-1.3}{p}{3.0cm}{이력 요약}{팔·베이스·드론, 1D CNN}
+\nd{q3}{5.6,-2.5}{p}{3.0cm}{드론 추정}{TCP 기준 오차·속도}
+\begin{scope}[on background layer]\node[ctn, fit=(q1)(q3)] (qc) {};\end{scope}
+\node[lbl, anchor=south west] at (qc.north west) {Query 입력};
+\nd{st}{5.6,-4.3}{p}{3.0cm}{정규화 $\to$ Linear}{상태 토큰 $1\times64$ + $e_{\text{상태}}$}
+\nd{cat}{5.6,-6.0}{g,thick}{6.8cm}{토큰 이어 붙이기 (행 방향)}{$(1+256+T)\times64$, 예: $277\times64$}
+\nd{tf}{5.6,-7.6}{g,thick}{6.8cm}{Transformer encoder $\times L$층 (예: 2)}{self-attention $\to$ Add \& LN $\to$ FFN $\to$ Add \& LN (Q, K, V 모두 같은 집합)}
+\nd{ro}{5.6,-9.2}{g,thick}{3.0cm}{상태 토큰 출력}{$1\times64$ 꺼내기}
+\nd{mlp}{5.6,-10.8}{g}{3.4cm}{Concat $\to$ MLP}{[query 원본 ; 상태 토큰 출력]}
+\nd{o1}{4.5,-12.5}{g}{1.6cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{6.7,-12.5}{g}{1.6cm}{그리퍼 명령}{Bernoulli}
+\draw[arr] (im1)--(im2); \draw[arr] (im2)--(im3);
+\draw[arr] (tr1)--(tr2); \draw[arr] (tr2)--(tr3);
+\draw[arr] (qc.south -| st.north) -- (st.north);
+\draw[arr] (im3.south) |- (cat.west);
+\draw[arr] (tr3.south) |- (cat.east);
+\draw[arr] (st)--(cat);
+\draw[arr] (cat)--(tf); \draw[arr] (tf)--(ro); \draw[arr] (ro)--(mlp);
+\draw[arr] ([xshift=-1.1cm]mlp.south) -- ([xshift=-1.1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1.1cm]mlp.south) -- ([xshift=1.1cm]mlp.south |- o2.north);
+\draw[sk] ([xshift=1.2cm]qc.north) -- ++(0,0.55) -| (13.5,-10.8) -- (mlp.east);
+\end{tikzpicture}
+\caption{후보 5. 굵은 테두리가 후보 5에서 새로 들어간 부분이다. 궤적 토큰은 후보 3과 비교할 때만 넣는다. visual attention map은 마지막 층에서 상태 토큰이 이미지 토큰을 보는 가중치 한 줄($1\times256\to16\times16$)을 이미지에 겹쳐 그린다(LocoTransformer 그림 3과 같은 방식). 앞 층에서 토큰끼리 이미 섞인 뒤라 후보 1의 지도보다 해석이 간접적이다.}
+\end{figure}
+
+% ======================= 후보 6 =======================
+\clearpage
+\subsubsection*{후보 6. 고정 query–이미지 cross attention (상태 조건 없음, ablation용)}
+후보 1에서 query만 학습되는 고정 벡터 $q^*$($1\times64$)로 바꾼다. 처음에는 0 근처 무작위 값이고 다른 가중치처럼 gradient로 학습되며, 학습 후에는 입력과 상관없이 같은 값을 쓴다(“고정” = 상태에 따라 안 바뀜). 학습된 $q^*$는 key 공간에서 “찾고 싶은 모양의 방향”, 즉 이미지 토큰을 훑는 템플릿 하나다.
+\begin{itemize}
+  \item 후보 1은 템플릿을 상태에 따라 매 순간 새로 만들고, 후보 6은 하나만 쓴다. 볼 곳을 이미지 내용만으로 정하는 attention pooling이다.
+  \item 이미지 자체가 상황에 따라 바뀌어서(가까우면 드론이 크게 보임) 보는 곳이 완전히 고정되지는 않는다. 그래서 상태 조건의 효과를 작게 잡는 보수적인 비교다.
+  \item 후보 1 $>$ 후보 6이면 “state-conditioned” 주장의 직접 근거, 비슷하면 attention의 이득은 이미지 선택에서 오고 상태 조건은 크게 필요 없다는 뜻. 두 후보의 visual attention map을 접근 단계와 잡기 직전에 나란히 비교한다.
+  \item MLP 입력: [상태 입력 ; attention 출력]. 상태는 MLP에서만 쓰인다.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{im1}{0,0}{g}{3.0cm}{손목 이미지}{$128\times128$}
+\nd{im2}{0,-1.5}{g}{3.0cm}{CNN $n$층}{$\to16\times16\times61$}
+\nd{im3}{0,-3.0}{g}{3.0cm}{$\oplus$ 위치 정보}{칸마다 $k$차원}
+\nd{im4}{0,-4.5}{g}{3.0cm}{이미지 토큰 $\to$ K, V}{$256\times64$}
+\nd{q1}{5.6,-0.1}{p}{3.0cm}{현재 상태}{팔, EE, 그리퍼, $a_{t-1}$, 베이스}
+\nd{q2}{5.6,-1.3}{p}{3.0cm}{이력 요약}{팔·베이스·드론, 1D CNN}
+\nd{q3}{5.6,-2.5}{p}{3.0cm}{드론 추정}{TCP 기준 오차·속도}
+\begin{scope}[on background layer]\node[ctn, fit=(q1)(q3)] (qc) {};\end{scope}
+\node[lbl, anchor=south west] at (qc.north west) {상태 입력 (MLP로만)};
+\nd{qs}{5.6,-4.5}{o}{3.0cm}{고정 query $q^*$}{학습 벡터 $1\times64$, 상태 무관}
+\nd{att}{2.8,-6.3}{g}{4.4cm}{고정 query–이미지 attention}{MHA $\to1\times64$ (상태 조건 없음)}
+\nd{vis}{-1.1,-8.1}{v}{2.6cm}{Visual attention map}{$1\times256\to16\times16$}
+\nd{mlp}{2.8,-8.1}{g}{3.4cm}{Concat $\to$ MLP}{[상태 입력 ; 출력 $1\times64$]}
+\nd{o1}{1.8,-9.8}{g}{1.6cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{3.8,-9.8}{g}{1.6cm}{그리퍼 명령}{Bernoulli}
+\draw[arr] (im1)--(im2); \draw[arr] (im2)--(im3); \draw[arr] (im3)--(im4);
+\draw[arr] (im4.south) -- ++(0,-0.45) -| node[lbl,pos=0.3,above]{K, V} ([xshift=-1.2cm]att.north);
+\draw[arr] (qs.south) -- ++(0,-0.45) -| node[lbl,pos=0.3,above]{Q} ([xshift=1.2cm]att.north);
+\draw[arr] (att)--(mlp);
+\draw[darr] (att.west) -| (vis.north);
+\draw[arr] ([xshift=-1cm]mlp.south) -- ([xshift=-1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1cm]mlp.south) -- ([xshift=1cm]mlp.south |- o2.north);
+\draw[sk] (qc.east) -- ++(0.5,0) |- (mlp.east);
+\end{tikzpicture}
+\caption{후보 6. 상태 입력에서 attention으로 가는 선이 없고, Q는 주황색 고정 query $q^*$에서 온다. 상태는 보라색 선으로 MLP에만 들어간다.}
+\end{figure}
+
+% ======================= 후보 7 =======================
+\clearpage
+\subsubsection*{후보 7. CNN 압축 + MLP (attention 없음, MLP baseline)}
+후보 1과 같은 CNN의 feature map을 펼친 뒤 Linear로 $1\times64$ 벡터 하나로 줄여 상태와 이어 붙인다. He 2025의 “CNN downsample” 비교와 같은 역할이고 로봇 학습에서 가장 흔한 구조다. 칸들을 평균 내는 전역 평균(global average pooling)은 “어디”가 사라져 불공정하니 쓰지 않는다. CNN과 출력 크기(64)를 같게 두면 차이는 “attention으로 고르느냐, 전부 펼쳐 압축하느냐” 하나뿐이다.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{im1}{0,0}{g}{3.0cm}{손목 이미지}{$128\times128$, RGB·depth (seg는 결정 대기)}
+\nd{im2}{0,-1.5}{g}{3.0cm}{CNN $n$층}{$\to16\times16\times61$ (후보 1과 같음)}
+\nd{im3}{0,-3.0}{o}{3.0cm}{펼치기 $\to$ Linear}{이미지 벡터 $1\times64$}
+\nd{q1}{5.6,-0.1}{p}{3.0cm}{현재 상태}{팔, EE, 그리퍼, $a_{t-1}$, 베이스}
+\nd{q2}{5.6,-1.3}{p}{3.0cm}{이력 요약}{팔·베이스·드론, 1D CNN}
+\nd{q3}{5.6,-2.5}{p}{3.0cm}{드론 추정}{TCP 기준 오차·속도}
+\begin{scope}[on background layer]\node[ctn, fit=(q1)(q3)] (qc) {};\end{scope}
+\node[lbl, anchor=south west] at (qc.north west) {상태 입력 (concat)};
+\nd{mlp}{3.0,-5.2}{g}{3.6cm}{Concat $\to$ MLP}{[상태 입력 ; 이미지 벡터 $1\times64$]}
+\nd{o1}{2.0,-6.9}{g}{1.6cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{4.0,-6.9}{g}{1.6cm}{그리퍼 명령}{Bernoulli}
+\draw[arr] (im1)--(im2); \draw[arr] (im2)--(im3);
+\draw[arr] (im3.south) -- ++(0,-0.45) -| ([xshift=-1.1cm]mlp.north);
+\draw[sk] (qc.south) -- ++(0,-0.45) -| ([xshift=1.1cm]mlp.north);
+\draw[arr] ([xshift=-1cm]mlp.south) -- ([xshift=-1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1cm]mlp.south) -- ([xshift=1cm]mlp.south |- o2.north);
+\end{tikzpicture}
+\caption{후보 7. 위치 정보, 토큰, cross attention 부분이 주황색 “펼치기 $\to$ Linear” 하나로 바뀌었다. 이미지 벡터는 상태와 관계없이 만들어진다.}
+\end{figure}
+
+% ======================= 후보 8 =======================
+\clearpage
+\subsubsection*{후보 8. 마커만 쓰는 student (이미지 없음)}
+상태 입력만 MLP에 넣는다. 드론 정보는 마커 추정값뿐이다. 학습 파이프라인은 같다. 이미지가 마커 외에 무엇을 더하는지(잡을 부위, 마커 끊김에 대한 강인성, 마커 없는 드론으로의 확장) 확인하는 비교이고, 마커 검출을 끊는 조건에서 후보 1과 비교하는 게 핵심이다.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{img}{0,-1.3}{v}{2.6cm}{손목 이미지}{사용하지 않음}
+\nd{q1}{4.6,-0.1}{p}{3.0cm}{현재 상태}{팔, EE, 그리퍼, $a_{t-1}$, 베이스}
+\nd{q2}{4.6,-1.3}{p}{3.0cm}{이력 요약}{팔·베이스·드론, 1D CNN}
+\nd{q3}{4.6,-2.5}{o}{3.0cm}{드론 추정}{TCP 기준 오차·속도}
+\begin{scope}[on background layer]\node[ctn, fit=(q1)(q3)] (qc) {};\end{scope}
+\node[lbl, anchor=south west] at (qc.north west) {상태 입력 (concat)};
+\nd{mlp}{4.6,-4.4}{g}{3.6cm}{MLP}{입력: 상태 입력만}
+\nd{o1}{3.6,-6.1}{g}{1.6cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{5.6,-6.1}{g}{1.6cm}{그리퍼 명령}{Bernoulli}
+\draw[sk] (qc.south) -- (mlp.north);
+\draw[arr] ([xshift=-1cm]mlp.south) -- ([xshift=-1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1cm]mlp.south) -- ([xshift=1cm]mlp.south |- o2.north);
+\end{tikzpicture}
+\caption{후보 8. 주황색 상자(마커 추정)가 드론에 대한 유일한 정보다.}
+\end{figure}
+
+% ======================= 후보 9 (DQ-Net 리뷰 중 추가) =======================
+\clearpage
+\subsubsection*{후보 9. DQ-Net식 student (프레임 벡터 + 시간축 self-attention)}
+DQ-Net(Liang et al., AAAI 2026) student 구조를 이 과제에 맞춘 비교군이다. 가장 가까운 선행 연구라서 “DQ-Net처럼 하면 안 되나?”라는 질문에 실험으로 답한다.
+\begin{itemize}
+  \item 이미지: 프레임마다 후보 1과 같은 CNN $\to$ 펼치기 $\to$ Linear로 $1\times64$ 벡터 \textbf{하나}. 이미지 공간 정보는 이 단계에서 벡터 하나로 눌린다.
+  \item 시간 위치: 프레임 벡터에 위치 인코딩(DQ-Net은 고정 사인 PE) 또는 상대 시간 $\tau$를 더한다. self-attention과 평균은 순서를 모르므로 이것이 없으면 움직임 방향을 구별할 수 없다.
+  \item 상태 토큰: query 입력 $\to$ Linear $\to$ $1\times64$를 프레임 토큰 앞에 붙인다(prepend). 위치 인코딩은 없다.
+  \item $[s, f_1, \dots, f_T]$에 self-attention 2층. 출력 중 프레임 토큰들을 \textbf{평균}하고 $s'$는 버린다. \textbf{9$'$}는 같은 구조에서 $s'$ 출력을 쓴다(한 줄 수정).
+  \item MLP 입력: [query 원본 ; 평균 벡터]. DQ-Net도 원본 상태를 행동 head에 다시 넣는다.
+  \item 답하는 질문: 이미지를 프레임 벡터로 눌러 시간축 attention만 해도 되나(공간 선택의 필요성), 누가 질문하나(이미지가 상태를 보나, 상태가 이미지를 고르나), 상태 토큰 출력을 버려도 되나.
+  \item 공정성: 후보 1과 같은 CNN, 같은 query 입력(이력 요약, 드론 추정 포함), 같은 시간 창, 비슷한 파라미터 수. DQ-Net은 손목·베이스 두 카메라와 목표만 남긴 depth를 썼지만 여기서는 후보 1과 같은 손목 이미지로 맞춘다. 논문에는 “DQ-Net-style student (our reimplementation)”로 쓰고, 논문 본문이 아니라 공개 코드 기준으로 재구현한다.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{im1}{0,0}{g}{3.0cm}{손목 이미지 $T$프레임}{$128\times128$, 후보 1과 같음}
+\nd{im2}{0,-1.5}{g}{3.0cm}{CNN $n$층}{프레임마다, 후보 1과 같음}
+\nd{im3}{0,-3.0}{o}{3.0cm}{펼치기 $\to$ Linear}{프레임마다 $1\times64$}
+\nd{im4}{0,-4.5}{o}{3.0cm}{$\oplus$ 시간 위치}{PE 또는 $\tau$ $\to f_1..f_T$}
+\nd{q1}{5.6,-0.1}{p}{3.0cm}{현재 상태}{팔, EE, 그리퍼, $a_{t-1}$, 베이스}
+\nd{q2}{5.6,-1.3}{p}{3.0cm}{이력 요약}{팔·베이스·드론, 1D CNN}
+\nd{q3}{5.6,-2.5}{p}{3.0cm}{드론 추정}{TCP 기준 오차·속도}
+\begin{scope}[on background layer]\node[ctn, fit=(q1)(q3)] (qc) {};\end{scope}
+\node[lbl, anchor=south west] at (qc.north west) {Query 입력 (concat)};
+\nd{qp}{5.6,-4.5}{p}{3.0cm}{Linear}{상태 토큰 $s$: $1\times64$}
+\nd{att}{2.8,-6.3}{o}{4.6cm}{$[s, f_1, \dots, f_T]$ self-attention}{2층, 시간축}
+\nd{pool}{2.8,-7.9}{o}{4.6cm}{프레임 출력 평균}{$s'$는 버림 (9$'$는 $s'$ 사용)}
+\nd{mlp}{2.8,-9.5}{g}{3.4cm}{Concat $\to$ MLP}{[query 원본 ; 평균 $1\times64$]}
+\nd{o1}{1.8,-11.2}{g}{1.6cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{3.8,-11.2}{g}{1.6cm}{그리퍼 명령}{Bernoulli}
+\draw[arr] (im1)--(im2); \draw[arr] (im2)--(im3); \draw[arr] (im3)--(im4);
+\draw[arr] (qc.south -| qp.north) -- (qp.north);
+\draw[arr] (im4.south) -- ++(0,-0.45) -| node[lbl,pos=0.3,above]{$f_1..f_T$} ([xshift=-1.3cm]att.north);
+\draw[arr] (qp.south) -- ++(0,-0.45) -| node[lbl,pos=0.3,above]{$s$ (앞에 붙임)} ([xshift=1.3cm]att.north);
+\draw[arr] (att)--(pool); \draw[arr] (pool)--(mlp);
+\draw[arr] ([xshift=-1cm]mlp.south) -- ([xshift=-1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1cm]mlp.south) -- ([xshift=1cm]mlp.south |- o2.north);
+\draw[sk] (qc.east) -- ++(0.5,0) |- (mlp.east);
+\end{tikzpicture}
+\caption{후보 9. 주황색이 후보 1과 다른 부분이다. 이미지를 프레임마다 벡터 하나로 누르고, 상태 토큰과 함께 시간축 self-attention을 한 뒤 프레임 출력을 평균한다. attention이 이미지의 어느 부분을 볼지는 고를 수 없다.}
+\end{figure}
+
+% ======================= 후보 10 (DQ-Net 리뷰 중 추가) =======================
+\clearpage
+\subsubsection*{후보 10. 주 후보 + 파지 지점 memory 모듈 (+M)}
+DQ-Net teacher의 Grasp Fusion Module에서 착안한 모듈이다. 드론 파지 지점 후보를 memory로 두고, 상태 query가 후보 토큰을 cross attention으로 본다. 새 정책 구조가 아니라 후보 1이나 3에 붙였다 뗄 수 있는 모듈이다. 우선순위는 \textbf{필수}다. 본문 ablation에 ``M 없이''와 10-rule(규칙 선택)을 반드시 넣는다.
+\begin{itemize}
+  \item \textbf{오프라인 (한 번)}: CAD로 드론 파지 지점 $\times$ 접근 방향 후보를 만든다(밑면 프레임·랜딩 기어, 아래 접근, 대칭으로 겹치는 것은 정리해 8$\sim$16개 정도). 많은 env에서 정해진 동작으로 잡아 보며(베이스 흔들림, 드론 drift, 접근 속도, 닫는 시점을 바꿈, 성공 기준은 예를 들어 닫은 뒤 $N$초 유지) (a) 기준 조건의 성공률 = 고정 품질 $q_i^S$ (표, drone grasp library), (b) 모든 시도로 품질 MLP $Q$(후보 오차, 지금 상황 $\to$ 성공 확률)를 학습해 고정한다.
+  \item \textbf{매 step}: 후보 $i$를 TCP 기준 오차 $e_i$(위치 3 + 회전 6D)로 바꾼다(teacher는 참값, student는 마커 추정 + FK). 지금 품질 $q_i^D = Q(e_i, c_t)$. 토큰 $=[e_i ; q_i^S ; q_i^D ;$ 도달 가능성 ; 후보 종류$] \to$ Linear $\to 64$.
+  \item Q는 후보 1과 같은 query. 출력 $z_M$($1\times64$)은 \textbf{feature로만} MLP에 넣는다. DQ-Net GFM처럼 후보 자세를 가중 평균해 목표로 쓰면 오일러각이 섞이거나 반대편 후보가 섞인다. 가중치 $\alpha$는 “정책이 노리는 후보”를 보여 주는 분석 그림이 된다.
+  \item 변형(번호 없이 후보 10 안에서 비교): \textbf{10-rule}(품질이 가장 높은 후보를 규칙으로 선택), \textbf{10-S}(고정 품질만), \textbf{10-SQ}(고정 + 지금 품질, 완성형), \textbf{10-SQb}(10-SQ + attention 점수에 $\beta\log q_i^D$ bias), 선택으로 10-CGN(Contact-GraspNet 후보).
+  \item 차별점: DQ-Net은 후보가 privileged라 teacher에만 있었고 student와 차이가 컸다(L4 74.3\% $\to$ 41.0\%). 이 과제는 CAD + 마커로 후보를 실측 계산할 수 있어 student도 memory를 유지한다.
+  \item 주의: 정해진 동작으로 잰 품질은 학습된 정책의 성공률과 다를 수 있다. student 입력의 추정 잡음을 $Q$ 학습에도 넣는다. $Q$를 정책과 같이 학습하면 “품질”의 의미가 사라지므로 고정이 기본이다. 마커가 끊기면 마지막 추정 + 이력으로 버틴다. teacher 단계에서 먼저 효과를 확인한다.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\nd{cad}{0,0}{o}{2.9cm}{드론 CAD 후보}{지점 $\times$ 접근 방향}
+\nd{sim}{3.6,0}{o}{2.9cm}{sim 파지 시도}{많은 env, 여러 조건}
+\nd{lib}{7.2,0}{o}{2.9cm}{drone grasp library}{품질 표 + 품질 MLP $Q$}
+\begin{scope}[on background layer]\node[ctn, fit=(cad)(lib)] (off) {};\end{scope}
+\node[lbl, anchor=south west] at (off.north west) {오프라인 (한 번)};
+\nd{est}{0,-2.2}{g}{2.9cm}{드론 추정 + FK}{student는 마커 추정}
+\nd{tok}{3.6,-2.2}{o}{2.9cm}{후보 토큰 $N$개}{$e_i$ + 고정·지금 품질}
+\nd{qin}{0,-4.0}{p}{2.9cm}{Query 입력}{후보 1과 같음}
+\nd{att}{3.6,-4.0}{o}{2.9cm}{상태–후보 cross attention}{$\to z_M$: $1\times64$}
+\nd{al}{7.2,-4.0}{v}{2.9cm}{가중치 $\alpha$}{노리는 후보 (분석)}
+\nd{img}{7.2,-5.8}{g}{2.9cm}{이미지 경로}{후보 1·3의 attention 출력}
+\nd{mlp}{3.6,-5.8}{g}{3.3cm}{Concat $\to$ MLP}{[query 원본 ; 이미지 ; $z_M$]}
+\nd{o1}{2.6,-7.5}{g}{1.6cm}{팔 위치 명령}{Gaussian}
+\nd{o2}{4.6,-7.5}{g}{1.6cm}{그리퍼 명령}{Bernoulli}
+\draw[arr] (cad)--(sim); \draw[arr] (sim)--(lib);
+\draw[arr] (lib.south) -- ++(0,-0.7) -| ([xshift=0.9cm]tok.north);
+\draw[arr] (est)--(tok);
+\draw[arr] (tok)--node[lbl,right]{K, V}(att);
+\draw[arr] (qin)--node[lbl,above]{Q}(att);
+\draw[darr] (att)--(al);
+\draw[arr] (att)--(mlp);
+\draw[arr] (img)--(mlp);
+\draw[sk] (qin.south) |- (mlp.west);
+\draw[arr] ([xshift=-1cm]mlp.south) -- ([xshift=-1cm]mlp.south |- o1.north);
+\draw[arr] ([xshift=1cm]mlp.south) -- ([xshift=1cm]mlp.south |- o2.north);
+\end{tikzpicture}
+\caption{후보 10 (+M 모듈, 완성형 10-SQ). 주황색이 추가된 부분이다. 오프라인에서 품질을 만들어 두고, 매 step 후보 토큰에 품질을 실어 상태 query가 고른다. 출력 $z_M$은 이미지 경로 출력, query 원본과 함께 MLP로 간다.}
+\end{figure}
+
+\clearpage
+
+\clearpage
+\section{검증 방법}
+
+\subsection{실제로 쓰이는지 확인하는 방법}
+\begin{itemize}
+  \item \textbf{가장 큰 위험은 수렴 실패보다 지름길 학습}: 마커가 드론 위치를 이미 꽤 정확히 주니, 정책이 이미지를 거의 안 보고 마커에만 기댈 수 있다. 대책: 학습 중 마커 추정값을 가끔 지우거나 흔들기(dropout), distillation 때 attention 출력에서 드론 상대 위치를 복원하는 보조 loss(선례: DextrAH-G는 student가 물체 위치를 가중치 0.1로 함께 예측하고, 배치 때 상태 기계에도 씀).
+  \item \textbf{attention 엔트로피}: 학습 중 가중치가 고르게 퍼져 있는지(붕괴) 몰려 있는지 추적. 붕괴 대책: query·토큰 정규화, 작은 초기값, 학습률 warmup.
+  \item \textbf{입력 가리기}: 이미지를 가렸을 때 성능이 떨어지면 이미지를 쓰고 있는 것. 가릴 때는 0이 아니라 관측 정규화기의 평균·분산에서 뽑은 값으로 바꾼다(0은 학습 때 본 적 없는 값). 미래 토큰은 시점 $\tau$별로 가려 의존도를 그린다(Ma 2022 리뷰 중 추가; Ma 그림 11에서는 가장 가까운 0--0.2 s가 가장 중요했고 0.8 s가 0.4·0.6 s보다 중요했다).
+  \item \textbf{마커 끊김 조건}: 후보 1 vs 후보 7, 8. 이미지 attention의 가치를 보여주는 가장 확실한 결과.
+  \item \textbf{처음 보는 베이스 운동}: 학습에 없던 주파수·진폭에서 후보 2 vs 3 (그리고 2e vs 3e). 시간 attention의 가치가 나올 가능성이 가장 큰 곳.
+  \item \textbf{Trajectory attention profile}: 가로축 $\tau$($-P\dots0\dots+H$), 세로축 가중치(합 1, head 평균). 매 step의 profile을 이어 붙여 가로축 = 에피소드 시간, 세로축 = $\tau$, 색 = 가중치로 그리면, “접촉까지 남은 시간” 가설이 맞을 때 진한 띠가 접근하면서 먼 미래에서 가까운 미래로 내려오는 대각선이 된다. 띠가 가로로 평평하면 상태에 따라 보는 시점이 안 바뀌는 것이라 후보 2와 사실상 같다.
+  \item \textbf{주의}: 가중치가 크다는 건 “출력에 많이 섞였다”는 뜻이지 인과적 중요도의 증거는 아니다. 확실히 하려면 봉우리 토큰을 가렸을 때 행동 변화를 본다.
+  \item \textbf{MPC 고정 가중치와 비교 (Woolfrey 2021 리뷰 중 추가)}: 무제약 MPC의 첫 행동은 미래 오차 $\hat e(t+i)$에 \textbf{고정 가중치}를 곱한 선형식이다(논문 설정에서 가중치는 앞 약 0.1 s에 몰림). student는 같은 $e(\tau)$ 토큰에 \textbf{상태에 따라 바뀌는 가중치}(attention)를 곱한다. MPC의 가중치 곡선과 student의 trajectory attention profile(접근 단계 / 잡기 직전)을 나란히 그리면 “MPC는 고정 가중치로 미래를 보고, 우리는 상황에 따라 볼 시점을 고른다”를 보여 줄 수 있다.
+  \item \textbf{예측 오차 개입 실험 (Woolfrey 2021 리뷰 중 추가, 주 분석 후보)}: 예측한 $e(\tau)$에 잡음·편향을 수준별로(전체 또는 특정 $\tau$ 구간) 넣고 성공률 곡선을 그린다. Ours, MPC, 후보 2/2e를 같은 그림에. 잡음 0이 oracle, 실제 예측기가 곡선 위의 한 점이다. 상관이 아니라 개입이라 인과적으로 말할 수 있고, “예측기가 얼마나 좋아야 하나”, “예측이 틀리면 구조가 버티나”에 답한다. 보조로 Woolfrey 그림 11형($\tau$별 예측 오차와 포획 결과의 AUC)과 attention 가중치 vs $\tau$별 예측 오차(덜 정확한 시점을 덜 보는지)를 둔다. Ma 2022 리뷰 중 보강: 잡음·편향 외에 \textbf{배율}(예: 0.5--1.5$\times$)과 \textbf{지연}(0--100 ms)도 넣는다. Ma는 이런 체계적 오차 없이 평가해 RNN과 MLP 인코더의 차이가 드러나지 않았다고 스스로 적었다 $\to$ 후보 2와 3의 차이는 이 실험에서 나올 가능성이 크다.
+  \item \textbf{그림자 MPC 분석 (Jeon 2026 리뷰 중 추가)}: 실행은 Ours로 하고, 같은 상태에서 MPC 비교군 (3)이 냈을 명령을 계산만 해 둔다. 두 명령의 차이의 크기와 방향(코사인 유사도)을 베이스 위상과 드론까지 거리별로 그리면 “학습 정책이 모델 기반 제어와 어디서 다르게 움직이나”가 보인다(Jeon 그림 15--16의 잔차/MPC 비와 코사인을 응용). Ours가 잔차형이 아니어도 쓸 수 있고, attention profile 분석과 짝이 된다. Jeon의 토크 잔차는 기본 자세로 당기는 PD 항 때문에 반대 방향이 구조적으로 섞였는데, 위치끼리 비교하면 그 문제가 없다.
+  \item 성공률과 함께 파라미터 수, 추론 시간, 학습 시간을 같은 표에 적어 효율도 비교 지표로 쓴다(FLOPs와 배치 하드웨어 지연은 비교 실험 절의 “후보별 계산량과 지연” 항목과 같은 표). “수렴이 빠르다”는 주장은 학습 곡선(환경 step 수 대비 성공률, distillation 샘플 수 대비 모방 오차)으로 보여야 한다.
+\end{itemize}
+
+\clearpage
+\section{학습 파이프라인}
+
+\subsection{학습 파이프라인 매핑}
+\begin{tabularx}{\textwidth}{@{}p{3.3cm}YY@{}}
+\toprule
+ & He 2025 & 연구 \\
+\midrule
+기술 익히기 & Stage 1: 깨끗한 관측, 기본 지형, 지형 curriculum & teacher: student가 추론할 수 있는 정보 + 잡음(드론 자세에 잡음, 베이스 미래는 참값 대신 예측기 출력), critic은 참값·참 미래·접촉 전부(DextrAH-G 리뷰 중 수정), 이미지 없음, PPO + 베이스 운동 curriculum(진폭·주파수 단계). 두 단계 선택지(Catch It! 리뷰 중 추가): 1단계는 그리퍼를 연 채 고정하고 추적, 2단계에서 닫기 가지를 추가(출력층을 작게 초기화해 닫기 확률 $\approx0$, 팔 가지는 불러와 미세조정, critic은 새로). 근거가 12자유도 손이라 1자유도 그리퍼에서는 한 단계 학습과 비교해 확인 \\
+조건에 맞추기 & Stage 2: 노이즈, drift, 밀기, 랜덤화, critic은 깨끗한 관측 & distillation(누적 없는 온라인 DAgger: student가 직접 움직이고 teacher가 실시간 정답을 붙임, 쓴 데이터는 버림. v1 = RSL-RL, 256 env $\times$ 24 step, 2 epoch, Huber, $\beta=0$로 DextrAH-G와 같은 계열. 초반 teacher 혼합은 선택) $\to$ PPO 미세조정(critic은 privileged 정보, 비대칭) \\
+critic 준비 & Stage 1 critic을 복사 & distillation에는 critic이 없으니, 미세조정 직전에 actor를 고정하고 critic만 먼저 몇 iteration 학습 \\
+\bottomrule
+\end{tabularx}
+
+\subsubsection*{teacher 정보와 증류 세부 (DextrAH-G 리뷰 중 추가)}
+\begin{itemize}
+  \item \textbf{정보 원칙}: teacher = student가 추론할 수 있는 정보 + 잡음, critic = 전부. teacher가 정확한 특권 정보에 기대면 student가 따라 할 수 없는 행동을 배운다(DextrAH-G는 teacher에게 2 cm·0.1 rad 잡음 섞인 물체 자세만 주고, 실제로 추정하기 어려운 물체 속도는 뺐다).
+  \item \textbf{teacher 기억}: 특권 정보를 받는 teacher도 상태가 있는 쪽이 MLP보다 성공률이 높았다(DextrAH-G). teacher에 이력 입력이나 RNN(skip 연결로 안정화), critic은 참값 MLP. 시드 3–5개를 학습해 sim·실제로 고른다.
+  \item \textbf{v2 증류에 덧붙일 것}: (1) student–teacher 성공률 격차 기록(DextrAH-G: 물체별 80 vs 85\%), (2) 그리퍼 손실은 teacher 닫기 확률을 정답으로 한 BCE, 팔은 MSE/Huber, (3) 드론 상대 위치 보조 출력(가중치 약 0.1), (4) iteration마다 env 일부(예: 20\%)를 큰 파도·마커 가림 조건으로 고정해 잊음 방지(재생 버퍼보다 메모리가 쌈), (5) 선택: 초반 $\beta$ 혼합이나 에피소드 앞 $k$ step teacher 운전(v1 초반 증류가 느렸을 때만).
+  \item \textbf{증류 손실 구성 (Ma 2022 리뷰 중 추가, 사용자: 고려할 만함)}: Ma 2022는 행동만 맞추지 않고 세 종류를 더한다. $L=L_{\text{action}}+L_{\text{embedding}}+L_{\text{decoder}}$, $L_{\text{decoder}}=L_{\text{priv}}+L_{\text{scan}}+L_{w1}+L_{w2}$. (1) \textbf{행동}: student와 teacher 행동의 차이(결과만 맞춤). (2) \textbf{임베딩}: student의 렌치·지형 임베딩을 teacher의 것으로 회귀(특권 정보를 \emph{어디에} 담을지 직접 가르침; teacher가 입력별 인코더라 student 모듈과 짝이 맞음). (3) \textbf{디코더}: 기억(belief) 모듈에서 특권 정보, 높이 스캔, 지금 걸린 외부 렌치($L_{w1}$, 논문에 “scaled MSE”로 명시), 관측 안 되는 외란 크기($L_{w2}$)를 복원(기억 안에 그 정보가 들도록 강제; 출력은 하중 추정 등에 쓸모). 행동·임베딩의 손실 형태와 각 항의 가중치는 논문에 없다(식은 모두 1로 더함). 계보: Lee 2020(행동 + 잠재 특징) + Miki의 belief 디코더.
+  \item \textbf{우리 적용}: (a) 디코더형은 이미 v2의 드론 상대 위치 보조 출력으로 있음. Ma처럼 \textbf{미래 토큰이 닿지 않는 이력 경로에만} 붙이는 선택지를 함께 검토(예측기가 틀려도 이력만으로 상대 위치를 읽는 능력이 따로 남고, “예측 vs 이력 디코딩” 비교가 가능; Ma는 렌치 예측을 받는 RNN과 받지 않는 belief RNN을 분리). (b) 임베딩형은 새 선택지: teacher가 특권 정보(드론 상태, 베이스 미래 등)를 입력별로 인코딩하도록 만들면 student의 cross-attention 출력(또는 그 일부)을 그 임베딩에 회귀시킬 수 있음. teacher 구조를 그에 맞게 먼저 정해야 함. (c) 비교: “행동만 / + 임베딩 / + 디코더”를 학습 곡선과 student–teacher 성공률 격차로 비교.
+  \item \textbf{손실 정리 (Ma 2022 리뷰 마무리 때 추가)}: $L=L_{\text{action}}+\lambda_e L_{\text{embedding}}+\lambda_d L_{\text{decoder}}$, $L_{\text{action}}$ = 팔 Huber + 그리퍼 BCE, $L_{\text{embedding}}$ = 드론 상태·베이스 미래 임베딩(teacher를 입력별 인코더로 만들 때만), $L_{\text{decoder}}=L_{\text{rel}}+L_{\text{rand}}+L_{\text{priv}}$. (d) $L_{\text{rand}}$(새로, Ma의 $L_{w2}$에 대응): 이력 경로에서 에피소드 랜덤화 값(캘리브레이션 오프셋, 지연, 드론 드리프트 크기)을 복원한다. 정책이 이 값을 스스로 식별하게 되고(RMA와 같은 발상), 실물에서 “정책이 지연을 몇 ms로 보고 있나”를 확인하는 진단 출력이 된다(정답은 랜덤화의 “뽑힌 값 기록”). 우선순위 $L_{\text{rel}}\to L_{\text{rand}}\to L_{\text{embedding}}$, 보조 가중치는 약 0.1에서 시작해 student–teacher 격차를 감시한다. (Kim 2026 리뷰 중 추가) 채널마다 학습하는 불확실성 $\sigma$로 가중하면(Kendall 2018, Kim의 $L_{\text{ctx}}$) 관측하기 어려운 채널이 손으로 가중치를 정하지 않아도 덜 반영된다. (a)의 근거: Ma는 RNN을 둘로 나눈 이유를 “디코더가 예측 관측에 방해받지 않고 proprio와 지각 정보만으로 외부 렌치를 복원하게 하려는 것”이라고 밝혔다.
+  \item \textbf{생성형 헤드는 조건부로 검토 (GR00T N1 리뷰 중 추가)}: 학습한 student가 망설이거나 두 행동 사이를 오가는 실패를 보이면, 비슷한 student 관측에서의 teacher 행동 분포를 모아 본다. 그 분포가 두 갈래로 갈리면, 그때 생성형 헤드(또는 Diffusion Policy식 비교군)를 검토한다.
+\end{itemize}
+
+\subsubsection*{랜덤화할 오차 (DextrAH-G 리뷰 중 수정: 단계를 나눔)}
+처음에는 “distillation과 미세조정에서 student 입력에만”으로 적었지만, DextrAH-G처럼 단계를 나눈다. \textbf{teacher 학습부터}: 물리 파라미터, 위치 제어기 게인과 지연, 외란, 행동 잡음, 중간 크기의 관측 잡음(상관 = 에피소드마다 고정되는 캘리브레이션 오프셋, 비상관 = 매 step 마커 흔들림). teacher가 잡음 속에서 여유 있게 접근하는 법을 먼저 배워야 student가 따라 하기 쉽다. \textbf{증류부터(student만)}: 이미지 잡음, depth 구멍, 마커 추정 편향, 손목 카메라 위치 흔들기, 가림처럼 센서 고유의 것. 아래 표에서 센서 지연과 예측 오차는 teacher부터, 카메라·마커·depth 행은 증류부터 넣는다.
+
+\begin{tabularx}{\textwidth}{@{}p{3.4cm}YY@{}}
+\toprule
+오차원 & 실제로 나타나는 모습 & 시뮬레이션에서 넣는 방법 \\
+\midrule
+손목 카메라 캘리브레이션 & 드론 상대 위치가 항상 일정하게 틀어져 보임 & 에피소드마다 카메라 장착 위치·각도 오프셋 \\
+마커 자세 추정 편향 & 거리·각도에 따라 위치, 특히 깊이가 일정하게 틀림 & 거리 비례 편향 + 노이즈 \\
+센서 지연 & 지연 $\times$ 상대 속도만큼 위치가 밀려 보임 (특히 중요) & 에피소드마다 지연 시간을 뽑아 관측을 늦게 줌 \\
+IMU/AHRS 편향 (L2) & 자이로 편향, yaw drift, 중력 방향 기울어짐 & 에피소드마다 고정 편향 + 천천히 변하는 random walk \\
+베이스 자세 측정 (L1) & mocap 수준의 잡음·지연·순간 가림 & 실측한 mocap 잡음·지연 범위로 \\
+베이스 운동 예측 오차 & AR 예측이 실제와 어긋남 & teacher·student 모두 정답 대신 예측기 출력(정보 원칙) \\
+depth 한계 & 가까운 거리·얇은 구조에서 값이 빔 & 거리 잘라내기, 구멍, 노이즈(출발점: DextrAH-G의 화소 빠짐 0.003, 무작위 값 0.003, 막대 0.0025, 상관 + 비상관 depth 잡음 모델) \\
+\bottomrule
+\end{tabularx}
+
+He 2025는 drift를 지형마다 학습 시작 때 한 번 뽑았지만, 연구에서는 실험마다 캘리브레이션과 지연이 달라지니 에피소드마다 새로 뽑는 쪽이 현실적이다. 범위는 실측(hand-eye 캘리브레이션 잔차, mocap과 비교한 마커 오차, 카메라 지연)보다 약간 넓게. 너무 넓으면 정책이 지나치게 조심스러워진다.
+
+\textbf{Catch It! 리뷰 중 추가}: (1) \textbf{시작 시점·위상}: 베이스 운동 위상과 드론 시작 시점을 에피소드마다 뽑는다(Catch It!은 던지는 시점 랜덤화를 “중요하다”고 씀). (2) \textbf{차분 속도}: 위치를 차분한 속도를 관측에 쓰면 sim에서도 잡음 섞인 위치를 차분한다. 깨끗한 차분에 작은 잡음을 더하면 실제보다 훨씬 조용하다(위치 잡음 1 cm, 25 Hz면 차분 속도 잡음 0.35 m/s로 Catch It! sim 값 0.01 m/s의 35배, 검토용 계산). (3) \textbf{뽑힌 값 기록}: 학습 중 실제로 뽑힌 게인·지연·오프셋을 기록해 분포를 확인한다(Catch It! 코드는 질량을 uniform(최솟값, 최솟값)으로 뽑아 랜덤화가 되지 않았음).
+
+\subsubsection*{시각 랜덤화와 증강 (ViT·Offline RL 검토 뒤 추가)}
+\textbf{목적}: 드론을 뺀 배경이 이상한 색·질감이거나 조명이 달라도 student가 잡도록 한다. teacher는 이미지를 보지 않으므로 student 이미지를 바꿔도 정답 행동은 그대로다. 그래서 증강은 DAgger 증류(지도학습) 안에서 student 입력에만 주면 되고, SAC나 오프라인 RL은 필요 없다(DrQ·RAD 같은 이미지 증강 RL은 teacher 없이 이미지로 RL을 할 때의 방법이다).
+\begin{itemize}
+  \item \textbf{두 층}: (1) \textbf{렌더링 랜덤화}: 배경 질감·색, 조명 방향·세기, 방해물, 손목 카메라 장착 위치·각도·내부 파라미터 흔들기. Isaac Lab은 시각 재질·조명·배경 질감을 실행 중 바꿀 수 있지만 CPU 기반 USD API를 쓰므로(Isaac Lab 2025) 매 step이 아니라 에피소드 리셋 때 뽑는다. (2) \textbf{이미지 단계 증강}: 색 지터, 밝기·대비, 잡음, 흐림, 일부 가리기. 카메라 출력이 GPU 텐서이므로 학습 코드에서 GPU로 처리한다. depth에는 위 표의 잡음·구멍 모델만, seg를 입력으로 쓰면 마스크 결손·경계 흔들림만 준다.
+  \item \textbf{배경 바꾸기}: sim의 정답 분할 마스크로 드론 픽셀은 그대로 두고 배경 픽셀만 무작위 색·질감·실사 사진으로 바꾼다. 목적에 가장 직접적인 증강이며, 이때 seg는 student 입력이 아니라 증강을 만드는 도구다.
+  \item \textbf{위치를 바꾸는 증강 제한}: 이미지 토큰에 위치 표현(\S\ref{sec:pos})이 붙어 attention이 고른 “어디”가 행동 방향이 되므로, 좌우 뒤집기는 쓰지 않고 이동·자르기는 몇 픽셀(캘리브레이션 오차 수준)까지만 둔다. 더 큰 시점 변화는 렌더링 단계의 카메라 장착 오프셋으로 줘서 이미지와 기하가 함께 바뀌게 한다.
+  \item \textbf{드론 외형}: 배경은 극단적으로 바꿔도 되지만 드론 색·프로펠러 흐림은 실제 범위 안에서만 바꾼다.
+  \item \textbf{seg 채널 주의}: sim seg는 완벽해서 student가 기대면 RGB 증강 효과가 가려지고, 실물에서는 분할 모델 오차를 그대로 맞는다. seg를 입력으로 두려면 실물 분할 오차를 흉내 내고, 아니면 RGB·depth만 쓴다(결정 필요).
+  \item \textbf{행동용과 손실용}: 행동에는 약한 증강(시각이 흐릴 때의 실수와 회복이 DAgger 데이터에 들어감), 손실 계산에는 강한 증강본 여러 개(렌더링 한 번으로 데이터 효율, epoch마다 새로 뽑기). 배경·조명은 에피소드마다, 잡음은 프레임마다 뽑고, 여러 프레임을 보는 후보(9)는 한 샘플 안에서 배경을 유지한다.
+  \item \textbf{잡기 직전 구간 (He 2025 리뷰 중 제안)}: 손목 카메라는 약 10$^\circ$ 기울여 달려 있어, 잡기 직전에는 depth가 최소 측정 거리 아래로 가고, 마커가 화면을 벗어나고, 그리퍼가 시야를 가릴 수 있다(마커 이탈과 가림은 확정된 문제는 아님). 손목 카메라가 D456으로 정해져 depth 쪽은 확정된 문제다(최고 해상도 최소 거리 약 52 cm. 낮은 해상도 depth 스트림으로 줄이는 방법과 마운트 위치의 영향은 \S\ref{sec:d456}). 증류 때 드론까지 거리가 짧은 구간에서 마커 추정과 이미지 일부를 확률적으로 끊어(마지막 값 유지 + 유효 여부 0), 마지막으로 보인 정보·이력·memory 토큰으로 버티도록 학습한다. 선례: DextrAH-G는 손이 물체를 가리는 구간을 student의 기억(GRU)과 물체 위치 보조 출력으로 버텼다. 평가는 마커 끊김 스윕의 “가까운 거리에서만 끊김” 조건으로 본다.
+  \item \textbf{미세조정과 평가}: PPO 미세조정에서도 같은 증강을 켠다(끄면 강건성을 잊을 수 있음). 평가는 깨끗한 이미지와 학습에 없던 배경·색·조명에서 하고, 검증 방법 절의 마커 지름길 위험을 고려해 \textbf{마커를 끊은 조건}에서 본다. 배경을 바꿔도 visual attention map이 드론에 머무는지 그림으로 보인다.
+  \item 참고: Isaac Lab 3.0의 Cosmos 기반 증강(시연 영상에 시각 변화를 입히는 모방학습용 기능)은 오프라인 데이터셋용이라 온라인 DAgger 루프에는 맞지 않는다.
+\end{itemize}
+
+\subsubsection*{외란 (He 2025의 밀기에 해당)}
+베이스 충격(손으로 흔드는 철판의 불규칙한 움직임, 파도 충격)과 드론 돌풍(수동 조종에 따른 갑작스러운 움직임)이 우선순위가 높고, 잡은 뒤 드론 추력에 의한 당김은 중간, 팔 자체 외력은 위치 제어라 낮다(대신 저수준 제어기의 지연·추종 오차 랜덤화). 베이스와 드론 운동은 과제의 핵심이라 teacher도 curriculum 높은 단계에서 충격과 돌풍을 겪게 한다. 크기는 철판의 mocap·IMU 기록과 수동 조종 드론의 mocap 기록으로 정한다. 외란 크기별 성공률은 MPC baseline과 비교하기 좋은 실험이 된다. DextrAH-G는 물체에 매 step 확률 0.1로 무작위 힘·토크를 걸었는데, 우리 돌풍·충격은 그렇게 잦지 않으니 에피소드마다 0–2번 일어나는 사건으로 넣는다(DextrAH-G 리뷰 중 추가). \textbf{Ma 2022 리뷰 중 추가}: (1) 모델 불일치 외란: 팔 링크·손끝에 에피소드마다 뽑은 무작위 벡터 $\times$ 베이스 선·각가속도의 힘을 걸고 가우시안을 더한다(모델에 없는 질량, 케이블, 그리퍼·카메라 질량 오차). 위치 제어 팔이라 저수준 추종 오차로 나타난다. Ma에서는 이 외란 없이 학습한 정책이 숨은 1 kg에서 몸통 각속도 오차가 2.4 대 4.1($\times0.1$ rad/s)로 나빴다. (2) 베이스 운동은 매끄러운 연속 신호(사인 합 + 잡음)를 기본으로 하고 충격은 따로 사건으로 넣는다(Ma에서 매끄러운 렌치가 간헐적 충격보다 teacher 학습이 매끄러웠다). (3) 학습 때 미래 신호의 오차는 예측기 실측 오차와 맞춘다. 너무 크면 정책이 미래 입력을 버린다(Ma: 잡음이 클수록 RNN이 proprio에 기대고 성능이 떨어짐).
+
+\subsection{teacher 학습 초기안: 성공 정의, 보상, curriculum (연구실 중간 피드백 반영)}\label{sec:teacherplan}
+학습해 보며 고칠 것을 전제로 한 \textbf{시작점}이다. 아래 “보상 설계의 근거” 문단들(논문별 메모)을 모아 정했고, 서로 다르면 이 소절이 우선한다. 가중치와 임계값은 리뷰를 바탕으로 정한 초기값이다.
+
+\begin{tabularx}{\textwidth}{@{}p{2.2cm}Yp{3.6cm}@{}}
+\toprule
+항목 & 초기안 & 근거 \\
+\midrule
+성공 정의 & \textbf{파지 확인 + 파지 유지}: 그리퍼 각도가 드론을 쥔 범위에서 $N$ s 유지 + 닫은 뒤 $T_{\text{hold}}$ 동안 베이스가 계속 흔들리는 가운데 드론이 그리퍼 안에서 안정 & v2 구조(\S\ref{sec:episode})의 단계 6--7과 같음. 접촉 센서 없이 sim·실물이 같은 신호. “잘 잡았나”를 결과로 판정 (피드백 4) \\
+행동 & 손끝 위치 증분 3 (+ 필요하면 yaw 1), Gaussian. 그리퍼 닫기 Bernoulli, 한 번 닫으면 유지 & DextrAH-G 부록 C, Catch It!(yaw·pitch는 불안정) \\
+관측 & 정보 원칙: actor = student가 추론할 수 있는 정보 + 잡음, 예측기 출력, 파지 후보 토큰. critic = 참값 전부 & DextrAH-G \\
+보상 & 접근(potential) + 정밀 정렬 + (선택) 방향 정렬 + 파지 품질(한 번) + 파지 유지 성공(한 번) $-$ 작은 벌점 & 아래 표 \\
+종료 & 성공, 닫기 실패, 충돌, 근접 뒤 이탈, 안전, 시간 초과 & Catch It!, DextrAH-G \\
+curriculum & env별 자동 단계(성공하면 올리고 실패하면 내림). 측정 잡음·지연 랜덤화는 처음부터 중간 크기 & He 2025, DextrAH-G \\
+알고리즘 & PPO(RSL-RL), 비대칭 critic, 렌더링 없는 env 수천 개 & 기존 결정 \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{1. 성공 정의와 드론 물리: “미끄러짐 방지”를 바꾸는 방법.} 1자유도 위치 제어 그리퍼에서 미끄러짐은 결과다. 원인은 중심에서 벗어난 파지, 세게 부딪힌 접촉, 잡기 나쁜 파지점이다. 그래서 (a) 원인 쪽은 \textbf{파지 품질 보상}(중심 맞춤 + 부드러운 접촉, 아래 표)으로 주고, (b) 결과 쪽은 \textbf{파지 유지 성공 조건}으로 판정하며, (c) 미끄러진 거리는 보상이 아니라 지표(파지 후 변위, \S\ref{sec:metrics})로 잰다. 논문 용어 후보: grasp-quality reward(grasp centering + soft contact), hold-based success.
+\begin{itemize}
+  \item 성공: (1) \textbf{파지 확인} = 그리퍼 각도가 드론 몸체를 쥐었을 때의 범위 안에서 $N$ s 유지(다 닫히면 놓친 것, 힘·접촉 센서 없음), (2) \textbf{파지 유지} = 닫은 뒤 $T_{\text{hold}}$(초기 1.0 s, curriculum 초반 0.5 s) 동안 그리퍼 좌표계에서 드론 파지점의 변위가 $\delta$(예: 1 cm) 이하(실물은 mocap 드론 위치, sim은 참값). 분석용으로 닫힘이 끝날 때 파지점이 포획 영역(그리퍼 입구 반폭 $-$ 여유 = $r_c$) 안이었는지도 기록한다.
+  \item sim 드론(v2 구조): 학습 때는 하위 기하 제어기 + 상위 호버링 명령으로 나는 강체 드론(느린 드리프트, 돌풍 사건), 평가 때는 기하 제어기 또는 PX4 SITL, 상위는 호버링 / MPC / 조이스틱(“호버링 드론 = 목표물” 소절). 파지 확인 뒤 드론 처리(추력 차단 / 모드 전환)는 결정 대기다. 추력을 끊으면 중심을 못 맞췄거나 세게 부딪힌 파지는 흔들림 속에서 빠지거나 미끄러져 저절로 실패로 판정되고, 끊지 않으면 드론 제어기가 그리퍼와 싸우는 힘을 함께 견뎌야 한다. 실물 절차와 같은 쪽을 sim에 넣는다.
+\end{itemize}
+
+\paragraph{2. 행동과 닫기.}
+\begin{itemize}
+  \item 팔: 손끝 위치 증분 $\Delta p\in[-1,1]^3\times$(한 step 최대 이동량), 필요하면 yaw 증분 1. 그 아래 125 Hz 안전 필터와 저수준 위치 제어기.
+  \item 그리퍼: Bernoulli 닫기, \textbf{한 번 닫으면 에피소드 끝까지 유지}(한 번의 시도). 출력층 bias를 닫기 확률 약 0.01(logit 약 $-4.6$)로 초기화해, 학습 초반 무작위 닫기로 에피소드가 계속 끝나 탐색이 막히는 것을 피한다. 팔과 그리퍼의 엔트로피 계수는 따로 둔다(Bernoulli 엔트로피가 너무 빨리 줄지 않게).
+  \item 닫기 명령 뒤 손가락이 닫히는 약 2.2 s 동안에도 팔 명령은 계속 낸다(v2 구조의 단계 5). 닫힘 시간(지금은 임시 실측 약 2.24 s)과 실물의 가속 구간을 다시 재서 sim의 닫힘 속도 모델에 넣는다.
+  \item 복구(놓친 뒤 다시 열고 재시도, 후퇴)는 결정 대기다(v2 구조의 Recovery). 초기 teacher는 한 번 시도로 시작하고, 복구를 넣기로 하면 그리퍼 행동을 “열림/닫힘 목표”로 바꾸고 재시도 단계를 에피소드에 넣는다.
+\end{itemize}
+
+\paragraph{3. 관측.}\leavevmode\par\nopagebreak
+\begin{tabularx}{\textwidth}{@{}p{2.0cm}Y@{}}
+\toprule
+ & 내용 \\
+\midrule
+actor & 팔 관절 위치·속도, 손끝 자세, 그리퍼 상태, 직전 실행 행동 $a_{t-1}$, 안전 필터 출력(직전 필터 상태), 베이스 현재 자세·각속도(잡음 수준을 L1 mocap부터 L2 IMU/AHRS까지 에피소드마다 뽑음), 센서 모드 표시(L1/L2), 드론 추정 8차원(참값 + 마커 수준 잡음·지연·끊김), 예측기 출력(미래 $e(\tau)$와 베이스 미래 \textbf{둘 다}, 비교할 가장 긴 $H$로), 파지 후보 토큰($e_i$, $q^S_i$, $q^D_i$, 도달성; 참값 + 잡음), 이력(student와 같은 1D CNN 창, 또는 GRU) \\
+critic & actor 입력 + 참 드론 상태, 참 미래, 접촉 힘, 에피소드 랜덤화 값, curriculum 단계, 남은 시간 \\
+\bottomrule
+\end{tabularx}
+\begin{itemize}
+  \item \textbf{teacher는 student 쪽 결정보다 먼저 고정한다.} teacher는 관문 1 전에 학습하고, 관문 2(미래 주입 방식·미래 표현·$H$ 결정)와 모든 student 후보·비교군이 같은 teacher를 공유한다. 그래서 teacher 입력은 student 쪽 선택에 기대지 않게 정한다: 미래는 $e(\tau)$와 베이스 미래를 둘 다(둘 다 저차원), 예측 길이는 비교할 값 중 가장 긴 것으로, 파지 후보 토큰도 넣는다. 그러면 관문 2에서 무엇을 고르든 teacher를 다시 학습하지 않는다.
+  \item \textbf{teacher 하나로 L1과 L2 student를 모두 증류한다 (사용자 결정, 12월 21일).} 베이스 정보의 잡음을 L1(mocap) 수준부터 L2(IMU/AHRS) 수준까지 에피소드마다 랜덤화해 학습하고, 센서 모드 표시를 teacher와 student 입력에 모두 넣는다. 표시가 있으면 teacher가 L1에서 L2만큼 지나치게 조심하지 않는다. 실제 배에서는 mocap 없이 잡음이 큰 센서로 돌릴 것이므로 이쪽이 배치와도 맞다. L2 student의 teacher 격차가 유독 크면 그때 L2 전용 teacher를 확인용으로 학습한다.
+\end{itemize}
+증류에서 임베딩 손실($L_{\text{embedding}}$)을 쓸 계획이면 teacher를 입력별 인코더(드론, 미래, 파지 후보)로 먼저 만든다.
+
+\paragraph{4. 보상.} 성공 보상 $R_s=100$을 기준 크기로 둔다. $d$ = 손끝(그리퍼 파지 중심)에서 가장 가까운 \textbf{유효} 파지 후보(접근 방향이 허용 범위인 후보)까지의 거리, 근접 구역 = $d<0.15$ m.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.3cm}>{\raggedright\arraybackslash}p{4.6cm}Y>{\raggedright\arraybackslash}p{2.4cm}@{}}
+\toprule
+항 & 식 & 목적과 메모 & 초기 크기 \\
+\midrule
+접근 (potential) & $w_a\,[\gamma\Phi(s_{t+1})-\Phi(s_t)]$, $\Phi=-\min(d,d_{\max})$ & 다가가기. 합이 “처음 거리 $-$ 마지막 거리”로 정해져, 베이스 흔들림으로 드론이 다가와도 공짜 보상이 쌓이지 않는다(목표가 움직이는 과제라 DextrAH-G의 기록 갱신형보다 맞음). potential 형태는 최적 정책을 바꾸지 않는다(Ng 1999). 기록 갱신형은 초기 학습에서 비교할 대안 & 에피소드 합 약 10 ($w_a d_0\approx10$) \\
+정밀 정렬 & $w_1 e^{-(d/0.05)^2}+w_2 e^{-(d/0.02)^2}$ & 마지막 cm 맞추기, 근접 구역에서 그리퍼가 열려 있을 때만. 2 cm 커널은 1/2/3 cm에서 0.78/0.37/0.11로 구분된다($e^{-50d^2}$는 0.99/0.98/0.96, 검토용 계산) & 에피소드 합 상한 $\le0.2R_s$ (예: 30 Hz, 10 s면 $w_1{+}w_2\le0.067$/step) \\
+방향 정렬 (선택) & $w_y\max(0,\cos\Delta\psi)$ (180$^\circ$ 대칭이면 $\cos2\Delta\psi$) & 닫힘 축을 드론 잡을 축에. 근접 구역에서만. 상대 yaw 결정 뒤 & $w_y\le w_1$ \\
+\textbf{파지 품질} (한 번) & $R_q\,e^{-(e_{\text{close}}/\sigma_c)^2}\,e^{-(v_{\text{contact}}/v_c)^2}$, $\sigma_c\approx r_c/2$, $v_c\approx0.2$ m/s & 닫힘이 끝날 때 중심 맞춤과 부드러운 접촉. “미끄러짐 방지”를 대신하는 원인 쪽 항. 실패한 닫기에도 계산해 아깝게 놓친 시도에 신호를 준다 & $R_q\approx0.3R_s$ \\
+\textbf{파지 유지 성공} (한 번) & $R_s\,[0.5+0.5\,(T_{\max}-T_{\text{close}})/T_{\max}]$ & 결과. 빨리 잡을수록 조금 더 주되, 남은 시간 비중을 반으로 둬 늦은 성공도 가치를 갖게 한다(흔들림의 좋은 순간을 기다리는 전략을 막지 않음) & $R_s=100$ \\
+행동 변화 벌점 & $-\lambda\lVert a_t-a^{\text{exec}}_{t-1}\rVert^2$ & 부드러움, 실물 적합. 기준은 직전에 \emph{실행한} 행동. $\lambda$는 환율 $\Delta p=\sqrt Q\,\Delta v$로 & 에피소드 합 $\lesssim5$ \\
+근접 상대 속도 벌점 & $-w_v\lVert\dot e\rVert$ (근접 구역) & 가까울 때 드론과 같이 움직이게. 절대 팔 동작에는 벌점을 주지 않는다(잡는 순간에도 베이스 운동을 상쇄해야 함) & 작게 \\
+안전 필터 개입 벌점 & $-w_s\lVert a_{\text{cmd}}-a_{\text{filt}}\rVert$ & 실행 가능한 명령을 내게 & 작게 \\
+\bottomrule
+\end{tabularx}
+}
+
+크기 관계: 성공(최대 100) $>$ 파지 품질(최대 약 30) $>$ 정밀 정렬 합(최대 약 20) $>$ 접근 합(약 10) $\gg$ 벌점 합(약 5). 근접 구역에서 닫지 않고 맴돌기만 해도 정밀 정렬 합은 20을 넘지 못하므로 잡는 쪽이 항상 낫다. “양수만” 원칙은 이렇게 바꾼다: 성공·품질·정렬 항은 양수, 접근은 합이 정해진 potential, 벌점은 작게 둔다. 그래서 일찍 끝낼 유인이 없다(끝내면 남은 양수 보상을 잃음).
+
+\paragraph{5. 종료.}\leavevmode\par\nopagebreak
+\begin{tabularx}{\textwidth}{@{}p{2.6cm}Y@{}}
+\toprule
+종료 & 조건과 처리 \\
+\midrule
+성공 & 파지 유지를 통과하면 종료, 성공 보상 \\
+닫기 실패 & 닫힘이 끝날 때 포획 영역 밖이거나 유지 중 빠짐. 파지 품질 보상만 계산하고 종료 \\
+충돌 & 닫기 전에 드론 몸체나 프로펠러 원판(구로 근사)에 닿음. 벌점 없이 종료 \\
+근접 뒤 이탈 & $d<0.10$ m에 들어간 뒤 $d>0.25$ m가 되면 종료(Catch It!) \\
+안전 & 손끝 허용 영역 이탈, 붕괴 감지 \\
+시간 초과 & $T_{\max}$(예: 10 s). 끝이 아니라 잘라낸 것으로 보고 가치로 이어 받는다(bootstrap) \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{6. curriculum.} env마다 단계를 갖고, 에피소드에 성공하면 다음 에피소드를 한 단계 위에서, 연속 두 번 실패하면 한 단계 아래에서 시작한다(He 2025의 env별 지형 curriculum 방식).
+
+\begin{tabularx}{\textwidth}{@{}p{1.0cm}YYp{3.2cm}@{}}
+\toprule
+단계 & 베이스 운동 & 드론 & 기타 \\
+\midrule
+L0 & 정지 & 정지 호버 & $T_{\text{hold}}=0.5$ s \\
+L1 & 느리고 작은 사인(0.2--0.5 Hz) & 작은 드리프트 & \\
+L2 & 1 Hz 이하, 중간 진폭 & 중간 드리프트 & $T_{\text{hold}}=1.0$ s \\
+L3 & 1.5 Hz 이하, 큰 진폭, 불규칙 운동 섞음 & 큰 드리프트, 돌풍 사건 & \\
+L4 & 학습 분포 전체 + 기록 재생 + 베이스 충격 사건 & 전체 & 배치 분포와 같게 \\
+\bottomrule
+\end{tabularx}
+\begin{itemize}
+  \item 측정 잡음·지연·캘리브레이션 오프셋은 L0부터 중간 크기로 켜고 단계와 함께 넓힌다(teacher부터 랜덤화, DextrAH-G). 베이스 정보의 잡음은 단계와 별개로 L1부터 L2 수준까지 에피소드마다 뽑는다(센서 모드 표시와 함께). 베이스 운동 위상과 드론 시작 위치는 에피소드마다 뽑는다(Catch It!).
+  \item 마지막 단계에 와도 env의 20--30\%는 낮은 단계에서 뽑아 잊음을 막는다. 단계별 성공률을 기록해 막히는 단계를 찾는다.
+  \item 처음 보는 조건(평가 격자의 학습 밖 칸, \S\ref{sec:protocol})은 curriculum에 넣지 않는다.
+\end{itemize}
+
+\paragraph{7. 학습 방법.}
+\begin{itemize}
+  \item PPO(RSL-RL), 비대칭 critic, 행동 분포 팔 Gaussian + 그리퍼 Bernoulli, 정책 25--30 Hz, 에피소드 최대 10 s, 렌더링 없는 env 4096개, $\gamma=0.995$, $\lambda_{\text{GAE}}=0.95$, 관측 정규화, seed 3--5(초기값). 나머지는 v1 값에서 시작한다: lr $10^{-4}$(KL 0.01로 자동 조절), clip 0.2, 5 epoch $\times$ 4 minibatch, env당 24 step, 엔트로피 0.003(그리퍼는 따로), 초기 std 0.5, MLP 256--128--64(ELU).
+  \item \textbf{$\gamma$를 0.99에서 0.995(v1 값)로 바꾼다 ([리뷰 의견]).} 성공 보상은 닫기 결정 뒤 닫힘 약 2.2 s + 파지 확인 $N$(예: 0.5 s) + 유지 $T_{\text{hold}}$ 1.0 s $\approx$ 3.7 s, 30 Hz로 약 111 step 뒤에 온다. $\gamma=0.99$면 닫는 순간에 $0.99^{111}\approx0.33$배로 깎이고, $0.995$면 $0.995^{111}\approx0.57$배다(검토용 계산). 파지 품질 보상(닫힘이 끝날 때, 약 66 step 뒤)도 0.52배 대 0.72배다. 닫는 시점의 결정이 이 과제의 핵심이므로 그 결정에 성공 신호가 덜 깎여 닿게 한다. potential 접근 항의 $\gamma$도 같은 값을 쓴다.
+  \item teacher 기억: 기본은 student와 같은 이력 창(1D CNN), 선택은 GRU(DextrAH-G에서 상태가 있는 teacher가 MLP보다 나았음).
+  \item 예측기는 env 안에서 배치로 돌린다. 슬롯 후보는 env 수천 개에 벡터화할 수 있어야 한다(AR 최소제곱은 배치 가능, WN은 항 집합을 고정해 간소화).
+  \item 한 단계 학습이 기본이다. 닫기를 못 배우면(닫기 확률이 0 근처에 머물거나 일찍 닫기만 반복) 두 단계(그리퍼를 연 채 추적 $\to$ 닫기 가지 추가, Catch It!)로 바꾼다. 두 방식의 비교는 파이프라인 ablation이다. 탐색이 계속 막히면 Ours-R(MPC 출발점)을 꺼낸다.
+\end{itemize}
+
+\paragraph{8. 학습 중 감시.} 보상 항별 에피소드 합(한 항이 다른 항을 압도하지 않는지. Catch It!의 쥔 시간 보상은 합이 수백이었다), 닫는 시점 분포(일찍/늦게), 접촉 상대 속도 분포, 근접 구역에서 닫지 않고 머문 시간(맴돌기), 안전 필터 개입률, 관절 속도·가속도 분포(드론 치기·떨기 같은 편법), 단계별 성공률, 실제로 뽑힌 랜덤화 값. teacher가 수렴하면 관문 1(teacher 대 MPC, \S\ref{sec:vsmpc})로 간다.
+
+\paragraph{9. v1 teacher(try28s)와의 대응.} 사용자가 준 v1 관측표와 보상표(12월 21일)를 위 초기안과 맞춰 본 것이다. 사용자가 짚은 두 문제, 즉 teacher만 가진 정보가 많았던 점과 겹치는 보상이 있었던 점을 v2에서 어떻게 정리하는지 보인다.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{4.6cm}Y@{}}
+\toprule
+v1 actor 관측 (70) & v2 teacher actor & 이유 \\
+\midrule
+팔 관절 각도·속도, 그리퍼 각도, TCP 위치, 직전 행동 (23) & 유지 + 안전 필터 상태 & 실물에서 얻음 \\
+드론 자세, mocap 모델 (7) & 드론 추정 8차원(마커 수준 잡음·지연·끊김) & 실물 student는 mocap 드론 정보를 받지 않는다. student가 마커로 추론할 수 있는 수준으로 \\
+드론 참값 위치·자세·속도, TCP 기준 드론 위치 (16) & actor에서 빼고 critic으로 & 정보 원칙. 같은 드론 정보가 참값과 mocap 모델로 두 번 들어가 있었다(중복) \\
+손가락 접촉력 4, 잡힘 감지 1 & critic 전용 & 실물 신호가 없어 student가 추론할 수 없다. 파지 확인은 그리퍼 각도로 \\
+닫기 명령 상태(latch) 1 & 유지 & 자기 명령이라 실물에서도 앎 \\
+베이스 IMU 6 & 베이스 현재 자세·각속도(L1--L2 잡음 랜덤화) + 센서 모드 표시 & L1·L2 student를 teacher 하나로 \\
+베이스 참값 상태 12(속도·변위·기울기) & 위 항목에 합침(L1 수준 잡음) & L1은 mocap 수준이라 student도 받는다 \\
+없음 & 예측기 출력($e(\tau)$, 베이스 미래), 파지 후보 토큰, 이력 창 & student와 같은 정보로 라벨을 만든다 \\
+\midrule
+\multicolumn{3}{@{}l}{합계: v1 actor 70 중 특권 33 $\to$ v2 actor 특권 0(모두 student가 추론할 수 있는 수준의 잡음을 넣은 값)} \\
+\bottomrule
+\end{tabularx}
+
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{4.6cm}Y@{}}
+\toprule
+v1 보상 (가중치) & v2 & 이유 \\
+\midrule
+approach (+5, 최고 기록을 5 mm 이상 갱신) & 접근 potential(기록 갱신형은 대안) & 흔들림으로 드론이 다가와도 공짜 보상이 쌓이지 않음 \\
+approach\_fine (+2), close\_near (+2) & 정밀 정렬(5 cm + 2 cm 커널), close\_near는 파지 품질에 흡수 & 둘 다 “가까이서 정렬”이라 겹친다 \\
+marker\_view (+1 / $-$0.5) & 기본 없음. 마커 끊김을 카메라 시야 기하로 계산하는 측정 모델로 대신 & teacher는 이미지를 보지 않는다. 시야를 벗어나면 드론 추정이 끊기므로 teacher가 시야 유지를 스스로 배운다. 그래도 시야 이탈이 잦으면 작은 시야 보상을 선택으로 \\
+drone\_push ($-$40), drone\_tilt ($-$10) & 충돌 종료(닫기 전 드론·프로펠러 원판 접촉) & 미는 거리와 기울기는 접촉의 결과라 접촉 자체로 판정 \\
+approach\_speed ($-$10, curriculum) & 근접 상대 속도 벌점(작게) & 같은 목적, 상대 속도로 \\
+finger\_contact (+2), hold (+4) & 파지 품질(한 번) + 파지 유지 성공(한 번) & 매 step 항을 한 번짜리 항으로 \\
+drone\_slip ($-$1000 $\times$ 속도) & 빼고 파지 유지 성공 조건(변위 $\delta$)과 지표(파지 후 변위)로 & 가중치가 다른 항을 압도할 수 있고, 미끄러짐은 원인이 아니라 결과(“미끄러짐 방지” 피드백) \\
+arm\_still ($-$1.5) & 없음 & 유지 중 팔이 움직이면 변위 조건에서 실패한다 \\
+success (+20), failure ($-$5) & 파지 유지 성공 $R_s=100$, 실패 벌점 없음 & 기준 크기를 성공에 두고, 실패는 남은 양수 보상을 잃는 것으로 충분 \\
+misalign ($-$1), gripper\_tilt ($-$25) & 방향 정렬(선택, 근접 구역만) & v2 행동은 손끝 위치 증분이라 그리퍼 자세는 IK가 위로 고정한다. 기울기 항이 필요 없다 \\
+action\_rate, joint\_vel, joint\_acc, joint\_limits & 행동 변화 벌점 하나 + 안전 필터 개입 벌점 & 관절 한계·속도는 안전 필터와 IK가 처리 \\
+yaw\_error (꺼짐) & 방향 정렬(선택) & 상대 yaw 결정 뒤 \\
+\bottomrule
+\end{tabularx}
+}
+합계: v1 20항 $\to$ v2 기본 7항(접근, 정밀 정렬, 파지 품질, 파지 유지 성공, 행동 변화, 근접 상대 속도, 안전 필터 개입) + 선택 1--2항. 판정도 바뀐다: v1은 접촉 센서(양쪽 1 N)와 참 자세로 GRASPED $\to$ KILLED $\to$ HELD를 판정했고, v2는 그리퍼 각도(파지 확인)와 드론 변위(파지 유지)로 판정한다. v1에서 확인된 것 중 “teacher에 미래 정보를 줘도 teacher 성능은 오르지 않았다”는 결과는 v2 정보 원칙과 부딪히지 않는다. v2가 teacher에 예측기 출력을 주는 목적은 teacher 성능이 아니라 student와 같은 정보로 라벨을 만드는 것이다. 그래도 관문 1의 teacher ablation(미래 유무)으로 확인한다.
+
+\subsubsection*{보상 설계의 근거 (논문별 메모, 위 초기안의 출처)}
+위 초기안을 정할 때 쓴 논문별 메모다. 초기안과 다르면 초기안이 우선한다. He 2025는 보상 가중치를 고정했다. 파지처럼 성공 보상이 드문 과제에서는 초반에 접근 보상(촘촘한 보상)으로 시작해 파지 성공 비중을 높이고, 행동 변화량·충격 페널티를 약하게 시작해 나중에 키우는 방식이 도움이 될 수 있다.
+
+DextrAH-G 보상 구조(DextrAH-G 리뷰 중 추가): 양수 보상만 쓰고(일찍 끝내 벌점을 피할 유인 없음), 접근은 $\mathrm{minimize}(e)=\max(e_{\text{최저}}-e,0)$처럼 이번 에피소드 최저 기록을 갱신할 때만 보상하며(제자리 보상 없음, 누적 상한 = 처음 오차 $\times$ 가중치), 단계 스위치로 꼼수를 막고, 성공 보상에 남은 시간을 곱한다. 우리 버전(처음 안): $\mathrm{minimize}(\lVert$그리퍼$-$드론$\rVert)$, “드론이 그리퍼 안에서 닫음” 스위치, 성공 $\times(T_{\max}-T)$, 충돌은 벌점 대신 종료. \textit{(초기안에서 바뀜: 접근은 potential 형태가 기본이고 기록 갱신형은 대안, 성공 보상은 남은 시간 비중을 반으로, “양수만”은 작은 벌점을 허용하는 형태로.)} DextrAH-G에는 행동 변화 벌점이 없지만 fabric이 부드러움을 보장해서 가능했으므로 우리는 유지한다. 목표가 움직이면 베이스 흔들림만으로 기록이 갱신될 수 있어 보상 분산을 확인한다.
+
+Catch It! 보상에서 얻은 것(Catch It! 리뷰 중 추가): 코드는 손–물체 거리 0.25 m를 기준으로 멀 때는 손 동작에, 가까울 때는 베이스·팔 동작에 벌점을 준다. 우리는 잡는 순간에도 팔이 베이스 운동을 상쇄해야 하므로 가까울 때 \textbf{절대 팔 동작에는 벌점을 주지 않고}, 손끝–드론 상대 속도와 직전 실행 행동 대비 변화에만 준다. 정밀 보상 $\exp(-50d^2)$는 1/e 반경이 0.14 m라 1 cm와 3 cm의 차이가 0.04뿐이므로(검토용 계산) 넓은 커널(접근)과 cm 단위 커널(정렬)을 함께 쓴다. 가까운 단계에 들어간 뒤 다시 멀어지면 실패로 종료한다. 손바닥–물체 방향 정렬 대신 그리퍼 닫힘 축과 드론을 잡을 축의 정렬항을 둔다(드론 추정 항목의 “상대 자세”). Catch It!의 쥔 시간 보상(매 step $20\times$ 지난 시간)은 합이 수백으로 다른 항을 수십 배 압도한다(검토용 계산). 우리 성공 $\times$ 남은 시간과 같은 유인이므로 일회성 형태를 유지한다.
+
+행동 변화 벌점 $-\lambda\lVert a_t-a_{t-1}\rVert^2$는 Woolfrey MPC의 부드러움 비용 $\lVert u_0-Bu\rVert^2_Q$와 같은 구조다($u_0\leftrightarrow a_{t-1}$, $Q\leftrightarrow\lambda$). $\lambda$는 “환율” $\Delta p=\sqrt{Q}\,\Delta v$로 근거 있게 정할 수 있다: “행동을 이만큼 바꾸는 것이 위치 오차 몇 cm만큼 나쁜가”(Woolfrey 2021 리뷰 중 추가). 벌점의 기준은 \textbf{직전에 실제로 실행한 행동}이고, 관측에도 직전 행동을 넣는다. Wu 2025는 MPC에서 계획 안 차이만 두고 직전 실행 명령 항을 뺐는데, 같은 조건의 1차원 검토용 계산에서 직전 항이 있으면 추종 손해 없이 명령 가속도가 2–3배 작았다(Wu 2025 리뷰 중 추가).
+
+\paragraph{teacher의 편법 감시 (Jeon 2026 리뷰 중 추가)} Jeon에서 같은 최소 보상으로 end-to-end는 발목을 떨어 미끄러지는 편법을 배웠고 보상은 잔차와 거의 같았다. 우리 teacher도 보상만으로 처음부터 배우므로 sim에서만 통하는 행동(드론을 쳐서 잡기, 아주 빠른 접촉, 관절을 떨기)을 배우지 않는지 행동 분포(관절 속도·가속도, 접촉 상대 속도)로 확인한다. MPC를 출발점으로 두는 Ours-R은 이 위험을 줄이는 선택지다. 토크 행동이 확연히 나빴다는 Jeon의 결과는 위치 명령 행동 결정을 다시 뒷받침한다.
+
+\subsection{환경: 저수준 제어, 안전 층, 드론 목표물}
+\subsubsection*{저수준 제어와 베이스 물리 (Woolfrey 2021 리뷰 중 추가)}
+\begin{itemize}
+  \item \textbf{보상은 넣지 않고 물리는 살린다.} Woolfrey는 sim에서 토크 식 $\tau=K_q(\dot q_d-\dot q)+\tau_c+\tau_b+\tau_g$로 베이스 운동이 주는 힘($\tau_b$)까지 상쇄했지만, 실제 UR5/RB10의 제조사 제어기에는 베이스 보상이 없다. sim에만 넣으면 sim 팔이 실제보다 명령을 잘 따라가 sim $\to$ 실제 차이가 커진다.
+  \item 베이스는 \textbf{물리적으로} 움직인다(순간이동 금지). 그러면 관성력과 기울어진 중력을 물리 엔진이 팔에 건다. 단, 스튜어트 플랫폼과 흔드는 판은 정해진 운동이라 팔의 반작용이 베이스로 돌아가지 않는다. 수조에 띄운 베이스(Wu 2025 실내 실험)와 다른 점으로, 논문 한계에 한 줄 적는다(Wu 2025 리뷰 중 추가).
+  \item 관절 구동기는 \textbf{제조사 위치 제어기처럼 행동하는 PD}로 둔다. 실제 팔의 계단·사인파 응답(흔들리는 베이스 위에서도)으로 게인과 지연을 맞추고, 남는 차이는 랜덤화한다. 게인을 비현실적으로 높이지 않는다. 더 정확하게 하려면 actuator network. (Catch It! 리뷰 중 추가) 식별은 분포의 중심을, 랜덤화는 폭을 맡는다(Catch It!도 PID 응답을 맞춘 값을 중심으로 $\times$0.75–1.25). 지연처럼 직접 재는 값은 그대로 넣고, 게인처럼 sim 안에서만 의미가 있는 값은 응답 곡선이 겹치도록 조정한다. 그리퍼는 명령부터 다 닫힐 때까지의 시간 $t_c$를 재서 sim에 지연과 닫힘 속도로 넣는다(공통 닫기 규칙의 $t_c$). 베이스(스튜어트 플랫폼, 손으로 흔드는 철판)는 제어기를 식별하지 않고 mocap으로 실제 운동을 기록해 sim에서 재생하거나 운동 생성기의 스펙트럼을 맞춘다.
+  \item 빠른 흔들림은 미리 계산한다: heave 10 cm를 1/2 Hz로 흔들면 최대 가속도가 중력의 40/160\%다. 이 범위에서는 실제 팔의 추종 오차와 보호 정지(Woolfrey 실험의 “Position deviates from path”)를 먼저 확인한다.
+  \item 위치 목표가 한 step에 멀리 튀지 않게 이동량을 제한하고 행동 변화 벌점을 같이 쓴다.
+  \item \textbf{행동 공간과 안전 층 (DextrAH-G 리뷰 중 추가)}: 손바닥 자세를 행동으로 쓴 쪽이 관절 목표보다 4배 빨리 배웠고 관절 목표로는 여러 물체 학습이 실패했다(DextrAH-G 부록 C) $\to$ 손끝 위치 명령의 근거. 손끝 자세는 필요한 축만 둔다: 위치 3 + 필요하면 yaw 1(Catch It!: 손끝 yaw·pitch를 넣으면 학습이 불안정, roll만 도움). 정책 노드와 안전 층 노드를 나눠 정책이 멈춰도 안전한 명령을 유지하고, 손끝이 허용 영역을 벗어나거나 명령이 튀면 정지 후 복귀하는 붕괴 감지를 둔다. 필터 내부 상태(직전 필터 출력)를 관측에 넣는다(DextrAH-G는 fabric 상태를 관측에 넣음). 선택: 구 기반 금지 영역(플랫폼 가장자리, 테이블, 드론 프로펠러 원판), 탐색을 막을 수 있으니 curriculum. DextrAH-G의 실제 팔은 목표보다 약 0.2 s 늦었지만 학습이 그 지연에 적응했다 $\to$ 실측 지연을 sim에 그대로.
+  \item \textbf{위치 명령 안전 필터 (Wu 2025 리뷰 중 구체화)}: 관절마다 매 step 속도 $v$를 (1) 한 step에 한계를 넘지 않는 $\Delta q/\Delta t$, (2) 속도 한계, (3) 한계 전에 멈출 수 있는 $\sqrt{2\ddot q_{\max}\Delta q}$(Wu 식 23–24), (4) 현재 속도 $\pm\ddot q_{\max}\Delta t$(Wu 식에 없음) 안으로 자르고 $q_{\text{cmd}}=q_{\text{cmd,prev}}+v\Delta t$를 보낸다. 위치 한계가 우선. sim 행동 처리와 실제 명령에 \textbf{같이} 넣는다. 충돌·특이점은 따로 검사. 검토용 계산(125 Hz, 1 rad/s, 2 rad/s$^2$): 한계로 가며 계속 밀 때 최대 감속 62.5 $\to$ 4.0 rad/s$^2$, 방향 반전 시 가속 250 $\to$ 2.0 rad/s$^2$. Catch It!은 베이스 속도 명령에 저역통과 필터를 실제에만 넣어 실제 추적 성공률이 10\% $\to$ 70\%로 올랐다(4모양 $\times$ 20회). sim 코드에는 필터가 없어(TODO) sim과 실제의 베이스 동작이 체계적으로 달랐다 $\to$ 우리는 sim과 실제에 같은 필터(Catch It! 리뷰 중 추가).
+  \item \textbf{적대 정책 시험 (Kim 2026 리뷰 중 추가)}: 정책 출력을 일부러 최악(한도 끝 명령, 드론·베이스 쪽으로 밀기, 무작위 최대 크기)으로 바꿔도 안전 필터가 TCP와 관절을 안전 범위에 묶는지 sim에서 먼저 확인하고, 실물 실험 전 안전 근거로 남긴다. Kim은 정책을 “외란과 같은 방향으로 최대 토크”를 내는 정책으로 바꿔 경계 유무를 비교했다. 같은 논문에서 경계를 학습 때도 켜 두면 초기 탐색의 붕괴가 줄었는데, 위의 “sim과 실제에 같이” 원칙을 뒷받침한다.
+  \item \textbf{지연 추정과 제어 주기 틈 (STDArm 리뷰 중 추가)}: (1) warm-up 지연 추정: 팔이 마커를 쥔 채 베이스를 흔들고, 보정에 쓰는 지연 값을 바꿔 가며 월드 기준 손끝 흔들림이 가장 작은 값을 찾는다(Stewart + mocap이면 카메라 없이 가능). 이 값을 sim 지연 분포의 중심으로 쓴다. STDArm ablation에서는 지연을 0 s나 0.5 s로 고정한 예측 보정이 거의 효과가 없었고, 추정한 지연을 넣어야 크게 올랐다. (2) 같은 시험의 월드 기준 손끝 분포(보정 없음 / 지연 0 / 예측 보정)를 사전 점검과 결과 그림으로 쓴다. (3) \textbf{결정 필요}: heave 진폭 10 cm에서 명령 하나를 유지하는 동안의 베이스 이동은 30 Hz면 0.5/1/2 Hz에서 1.05/2.09/4.16 cm, 125 Hz면 0.25/0.50/1.00 cm다(검토용 계산). 정책 25–30 Hz에서는 한 step 사이 움직임이 잡기 허용 오차와 맞먹으므로, (a) 정책 목표를 125 Hz 층에서 최신 베이스 자세로 다시 표현(STDArm 안정화기, 모든 비교군 공통)하거나 (b) 정책이 step 사이를 내다보고 목표를 내게 한다. (a)안의 선례: Nader 2024(월드 기준 목표를 매 step 최신 베이스 자세로 IK, 지연 없고 느린 조건에서 통함, Nader 리뷰 중 추가).
+  \item \textbf{빠른 재계획과 하위 제어기 식별 (Ma 2022 리뷰 중 추가)}: (1) Ma의 팔 MPC는 200 Hz 넘게 다시 계획해 모델 불일치를 덮었다 $\to$ 제어 주기 틈 (a)안(빠른 층이 최신 베이스 자세로 다시 계산)의 선례가 하나 더 생겼다(STDArm, Nader에 이어). (2) Ma는 학습된 다리 정책의 속도 추종을 1차 시스템으로 식별해 MPC의 몸통 모델에 넣었다 $\to$ 우리 MPC 비교군 (3)/(3$^+$)도 sim에 쓴 팔 식별값(위치 명령 $\to$ 실제 움직임의 지연·게인)을 모델에 그대로 넣어야 공정하다.
+  \item \textbf{학습·배치 MPC 동일성과 sim-to-sim 단계 (Jeon 2026 리뷰 중 추가)}: (1) MPC를 쓰는 방법((3), (3$^+$), (3R), Ours-R)은 학습과 배치에서 같은 코드·같은 풀이 설정을 쓰고, 배치 전에 같은 입력으로 두 출력이 같은지 확인한다(Jeon은 학습 때 GPU ADMM 25회, 배치 때 CPU OSQP 라이브러리였고 같은지 밝히지 않음). (2) 실물 전에 학습한 시뮬레이터와 접촉·모터 모델이 다른 시뮬레이터에서 먼저 돌리고, 어디서 얼마나 차이 났는지 적는다(Jeon은 이 단계에서 MPC 단독도 차이가 컸다고만 함).
+  \item \emergencystretch=2em \textbf{적응 추정기, 저크 경계, 야외 mocap (Xu 2024b 리뷰 중 추가)}: (1) 적응 추정기(관절마다 $\tilde q_d=\hat\lambda^\top[1,e,\dot e]/k_p$를 위치 명령에 더하고 $\hat\lambda$를 온라인 갱신, 위치 명령만 받는 팔용)는 \textbf{조건부}: Stewart 위에서 명령 관절값과 실제 관절값의 차이(팔 식별 실험과 같은 데이터)가 의미 있게 크면 모든 방법 아래에 공통으로 넣는다. 쓴다면 누설 항($\sigma$-modification)이나 투영을 더하고(원 논문은 $\int e^2dt$가 계속 쌓여 실효 게인이 커질 수 있음), 팔 응답이 바뀌므로 sim에도 넣는다. (2) 안전 필터의 선택 항목으로 저크 기반 속도 경계 $(\tfrac92\dddot q_{\max}\Delta q^2)^{1/3}$. (3) 선례: Xu 2024b는 USV에 OptiTrack 4대(200 Hz)를 달고 한낮 야외에서도 노출 조절 + 칼만 필터로 썼다 $\to$ L1(mocap) 선택의 근거. 기존 회수 시스템은 자석·줄 같은 관대한 포획 장치(“15 cm 안 1 s”면 잡으러 감)로 정밀도 문제를 피했으므로, 1자유도 그리퍼로 직접 잡을 때 닫는 시점이 핵심이 된다는 논문 서술의 근거로도 쓴다.
+\end{itemize}
+
+\subsubsection*{호버링 드론 = 목표물 (Wu 2025 리뷰 중 추가)}
+\begin{itemize}
+  \item sim 드론(v2 구조, \S\ref{sec:envs}): 학습은 하위 기하 제어기 + 상위 호버링(관성 고정 목표 + 느린 유색 잡음 드리프트, 돌풍 사건), 평가는 기하 제어기 또는 PX4 SITL에 상위 호버링 / MPC(베이스 AprilTag 관측, 일정 거리 유지) / 조이스틱. 드리프트 차단 주파수 초기값 0.2–0.8 Hz는 정착 시간 2 s(Wu 4.4.5절)에서 거꾸로 추정한 임시 값이고, 실측으로 바꾼다. 성공 판정은 그리퍼 각도 기반 파지 확인 + 파지 유지(\S\ref{sec:teacherplan}).
+  \item 실측: 호버링 1–2분의 위치 표준편차·스펙트럼, 그리퍼를 드론 아래 여러 거리(예: 30, 15, 5 cm)에 두었을 때의 드리프트 변화(하강 기류·지면 효과 간섭).
+  \item 실제 실험 절차: 파지 감지 $\to$ 추력 차단 또는 모드 전환(드론 위치 제어기가 그리퍼와 싸우지 않게).
+  \item 드론 yaw를 관측·예측에 넣을지(그리퍼가 드론 방향에 맞춰야 하는지) 정한다.
+  \item 드론이 \textbf{모션 캡처 관성 기준에서 버티고 베이스만 흔들린다}는 설정을 논문에 분명히 적는다(Wu 2025는 절마다 달랐음). Wu는 테더 + 자석 캐처로 드론을 2 m 떨어뜨려 간섭과 포획 후 문제를 피했다. 1자유도 그리퍼로 몸체를 직접 잡는 것은 차별점이자 실험 숙제다.
+\end{itemize}
+
+\subsection{teacher-student를 쓰는 이유 (“왜 teacher-student인가”에 대비)}
+\begin{tabularx}{\textwidth}{@{}p{2.8cm}YY@{}}
+\toprule
+ & He 2025식 (teacher 없이 바로 RL) & teacher-student (연구) \\
+\midrule
+정책 입력 & 처음부터 실제 관측 & teacher는 privileged, student는 실제 관측 \\
+학습 신호 & RL 보상만 (간접적) & distillation은 teacher 행동이라는 직접 정답 \\
+잘 맞는 입력 & 저차원이고 싼 관측 (height map) & 이미지처럼 비싸고 고차원인 관측 \\
+약점 & 관측이 비싸거나 정보가 부족하면 탐색이 어려움 & teacher가 쓰는 정보를 student가 못 얻으면 모방 차이 \\
+\bottomrule
+\end{tabularx}
+\begin{itemize}
+  \item 근거: (1) 수천 개 환경에서 카메라를 렌더링하며 이미지 RL을 처음부터 하면 매우 비싸다. teacher는 렌더링 없이 빠르게, student는 적은 환경과 짧은 지도학습으로. (2) “언제 잡을지”는 드문 보상이라 privileged 정보가 있어야 탐색이 쉽다. (3) 기여가 student 구조라, teacher를 기준으로 구조별 모방 정도를 깔끔하게 비교할 수 있다.
+  \item 모방 차이 대책: PPO 미세조정, teacher에게 너무 먼 미래나 너무 정확한 정보를 주지 않기(짧은 예측 범위, 약간의 노이즈).
+  \item 대비: 방법 섹션에 이유 2$\sim$3문장, baseline으로 teacher 없이 비대칭 critic으로 바로 RL(이미지가 너무 비싸면 마커 기반 저차원 관측 버전), 성공률과 함께 학습 시간·샘플 수.
+\end{itemize}
+
+\clearpage
+\section{비교 실험}
+
+\subsection{비교 실험 전체 구성}\label{sec:compare}
+주 비교 절차(공유 조건, 조건 격자, 시행 수와 통계, 관문), 지표 위계, 본문 표 배치는 “주장, 비교 방법, 지표” 절(\S\ref{sec:claims})에 있다. 이 절은 각 비교군과 실험의 세부다.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}p{3.0cm}Yl@{}}
+\toprule
+종류 & 내용 & 우선순위 \\
+\midrule
+구조 비교 & 후보 표(\S\ref{sec:cand})의 1$\sim$10, 2-R, 2e·3e, 7-R, 7-F, Ours-R. Ours = Ours-A(3 + M) 또는 Ours-C(2-R + M) & 후보 표 \\
+시스템 baseline & 사다리로 구성 (Woolfrey 2021 리뷰 중 보강): (1) 반응형 피드백 PI/PID(현재 $\mathbf e^B$만; D항은 필터 속도 또는 생략, 게인은 학습 조건에서 탐색해 최선, 적분 한계) $\to$ (1$'$) 학습 기반 반응형(Catch It!식, 표 아래) $\to$ (2) 선택: 반응형 + 현재 겉보기 속도 앞먹임(Li \& Cai식 visual servo, 예측 없이 베이스 운동을 아는 것만의 가치) $\to$ (3) 예측 + MPC (Woolfrey식: 같은 슬롯·같은 $e(\tau)$, $\dot x(t)$를 한 step 적분해 IK로 관절 목표) $\to$ (3$^+$) 파지 인식 MPC(표 아래) $\to$ (3R) MPC + 학습 잔차(표 아래, Kim 2026 뒤 잠정 추가) $\to$ (S) 정지 학습 + 행동 쪽 기구학 보정(STDArm식, 표 아래) $\to$ (4) 신뢰도 기반 계획 (Xu 2024a, 표 아래) $\to$ (5) Ours. 모든 비교군은 같은 측정, 같은 저수준 위치 제어기를 쓰고, 닫기는 표 아래 규칙을 따른다 & 필수 \\
+주파수·진폭 스윕 & 베이스 주파수·진폭별 \textbf{성공률 곡선}(Woolfrey 표 V 각색). 반응형이 무너지는 지점과 MPC·Ours의 차이 (Woolfrey 2021 리뷰 중 추가) & 권장 \\
+미래 범위 $H$ & 짧게(예: 0.2 s) vs 길게(예: 1 s). Woolfrey에서는 실효 범위가 약 0.1 s였지만 포획 시점 판단에는 더 길 수 있음 (Woolfrey 2021 리뷰 중 추가) & 권장 \\
+예측 오차 개입 & 예측 $e(\tau)$에 잡음·편향을 수준별로 넣은 성공률 곡선 (위 “실제로 쓰이는지 확인하는 방법”) & 권장 \\
+입력 가공 (2$\times$2) & 후보 2, 3, 2e, 3e. 같은 행 = 구조 효과, 같은 열 = 가공 효과. 기여가 “입력 가공 덕”으로 보이지 않게 함 (Woolfrey 2021 리뷰 중 추가) & 권장 (3e가 주 후보면 필수) \\
+입력 수준 & L0 미래 oracle(상한·분석, sim / Stewart면 명령 궤적으로 실제도), \textbf{L1 현재값 정확 + 예측기(본 결과: sim 참값 + mocap 수준 잡음 / 실제 mocap)}, \textbf{L2 탑재 센서(IMU/AHRS)로 추정한 베이스 자세, 2차 실험(필수)}: IMU 추정 오차가 성공률을 얼마나 깎는지 L1과 같은 격자에서 보인다. L0은 Ours와 후보 2(또는 2e)만. oracle은 같은 조건으로 학습·평가한 별도 모델 (Woolfrey 2021 리뷰 중 추가, 선례: Woolfrey 표 III의 완벽 예측 행) & 권장 \\
+예측기 슬롯 & 오프라인 예측 벤치마크로 하나를 골라 고정. 정책 수준은 미래 없음 vs 고른 예측기, (선택) 예측기 교체 강건성. 슬롯 안 방식은 분해(B, 기본) vs 직접(A): 재학습 없이 교체 $\to$ 필요하면 DAgger만 다시 & 권장 \\
+외란 조건 & 포획 도중 갑작스러운 흔들림 (개루프 계획인 Xu식 vs 매 step 폐루프 정책의 차이가 드러남) & 권장 \\
+닫는 시점 & 신뢰도 게이트 규칙(Xu) vs 학습 정책이 정하는 그리퍼 닫는 시점. 2$\times$2로 넓힘(표 아래) & 선택 \\
+상한선 & teacher 정책(+ 조건별 student 격차) & 필수 \\
+파이프라인 & teacher 없이 바로 RL / PPO 미세조정 유무 / 두 단계 vs 한 단계(Catch It!) & 권장 \\
+강인성 & drift·지연·외란 랜덤화 유무 & 권장 \\
+부품 & 이력 요약 방식, 위치 표현, query 구성, 이미지 토큰 격자 수(표 아래), 입력 표현 축(Ours 대 Ours-raw, \S\ref{sec:inputrep}) & 선택 \\
+\bottomrule
+\end{tabularx}
+}
+
+\paragraph{사다리 칸의 세부} (4) Xu 2024a: WN 예측 + 신뢰도 게이트 + 포획점 NLP/관절 QP + 타원체 대기에 드론 yaw 정렬과 접촉 순간 상대 속도 항을 추가. Wu 2025는 (3)과 (4)를 섞은 꼴(Woolfrey형 MPC + 불확실성 가중 + 포획 시각 선택)이라 별도 칸을 두지 않는다.
+
+\paragraph{정지 학습 + 행동 쪽 기구학 보정 (S) (STDArm 리뷰 중 추가)} “정지 상태로 학습하고 기구학으로 보정하면 안 되나”라는 질문에 답하는 칸이다. 베이스를 움직이지 않고 teacher·student를 학습한 뒤, 실행 때 같은 예측기 슬롯(B)의 미래 베이스 자세로 손끝 목표를 강체 변환한다(STDArm 안정화기, 지연은 warm-up으로 추정한 값). 미래 베이스 자세로 좌표를 바꾸는 계산은 우리 분해 예측과 같고, 차이는 어디에 쓰느냐다: (S)는 \textbf{행동 쪽} 기구학 보정, Ours는 \textbf{관측 쪽}($e(\tau)$ 토큰)에 넣고 쓰는 법을 학습. 닫기는 공통 규칙 R2. 선례(Nader 리뷰 중 추가): Nader 2024는 정지 환경에서만 학습한 SAC 정책이 월드 기준 목표 + 매 step 참값 베이스 자세로 푼 IK 덕분에 느린 파도(0.2 Hz, 지연 없음, 참값 상태)를 견뎠다(해상 상태 0/1/2에서 93/87/80\%, 각 15회). (S)가 느린 운동에서는 실제로 통하는 공정한 비교군이라는 근거다.
+
+\paragraph{파지 인식 MPC (3$^+$) (Catch It! 리뷰 중 추가, 동료 제안)} 접근용으로 만든 MPC에 단순 규칙만 붙이면 불공정하다는 지적에 대한 답으로, MPC의 목표를 “드론 따라가기”에서 “닫히는 순간 잡을 수 있는 상태 만들기”로 바꾼 칸을 \textbf{주 모델 기반 비교군}으로 둔다. (1) 계획 구간 안의 포획 시각 $t^*$를 결정 변수로 두고 $\lVert e(t^*+t_c)\rVert$를 비용에(Wu의 포획 시각 선택, Xu의 포획점 최적화와 같은 방식), (2) 접촉 순간 상대 속도 $\lVert\dot e(t^*)\rVert$ 항, (3) 그리퍼 닫힘 축–드론 잡을 축의 yaw 정렬 항, (4) 닫히는 동안 $\lVert e\rVert\le r_c$(불확실성을 쓰면 $r_c-\kappa\sigma$) 제약, (5) 닫기도 MPC가 정함: 최적 계획의 $t^*$가 지금부터 $t_c$ 안으로 들어오면 닫는다. 학습으로 닫기를 정하는 우리 정책의 공정한 상대가 된다. 공통 규칙을 붙인 (3) + R2는 “파지 항이 얼마나 돕는가”를 보이는 ablation으로 남긴다.
+
+\begin{tabularx}{\textwidth}{@{}p{1.2cm}p{3.4cm}p{3.4cm}Y@{}}
+\toprule
+칸 & 접근 & 닫기 & 역할 \\
+\midrule
+(3) & Woolfrey식 MPC & 공통 규칙 R2 & ablation(파지 항 없음) \\
+(3$^+$) & 파지 인식 MPC & MPC가 결정 & \textbf{주 모델 기반 비교군} \\
+(3L) & Woolfrey식 MPC & 학습 분류기 & 선택(2$\times$2 칸). sim에서 MPC로 접근하며 닫는 시점을 무작위로 바꿔 수천 에피소드를 모으고 “지금 닫으면 성공” 라벨로 분류기 $p(\text{성공}\mid\text{상태})$를 지도학습, 임계값을 넘으면 닫음(RL보다 훨씬 쌈) \\
+(4) & Xu식 신뢰도 계획 & 신뢰도 게이트(R3) & 외부 방법 재현 \\
+\bottomrule
+\end{tabularx}
+
+비교군을 일부러 강화했다는 점은 논문에 밝힌다. 강한 비교군을 이긴 결과가 더 설득력 있다.
+
+\paragraph{MPC + 학습 잔차 (3R) 설계안 (Jeon 2026 리뷰 중 추가; Kim 2026 뒤 잠정 결정: 시스템 사다리의 별도 칸, 우선순위 권장, 문서 검토 때 확정)} 동료가 제안한 “residual MPC 비교군”이다. Jeon 2026은 전신 MPC 토크에 잔차 정책 토크를 $\lambda=0.1$로 더하고 MPC를 GPU에서 수천 개 동시에 풀어 RL 루프 안에서 100 Hz로 돌렸다. 우리 버전: (1) \textbf{MPC} = 비교군 (3)과 같은 팔 MPC. 관절 속도 입력, 지금 자세의 자코비안으로 선형화, 목표는 베이스 기준 미래 드론 위치((B) 분해 예측), 비용은 미래 손끝–드론 오차 + 부드러움. 관절 한계를 안전 필터로 빼면 해가 닫힌 식이라 env 수천 개도 행렬 연산 한 번이다. (2) \textbf{섞기} $p_{\text{cmd}}=p_{\text{MPC}}+\lambda a$, $a\in[-1,1]$, 정책 마지막 층 0 초기화(위치끼리라 학습 초기 행동이 정확히 MPC), $\lambda$ = 잔차의 최대 보정 거리(실험 전에 정함). (3) \textbf{관측} = 배치 가능한 값 + 선택으로 $p_{\text{MPC}}$와 예측 비용 $J_{\text{MPC}}$(정의를 식으로 고정. Jeon은 $V_{\text{MPC}}$를 정의 없이 씀). Jeon은 MPC 토크·예측 상태를 관측에 넣었다가 전이가 나빠져 뺐지만, 우리 MPC 출력은 우리 코드가 같은 입력으로 계산해 sim과 실물에서 같게 나온다. (4) \textbf{학습}: PPO(특권 critic 허용), Ours와 같은 보상. 닫기는 잔차 정책의 Bernoulli 가지가 함께 배운다(연구실 중간 피드백 뒤 변경: 처음에는 공통 규칙 R2였으나, Ours처럼 닫기를 배우게 해 학습 + MPC 쪽에서 가장 강한 비교군으로 둔다. R2로 닫는 변형은 선택). (5) \textbf{공정성}: 같은 예측기·드론 추정·안전 필터, MPC horizon을 초 단위로 보고, 튜닝 예산 공개. (6) \textbf{구분}: (3R)은 일반 MLP 잔차로 “모델 기반 예측 + 일반적인 학습 보정으로 Ours만큼 되나”를 묻는다. Ours 구조(cross-attention)에 MPC 출발점을 붙인 것은 비교군이 아니라 Ours-R 변형이다(Student 정책 후보 절). (3R)은 강할 수 있으므로(MPC가 예측을 쓰고, 잔차가 프로펠러 회피·닫는 순간 감속처럼 MPC에 없는 것을 배움) Ours의 차별점을 미리 정리한다: 예측이 틀리면 (3R)은 MPC 목표 자체가 틀리고, Ours는 attention이 덜 믿는 쪽으로 옮겨 갈 수 있다(예측 오차 개입 실험으로 확인). (7) \textbf{Kim 2026식 변형은 흡수}: Kim은 잔차를 제어기 출력이 아니라 외란 추정값(DOB 출력)에 붙였다. 우리에게 DOB 자리는 예측기이므로 “예측기 + 학습한 예측 보정”은 결국 더 나은 예측기이고, 별도 칸이 아니라 예측기 슬롯 비교에 넣는다.
+
+\paragraph{“예측 없이 외란 추정만 하면?” (Xu 2024b 리뷰 중 추가)} 리뷰어가 물을 만한 질문이며 두 갈래다. (A) 운동학 쪽(베이스 운동을 예측하지 않고 지금 상태만 추정해 보상): 아래 2$\times$2로 묶어 보인다. 네 칸 모두 이미 계획에 있다. 이력을 보는 정책은 그 자체로 암묵적 외란 추정기(RMA의 적응 모듈, DextrAH-G의 GRU)이므로 “Ours vs Ours 미래 없음”이 곧 “학습 기반 외란 추정 vs 예측”이다.
+
+\begin{tabularx}{\textwidth}{@{}p{2.2cm}YY@{}}
+\toprule
+ & 예측 없음 (지금 상태만) & 예측 있음 \\
+\midrule
+모델 기반 & (2) 반응형 + 현재 베이스 속도 앞먹임, (선택) (1$^+$) 반응형 MPC + 적응 추정(Xu 2024b) & (3) 예측 MPC, (3$^+$), (4) \\
+학습 기반 & Ours 미래 없음 (이력 = 암묵적 외란 추정) & Ours \\
+\bottomrule
+\end{tabularx}
+
+(B) 동역학 쪽(팔이 흔들림 때문에 목표를 못 따라가는 것을 외란 관측기로): 예측의 대안이 아니라 저수준 보완이다. 관절 추종 오차를 재서 크면 모든 방법 아래에 똑같이 넣고(저수준 제어 항목), 작으면 측정값으로 답한다. \textbf{가장 설득력 있는 답은 예측이 필요한 이유를 숫자로 보이는 것}이다. 지금 상태를 정확히 추정해도 그 값은 지연 $\Delta t$와 그리퍼 닫힘 시간 $t_c$만큼 낡는다. heave 진폭 10 cm에서 $T=\Delta t+t_c$ 동안 베이스가 움직이는 최대 거리 $2A\lvert\sin(\pi fT)\rvert$는 $T=0.1/0.2/0.3$ s일 때 0.5 Hz에서 3.1/6.2/9.1 cm, 1 Hz에서 6.2/11.8/16.2 cm다(검토용 계산). 그래서 예측기 유무 비교는 $T$와 베이스 주파수를 바꿔 가며 그리고, 느린 베이스·짧은 지연에서는 격차가 작고 커질수록 벌어지는 그림으로 “예측이 필요한 영역”을 보인다(STDArm ablation도 같은 결론).
+
+\paragraph{이미지 인코더 교체 (조건부, ViT 검토 뒤 추가)} 기본은 모든 후보가 같은 CNN을 쓴다. 다음 두 조건이 함께 확인될 때만 “CNN vs 사전학습 ViT(고정 / 미세조정)”를 부품 ablation으로 돌린다: (1) 후보 1과 8(마커만)의 차이가 실물의 마커 끊김 조건에 몰려 있고, (2) 그 조건에서 시각 sim-to-real 차이가 병목으로 드러난다. 잡을 위치는 주로 마커 추정과 후보 10(파지 후보와 품질)이 정하고 대상이 알려진 드론 한 종류라 ViT의 전역 맥락·의미 일반성 이득은 작으며, 사전학습 ViT는 RGB 전용이라 depth·seg 채널은 따로 처리해야 한다. 참고: DINOv2 ViT-S/14에 224$\times$224를 넣으면 16$\times$16 = 256 토큰이라 지금 격자와 맞고, GR00T N1은 사전학습 ViT 인코더를 고정하지 않고 미세조정했다.
+
+\paragraph{이미지 토큰 격자 수 (LocoTransformer 리뷰 중 제안)} LocoTransformer에서는 이미지 토큰 격자를 $1\times1$ / $2\times2$ / $4\times4$(토큰 1/4/16개)로 늘리자 episode return이 1204.8 / 1418.1 / 1551.5로 올랐다. 우리도 CNN 출력 격자를 $1\times1$ / $4\times4$ / $8\times8$ / $16\times16$으로 바꿔 본다. 비용이 적고 리뷰어가 기대할 만한 실험이다. $1\times1$은 이미지를 벡터 하나로 줄이는 것이라 후보 7(CNN 압축 + MLP)과 이어서 설명할 수 있고, $8\times8$은 후보 4에서 궤적 토큰이 묻히는 문제의 대책과도 연결된다. 차이는 학습 성능보다 처음 보는 조건과 마커 끊김에서 볼 가능성이 크다(LocoTransformer도 학습 환경에서는 Concat과 비슷했고 처음 보는 환경에서 크게 앞섰다).
+
+\paragraph{표에 덧붙인 칸 (Catch It! 리뷰 중 추가)} (1$'$) 학습 기반 반응형: Catch It!식으로 현재 상대 위치 + 차분 속도를 MLP에 넣고 PPO로 학습하며, 예측기·이력이 없다. “학습만으로 충분한가”에 답한다. 닫는 시점 2$\times$2: 접근(MPC / Ours) $\times$ 닫기(공통 규칙 R2 / 학습)로 이득이 접근에서 오는지 닫는 시점에서 오는지 나눈다. Ours + R2는 분석용, MPC + 학습 닫기는 RL로 하면 sim에서 env마다 MPC를 돌려야 해서 비싸므로 위 (3L)처럼 지도학습 분류기로 만든다. 파이프라인 행의 두 단계: 그리퍼를 고정한 추적 학습 $\to$ 닫기 추가 vs 처음부터 한 번에.
+
+\paragraph{공통 닫기 규칙 (Catch It! 리뷰 중 확정)} 1자유도 그리퍼를 쓴 MPC 논문이 거의 없으므로, 읽은 논문의 방법에 같은 규칙을 붙여 각색한다. 후보는 셋이다.
+
+\begin{tabularx}{\textwidth}{@{}p{3.4cm}p{4.6cm}Y@{}}
+\toprule
+규칙 & 식 & 쓰임 \\
+\midrule
+R1 지금 거리 & $\lVert e(t)\rVert\le r_c$ & 가장 단순. 닫는 동안의 베이스 운동을 무시해 흔들릴수록 늦게 닫는 꼴. 참고·sanity용. 선례: Li \& Cai 2025 “충분히 가까우면 닫음” \\
+\textbf{R2 닫힐 때의 예측 거리} & $\lVert e(t+t_c)\rVert\le r_c$가 $k$ step 연속(예: 3), $\lVert\dot e\rVert\le v_{\max}$ & \textbf{공통 규칙(권장)}. 닫힘 시간 $t_c$(실측)를 반영. 예측기 슬롯을 그대로 씀 \\
+R3 불확실성 게이트 & $\lVert e(t+t_c)\rVert\le r_c-\kappa\sigma_{\max}$ & Xu 칸에만(그 논문의 기여) \\
+\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+  \item $e(t+t_c)$는 모든 비교군이 같은 예측기 슬롯에서 받는다. (1)·(1$'$)도 닫기 판단에는 같은 값을 써서, 차이가 접근 제어기에서만 생기게 한다.
+  \item $r_c$는 그리퍼 형상(입구 반폭 $-$ 여유)에서 정하고, $k$·$v_{\max}$는 비교군마다 같은 sim 검증 조건에서 탐색해 그 과정을 보고한다. 닫은 뒤 절차(추력 차단, 재시도 규칙, 시간 제한)와 성공 기준(닫은 뒤 일정 시간 쥐고 있음)도 같다.
+  \item 원 논문별 각색: Woolfrey 2021(잡기 없음) $\to$ R2를 그대로 붙임. Xu 2024a(전자석 + 신뢰도 게이트) $\to$ 게이트는 유지(R3)하고 닫힘 시간과 yaw 정렬만 추가. Wu 2025(자석 캐처) $\to$ (3)과 (4)의 혼합이라 칸을 따로 두지 않음. 논문에는 “[X]를 공통 닫기 규칙으로 각색”이라고 밝힌다.
+  \item 비교군 원칙: 하나의 비교군은 하나의 질문에 답한다(바꾸는 부분 외에는 측정·안전 필터·주기·지연·시간 제한·베이스 조건을 공유). 튜닝 예산을 같게 하고, 원 논문의 핵심 요소(예: 접촉 순간 상대 속도 비용)는 남겨 일부러 약하게 옮기지 않는다. 강한 비교군일수록 결과가 설득력 있다.
+  \item 실패 유형을 “일찍 닫음, 늦게 닫음, 충돌, 시간 초과”로 나눠 보고하면 “접근은 잘하지만 닫는 시점을 놓친다” 같은 차이를 수치로 보일 수 있다.
+\end{itemize}
+
+관련 연구 위치(Catch It! 리뷰 중 추가): Catch It!(ICRA 2025)은 이동 베이스 + 다지 손으로 던진 물체를 상태 기반 2단계 PPO로 잡는다. 베이스는 정책이 움직이는 대상이고(외란 아님), 예측기·이력·teacher–student가 없으며, 비교군은 자기 변형뿐이다. (1$'$) 칸의 근거로 쓴다. Nader 2024(IFAC CAMS)는 USV 위 팔로 부두의 정지 물체를 집는 문제를 SAC로 풀었지만 시뮬레이션에서만, 느린 파도와 참값 상태로 검증했다(Nader 리뷰 중 추가).
+
+Ma 2022(RA-L)는 다리 RL과 팔 MPC를 미래 렌치 시퀀스로 잇고, 학습 때 합성 신호·배치 때 MPC 계획으로 같은 입력 자리를 채운다(Ma 2022 리뷰 중 추가). 미래 정보가 빠른 동작에서만 이득이라는 결과와 예측기 슬롯 구조의 선례로 쓰되, 미래가 자기 계획에서 나와 정확하다는 점이 우리(바깥 외란, 예측기 오차)와 다르다.
+
+\paragraph{비교 설계 (Ma 2022 리뷰 중 추가)} (1) \textbf{같은 teacher}: 모든 student 후보를 같은 teacher에서 같은 증류·미세조정 예산으로 만든다. 미래를 못 받는 후보 1은 teacher가 쓰는 정보를 못 받아 모방 격차가 커지므로 격차를 표에 같이 적는다(Ma도 렌치 없는 student를 같은 teacher에서 증류했다). (2) \textbf{정보 사다리}: Ma의 렌치 없음 / 지금 렌치만 / 미래(MLP) / 미래(RNN) $\leftrightarrow$ 우리 후보 1(query에 지금 베이스 상태 + 이력) / 2 / 2-R / 3. Ma에서 느린 조건은 지금 정보로 충분했고 빠를 때만 미래가 차이를 냈다(빠른 조건 기울기: 미래 있음 2.9--3.2$^\circ$, 지금만 4.6$^\circ$, 없음 약 10$^\circ$). (3) \textbf{짝지은 비교}: sim에서 같은 시드로 같은 베이스 운동·드론 위치를 모든 방법에 재생한다. (4) \textbf{한계 측정}: 베이스 주파수·진폭을 단계별로 올려 성공률이 기준(예: 50\%) 아래로 떨어지는 지점을 방법별로 잰다(Ma는 같은 시작 상태에서 옆 힘을 10 N씩 올려 버티는 최대값을 쟀고, 150 N으로 반응형의 170\%). (5) \textbf{teacher 학습 곡선}: 미래가 있을 때와 없을 때의 teacher를 학습 곡선만으로 비교한다(싸고 설득력 있음, Ma 그림 5). (6) 지표마다 무엇을 보여 주는지 한 줄을 붙이고, 오차 막대가 seed 간인지 에피소드 간인지 캡션에 적는다(Ma는 밝히지 않았다).
+
+큰 사전학습 VLA는 baseline으로 넣지 않고, 25$\sim$30 Hz 동적 과제라는 실시간성과 계산량을 근거로 논의(discussion)에서 다룬다.
+
+\subsubsection*{결과 보고와 그림 (Woolfrey 2021 리뷰 중 추가)}
+
+\begin{tabularx}{\textwidth}{@{}p{3.6cm}Y@{}}
+\toprule
+Woolfrey의 형태 & 연구에서 바꾼 형태 \\
+\midrule
+그림 9 (시간에 따른 오차) & 대표 에피소드의 그리퍼–드론 거리 시계열을 방법별로 겹쳐 그림. 닫는 순간 표시, 아래에 trajectory attention profile. Stewart로 같은 베이스 운동을 재생하므로 겹쳐 그리기가 의미 있음(Woolfrey의 손 흔들기는 매번 달랐음) \\
+표 VII (오차 평균·최소·최대) & 주 지표는 성공률(시행 수와 신뢰구간). 보조로 닫는 순간 위치 오차, 접촉 순간 상대 속도, 포획 시간, 실패 유형. 접근 구간 추종 오차는 보조 \\
+그림 10 (3D 오차 궤적) & 닫는 순간 그리퍼 기준 드론 위치의 “탄착군” 산점도(시행마다 점 하나, 그리퍼 허용 영역 표시) \\
+\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+  \item Woolfrey가 빠뜨린 항목을 모두 적는다: 측정 주기·지연·잡음, 예측 주기·창 길이·차수·재추정 주기, 시행 수와 통계, 한 주기 계산 시간, 개입(보호 정지, 명령 축소).
+  \item 예측 오차는 부호 있는 평균이 아니라 예측 거리별 RMSE(또는 MAE)와 편향을 따로 보고한다.
+  \item 드론 위치별 성공률 지도(Li \& Cai 리뷰 중 추가): 드론을 팔 기준 격자 지점에 세우고 지점마다 성공률을 그린다(Li \& Cai 실험 I 방식). 조작성뿐 아니라 지렛대 효과(베이스 회전 중심에서 먼 점일수록 roll·pitch에 손끝이 크게 흔들림)가 난이도를 정한다. 결과 그림이자 “드론을 어디에 세울지”의 답이 된다.
+  \item 실험 조건(STDArm 리뷰 중 추가): 손으로 흔드는 철판은 이중맹검으로 한다(흔드는 사람이 어떤 방법인지 모르고 화면도 보지 않음). 규칙적인 운동은 예측이 쉬워 비판받기 쉬우므로(STDArm도 리드스크루를 ablation에만 씀) Stewart에서 사인파만이 아니라 불규칙·실측 기록 재생 운동을 함께 쓴다.
+  \item 시행 수와 구간(Catch It! 리뷰 중 추가): Catch It!의 실제 실험은 조건당 20회라 20\% 성공의 95\% Wilson 구간이 [8, 42]\%였다(검토용 계산). 조건당 시행 수는 원하는 구간 폭에서 거꾸로 정하고, 구간을 함께 보고한다.
+  \item DextrAH-G에서 가져온 보고 형식(DextrAH-G 리뷰 중 추가): 재시도 규칙을 정하고 첫 시도 성공률과 제한 시간 내 성공률을 둘 다, 베이스 조건마다 에피소드 수를 고정(성공 후 재설정하면 쉬운 조건이 더 자주 뽑히는 편향), 실패 유형 분해(타이밍 놓침, 드론 충돌, 잡은 뒤 놓침, 안전 정지, 사람 개입), 포획 시간 히스토그램과 중앙값, 95\% 신뢰구간, 정책 명령·필터 출력·실측 관절 신호 그림. 비교군 수치는 다른 논문에서 가져오지 않고 같은 조건에서 직접 돌린다.
+  \item 성공 기준(그리퍼 허용 오차 $r_c$)과 시행별 표, 실패 사례를 적는다. sim과 실제를 비교한다면 양쪽 수치와 검정을 같이 낸다(Wu 2025의 “시뮬레이션과 통계적으로 구별 안 됨”은 수치도 검정도 없었음). 자석 캐처처럼 오차를 흡수하는 장치의 성공률과는 직접 비교하지 않는다(Wu 2025 리뷰 중 추가).
+  \item \textbf{보조 지표: 흔들림 감쇠율 $r(f)$와 위상 (Ma 2022 리뷰 중 추가)}: $r$ = (실제 손끝 오차의 RMS) $\div$ (관절을 굳혔을 때 손끝 오차의 RMS). 0이면 완벽한 보정, 1이면 보정 없음, 1보다 크면 늦은 보정이 흔들림을 키움(Ma 하드웨어의 57\% 감소 = $r\approx0.43$). 분모는 베이스 mocap과 시작 관절각으로 FK를 돌려 얻는다. 지연 $T$만 있는 반응형이면 $r=2|\sin(\pi fT)|$이고, $T=0.1$ s에서 0.5/1/2 Hz에 0.31/0.62/1.18이다(검토용 계산). 측정 A(sim 주 곡선): 모든 방법에서 닫기를 막고 드론은 고정 호버, 베이스를 주파수 $f$로 10 s 흔들어 안정 구간에서 잰다. RL 정책이 파지 자세 근처에 머무는지 먼저 확인한다(학습 분포 밖일 수 있음). 측정 B(실물 몇 점): 정상 에피소드의 마지막 접근 구간에서 베이스 주파수 성분으로 잰다. 같은 데이터로 베이스 운동 대비 팔 보정의 위상 지연도 잰다. 주 지표(성공률)를 대신하지 않으며, 정의는 실험 전에 고정한다.
+  \item \textbf{성공 영역 경계 그림 (Jeon 2026 리뷰 중 추가)}: 베이스 주파수 $\times$ 진폭 평면에서 성공률이 기준 이상인 영역의 경계를 방법별로 겹쳐 그린다(Jeon 그림 10의 “추종 가능 속도 경계” 형식). 비교 설계의 한계 측정을 2차원으로 넓힌 그림이다. (3R)을 넣으면 같은 격자에 잔차 크기 지도도 그린다(MPC가 어디서 가장 도움이 필요한가).
+  \item \textbf{실물 적합성 분포 (Jeon 2026 리뷰 중 추가)}: 팔 관절 속도·가속도와 접촉 순간 상대 속도를 방법별 상자그림으로 낸다. 같은 보상에서도 학습 정책은 sim에서만 통하는 편법을 배울 수 있어서(Jeon의 end-to-end “활주” 보행), 학습 곡선만으로는 우열을 말할 수 없다.
+  \item \textbf{조용한 조건 (Kim 2026 리뷰 중 추가)}: 베이스가 정지했을 때 Ours가 불필요하게 움직이지 않는지, 정지 조건에서 학습한 비교군보다 나빠지지 않는지 성공률과 관절 움직임 양으로 같이 보고한다(Kim의 t-SNE에서 외란 없는 조건이 따로 군집을 이룬 것과 같은 점검).
+  \item \textbf{실물 rollout 기록 규약 (Kumar 2022 리뷰 중 추가)}: 실물 실험의 rollout을 \textbf{실패까지 전부} 저장한다: 성공 라벨(닫을 때 드론이 그리퍼 안), 시각 맞춘 손목 이미지 원본, mocap 베이스 자세, 드론 추정과 mocap 드론 위치, 정책 출력과 안전 필터 출력, 관절 상태, 타임스탬프. 비용이 거의 없고, 나중에 오프라인 RL이나 filtered BC로 실제 로그를 쓸 수 있게 한다(Kumar 2022 관찰 4.3: 실패를 포함한 rollout이 데이터 범위를 넓혀 오프라인 RL에 유리).
+  \item \textbf{후보별 계산량과 지연 (GR00T N1·DiT 검토 뒤 추가)}: 모든 student 후보와 비교군의 추론 FLOPs, 파라미터 수, 실제 배치 하드웨어에서의 한 step 지연(이미지 인코더 포함)을 표에 함께 적는다. 큰 VLA를 “25--30 Hz 실시간성과 계산량”으로 비교군에서 뺀 논리를 받치고, 계산이 큰 후보(예: 후보 5)가 이겼을 때 “더 커서 이긴 것”이라는 반론에 답한다(DiT: 성능을 가르는 것은 파라미터 수가 아니라 계산량).
+  \item \textbf{학습 곡선 두 축 (Jeon 2026 리뷰 중 추가)}: MPC를 학습 루프에 넣는 변형((3R), Ours-R)은 샘플 수와 벽시계 시간을 둘 다 보고한다. Jeon은 샘플 효율이 좋았지만 벽시계로는 약 6--8배 느렸다(PPO 1000 iteration에 3--4시간 vs 30분).
+\end{itemize}
+
+\subsection{Stewart 플랫폼을 쓸 수 있을 때 (Li \& Cai 리뷰 중 추가, 조건부)}
+실물 Stewart를 쓸 수 있으면 다음처럼 실험한다. Li \& Cai 2025는 배·파도를 가상 모델로 계산하고 그 운동을 Stewart로 재현하는 디지털 트윈 HIL을 썼다(팔 반작용은 관절각으로 계산해 가상 배에 넣고, 물체의 파도 운동은 배 운동에 겹쳐 물체는 고정). 호버링 드론은 느리고 작게 움직여 Stewart로 흉내 내기 더 쉽다.
+
+\begin{tabularx}{\textwidth}{@{}p{2.4cm}Yp{3.6cm}@{}}
+\toprule
+방식 & 구성 & 용도 \\
+\midrule
+A. 주 실험 & 팔을 Stewart에 싣고 정해진 운동(사인파 스윕, 실측 기록 재생)을 열린 고리로 재현. 드론은 실제 호버링 & 본 결과 \\
+B. 단계 실험 & 가짜 드론을 받침대에 고정하고, 베이스 운동과 기록한 드론 드리프트를 합친 상대 운동을 Stewart가 재현 & 비행 전 그리퍼 타이밍, 안전 필터, 지연 보정 시험 \\
+C. 닫힌 고리 트윈 & 가상 배가 팔 반작용에 반응(Li \& Cai 방식) & 작은 USV로 넓힐 때만 \\
+\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+  \item \textbf{방식 B의 합성}: 실제로 팔이 보는 드론 $T_B(t)^{-1}T_D(t)$와 고정 가짜 드론일 때의 $T_P(t)^{-1}T_{D0}$를 같게 두면 $T_P(t)=T_{D0}\,T_D(t)^{-1}\,T_B(t)$. 상대 기구학은 회전까지 정확하다(운동을 그냥 더하면 회전이 섞일 때 근사). 남는 차이는 동역학(팔이 느끼는 가속도·중력 방향, 드론 하강풍, 접촉 순간 드론 반응)이라 최종 결과는 방식 A로 낸다.
+  \item \textbf{사양 확인}: 사인파가 요구하는 최대 속도·가속도는 heave 10 cm에서 0.5/1/2 Hz일 때 0.31/0.63/1.26 m/s, 0.10/0.40/1.61 g, roll 10°에서 0.5/1 Hz일 때 31/63°/s, 99/395°/s$^2$다(검토용 계산). 배 같은 느린 운동은 쉽지만 팔을 실은 채 2 Hz $\cdot$ 10 cm는 어려울 가능성이 크므로 조건표는 사양 안에서 정하고 범위를 밝힌다. 하중과 전복 모멘트(실물 팔 RB10 + 그리퍼 + 빠른 동작의 반작용)도 정격 안이어야 한다.
+  \item \textbf{실측}: 팔을 실은 상태에서 Stewart 상판의 실제 운동을 mocap으로 재서 추종 오차·지연·대역폭을 확인한다(Li \& Cai는 사양을 그대로 믿었음). Stewart–팔 비상정지 연동, 움직이는 상판 주변 mocap 배치, 시간 동기화.
+  \item \textbf{덤}: 같은 궤적을 sim과 실제에 재생해 짝지어 비교하고, 명령 궤적을 미리 알므로 실제에서도 L0 미래 oracle을 돌린다.
+  \item \textbf{순서}: Stewart 특성 측정(팔 실은 상태) $\to$ 팔 식별과 지연 warm-up $\to$ 방식 B $\to$ 방식 A $\to$ 손으로 흔드는 철판(이중맹검), 가능하면 실제 배.
+\end{itemize}
+
+\clearpage
+\section{미래 오차 $e(\tau)$의 계산 절차 (과제와 직접 연결되는 입력)}\label{sec:etau}
+\textbf{원칙}: 원인(베이스가 몇 도 기울었나)보다 결과(드론이 그리퍼에서 얼마나 떨어져 있을지)에 가까운 양을 주면, 정책이 덜 추론해도 되고 attention이 고르는 대상의 의미가 분명해진다. 이 원칙을 미래 정보에 적용한 것이 후보 2e, 3e의 미래 오차 $e(\tau)$이고, 슬롯의 (B) 분해 예측으로 만든다. 슬롯 후보와 (A) 직접 예측과의 비교는 Student 정책 후보 절(\S\ref{sec:cand})의 “베이스 예측기 슬롯”에 있다.
+
+\paragraph{계산 단계.}
+\begin{enumerate}
+  \item 마커로 얻은 드론 파지점을 팔 베이스 좌표계로: $p^B_d(t)$ (카메라 $\to$ 손목 링크 $\to$ 팔 베이스, \S\ref{sec:drone}).
+  \item 지금 베이스 자세(회전 $R_B$, 위치 $p_B$)로 월드 좌표: $p^W_d=R_B(t)\,p^B_d(t)+p_B(t)$. 베이스 자세는 L1에서 mocap 수준 측정, L2에서 IMU/AHRS 추정이다.
+  \item 드론의 월드 위치를 예측: 값 유지(최근 1 s 평균) 또는 등속으로 $\hat p^W_d(t+\tau)$ (Woolfrey 2021 리뷰 중 수정: 처음에는 “일정하다”고 가정했지만 드론 드리프트가 있으면 틀린다).
+  \item 미래 베이스 자세(회전 + 위치)를 슬롯으로 예측(기본 AR): $\hat R_B(t+\tau)$, $\hat p_B(t+\tau)$.
+  \item 미래 드론 위치(베이스 기준): $\hat p^B_d(t+\tau)=\hat R_B(t+\tau)^\top\big(\hat p^W_d(t+\tau)-\hat p_B(t+\tau)\big)$. 위치만 빼면 안 되고 회전도 되돌린다(Woolfrey 2021 식 2 $\hat T^B_D=\hat T^B_I\,T^I_D$의 위치 부분).
+  \item 그리퍼 기준 오차(팔이 지금 자세를 유지한다고 가정): $e(\tau)=\hat p^B_d(t+\tau)-p^B_{\text{TCP}}(t)$. 그리퍼 좌표계로는 $e^{\text{TCP}}(\tau)=R_{\text{TCP}}^\top e(\tau)$.
+\end{enumerate}
+
+\paragraph{입력 수준별 주의.}
+\begin{itemize}
+  \item \textbf{L1 (주 실험)}: 6자유도 베이스 자세를 mocap 수준으로 받으므로 위 단계를 그대로 쓴다. sim은 참값에 실측한 mocap 잡음·지연·가림을 넣어 실물과 짝을 맞춘다. mocap은 현재값만 주므로 미래는 sim과 실물 모두 슬롯이 만든다.
+  \item \textbf{L2 (2차 실험)}: 중력 방향으로는 yaw를 알 수 없고, heave 같은 병진은 IMU 적분 오차가 빨리 쌓인다. 선택지는 roll·pitch·heave만 쓰고 yaw를 고정하는 단순화, 베이스 카메라로 병진 보완, 또는 슬롯 (A) 직접 예측(드론 상대 위치의 과거값을 바로 예측해 2--5단계를 건너뜀)이다(결정 대기). 어느 쪽이든 측정값인 현재 $\mathbf e^B$와 베이스 이력은 query에 그대로 둔다.
+  \item mocap의 쓰임(Woolfrey 2021 리뷰 중 수정): L1의 정책 입력, L2에서 추정 정확도의 기준, 예측기 평가와 학습 데이터(실제 6자유도 운동 기록).
+\end{itemize}
+
+\paragraph{같은 원칙의 다른 예.} 드론 상대 위치를 카메라 좌표보다 그리퍼·베이스 좌표로, 이미지 토큰 위치를 베이스 기준 광선·3D 점으로(위치 표현 A$\sim$E), (선택) 접촉까지 남은 시간 같은 요약량. 이 값들을 원래 값과 비교하는 실험은 입력 표현 축(\S\ref{sec:inputrep})이다.
+
+\paragraph{논문 관점.} 모델 기반 방법의 “미래 상대 위치 예측”을 토큰으로 넣고, 어느 시점을 쓸지는 학습이 고르는 혼합 방식이다. 처음에는 기본 후보 뒤의 확장으로 두었으나 Woolfrey 2021 리뷰 중 후보 2e, 3e로 올리고 2$\times$2 비교(후보 2, 3, 2e, 3e)에 넣었다.
+
+\clearpage
+\section{off-policy 메모}
+\begin{itemize}
+  \item 연구의 RL 부분(teacher PPO, student PPO 미세조정)은 on-policy이고, distillation은 지도학습이라 이 구분이 딱 맞지는 않는다(라벨은 teacher가 붙이니 데이터 재사용 가능).
+  \item off-policy를 쓸 수 있는 자리: teacher 학습(상태 입력이라 비교적 쉬움, 드문 보상에서 데이터 재사용이 유리), student 미세조정(distillation 데이터를 replay buffer에 미리 넣기, 단 이미지 Q 학습은 불안정), 실제 로봇 학습(가장 잘 맞지만 리셋 어려움과 프로펠러 위험으로 비추천).
+  \item PPO를 메인으로 두는 이유: 기여가 알고리즘이 아님, Isaac Sim 대규모 병렬과 궁합, 팔(Gaussian) + 그리퍼(Bernoulli) 혼합 행동을 그대로 다룸(SAC는 연속 행동용), 검증된 파이프라인.
+  \item \textbf{sim에서는 오프라인 RL 불필요 (Kumar 2022 리뷰 중 추가)}: Kumar 2022가 보인 오프라인 RL의 이점은 BC가 데이터 밖 상태·시작 분포 변화에서 무너지는 점과 온라인 상호작용을 할 수 없다는 점에서 나온다. 우리는 DAgger가 student가 실제로 간 상태에서 teacher 정답을 받아 첫째를, 싼 sim이 둘째를 해결하므로 sim에서는 온라인 PPO 미세조정이 맞다. RL 목적이 도울 곳(student가 teacher를 그대로 못 따라 하는 상태, 닫는 순간 같은 critical state)도 PPO 미세조정이 더 직접적으로 다룬다. 실제 로그로 다듬을 때는 Kumar의 관찰 4.3(배치 정책 rollout을 실패까지 저장해 오프라인 RL)이 잘 맞지만, 튜닝하지 않은 CQL은 BC보다 못했으므로 오프라인 튜닝 절차와 filtered BC(성공 rollout으로만 미세조정) 비교군이 필요하다.
+  \item 꺼낼 조건: teacher PPO가 잡는 타이밍을 탐색하지 못해 정체될 때(먼저 보상·curriculum 조정), 실제 로봇에서 짧게라도 직접 학습해야 할 때.
+\end{itemize}
+
+\clearpage
+\section{출처}
+\begin{itemize}
+  \item He, J., Zhang, C., Jenelten, F., Grandia, R., Bächer, M., Hutter, M. (2025). Attention-based map encoding for learning generalized legged locomotion. \textit{Science Robotics}. \href{https://doi.org/10.1126/scirobotics.adv3604}{\nolinkurl{doi:10.1126/scirobotics.adv3604}} (전문 읽음, 별도 리뷰 문서; 하이퍼파라미터와 보상은 arXiv v1 부록)
+  \item 설계 요소의 아이디어 출처(이 대화에서 전문을 읽지 않음, 각 논문의 핵심 아이디어만 참고):
+  \begin{itemize}
+    \item Q/K/V, multi-head attention, 위치 정보: Vaswani et al. (2017). \href{https://doi.org/10.48550/arXiv.1706.03762}{\nolinkurl{doi:10.48550/arXiv.1706.03762}}\nr
+    \item 종류(segment) embedding: Devlin et al. (2019), BERT. \href{https://doi.org/10.18653/v1/N19-1423}{\nolinkurl{doi:10.18653/v1/N19-1423}}\nr
+    \item two-stream(모듈형)과 single-stream(통합형) 구분: Lu et al. (2019), ViLBERT \href{https://doi.org/10.48550/arXiv.1908.02265}{\nolinkurl{doi:10.48550/arXiv.1908.02265}}\nr; Li et al. (2019), VisualBERT \href{https://doi.org/10.48550/arXiv.1908.03557}{\nolinkurl{doi:10.48550/arXiv.1908.03557}}\nr
+    \item 소수의 query가 여러 종류의 입력을 cross attention으로 읽기: Jaegle et al. (2021), Perceiver IO. \href{https://doi.org/10.48550/arXiv.2107.14795}{\nolinkurl{doi:10.48550/arXiv.2107.14795}}\nr
+    \item 이미지와 proprio를 토큰으로 합치는 로봇 정책: Ghosh et al. (2024), Octo \href{https://doi.org/10.15607/rss.2024.xx.090}{\nolinkurl{doi:10.15607/rss.2024.xx.090}}\nr
+  \end{itemize}
+  \item 출처 없는 제안(관련 연구 검색 필요): 상태–베이스 궤적 cross attention, 궤적 토큰의 $e(\tau)$, 에피소드 시간에 대한 trajectory attention profile 진단, 고정 query 후보를 상태 조건 ablation으로 쓰는 구성.
+  \item Yang, R., Zhang, M., Hansen, N., Xu, H., Wang, X.\ (2022). Learning Vision-Guided Quadrupedal Locomotion End-to-End with Cross-Modal Transformers (LocoTransformer). \textit{ICLR 2022}. \href{https://doi.org/10.48550/arXiv.2107.03996}{\nolinkurl{doi:10.48550/arXiv.2107.03996}} (전문 읽음, 별도 리뷰 문서)
+  \item Liang, Q.\ et al.\ (2026). Whole-Body Coordination for Dynamic Object Grasping with Legged Manipulators (DQ-Net). \textit{AAAI 2026}, 18434--18442. \href{https://doi.org/10.1609/aaai.v40i22.38908}{\nolinkurl{doi:10.1609/aaai.v40i22.38908}} (전문 읽음, 별도 리뷰 문서; 부록은 arXiv 2508.08328)
+  \item Woolfrey, J., Lu, W., Liu, D.\ (2021). Predictive End-Effector Control of Manipulators on Moving Platforms Under Disturbance. \textit{IEEE Transactions on Robotics}, 37(6), 2210--2217. \href{https://doi.org/10.1109/tro.2021.3072544}{\nolinkurl{doi:10.1109/tro.2021.3072544}} (전문 읽음, 별도 리뷰 문서)
+  \item Xu, R., Jiang, Z., Liu, B., Wang, Y., Qian, H.\ (2024). Confidence-Aware Object Capture for a Manipulator Subject to Floating-Base Disturbances. \textit{IEEE Transactions on Robotics}, 40, 4396--4413. \href{https://doi.org/10.1109/tro.2024.3463476}{\nolinkurl{doi:10.1109/tro.2024.3463476}} (전문 읽음, 별도 리뷰 문서)
+  \item Xu, R., Liu, C., Cao, Z., Wang, Y., Qian, H.\ (2024). A manipulator-assisted multiple UAV landing system for USV subject to disturbance. \textit{Ocean Engineering}, 299, 117306 (이 문서의 Xu 2024b). \href{https://doi.org/10.1016/j.oceaneng.2024.117306}{\nolinkurl{doi:10.1016/j.oceaneng.2024.117306}} (전문 읽음, 별도 리뷰 문서)
+  \item Wu, Y., Liang, M., Liu, C., Cao, Z., Xu, R., Qian, H.\ (2025). Neural Network Aided Kalman Filtering with Model Predictive Control Enables Robot-Assisted Drone Recovery on a Wavy Surface. arXiv:2505.09145v3. \href{https://doi.org/10.48550/arXiv.2505.09145}{\nolinkurl{doi:10.48550/arXiv.2505.09145}} (전문 읽음, 별도 리뷰 문서. 동료 심사 전 원고라 수치는 근거로 쓰지 않음)
+  \item Revach, G. et al.\ (2022). KalmanNet: Neural Network Aided Kalman Filtering for Partially Known Dynamics. \textit{IEEE Transactions on Signal Processing}, 70, 1532--1547. \href{https://doi.org/10.1109/tsp.2022.3158588}{\nolinkurl{doi:10.1109/tsp.2022.3158588}} (전문 요약으로 읽음)
+  \item Ni, X., Revach, G., Shlezinger, N.\ (2024). Adaptive KalmanNet: Data-Driven Kalman Filter with Fast Adaptation. \textit{ICASSP 2024}, 5970--5974. \href{https://doi.org/10.1109/icassp48485.2024.10447012}{\nolinkurl{doi:10.1109/icassp48485.2024.10447012}} (전문 요약으로 읽음)
+  \item Lum, T.\,G.\,W., Matak, M., et al.\ (2024). DextrAH-G: Pixels-to-Action Dexterous Arm-Hand Grasping with Geometric Fabrics. \textit{CoRL 2024}, PMLR 270, 3182--3211. \href{https://doi.org/10.48550/arXiv.2407.02274}{\nolinkurl{doi:10.48550/arXiv.2407.02274}} (전문 읽음, 별도 리뷰 문서)
+  \item Nader, A., Din, M.\,U., Irfan, M., Hussain, I.\ (2024). Object Manipulation in Marine Environments using Reinforcement Learning. \textit{IFAC-PapersOnLine}, 58(20), 215--222. \href{https://doi.org/10.1016/j.ifacol.2024.10.057}{\nolinkurl{doi:10.1016/j.ifacol.2024.10.057}} (전문 읽음, 별도 리뷰 문서)
+  \item Li, T., Cai, Y.\ (2025). Motion Planning and Compensation Approaches for Autonomous Surface Manipulator Systems in Grasping Tasks on Water Surfaces. \textit{IEEE RA-L}, 10(6), 5593--5600. \href{https://doi.org/10.1109/LRA.2025.3560866}{\nolinkurl{doi:10.1109/LRA.2025.3560866}} (전문 읽음, 별도 리뷰 문서)
+  \item Duan, Y., Li, H., Wu, Y., Yu, W., Zhang, X., Shen, Y., Ji, J., Zhang, Y.\ (2025). STDArm: Transfer Visuomotor Policy From Static Data Training to Dynamic Robot Manipulation. \textit{RSS XXI}. \href{https://doi.org/10.15607/RSS.2025.XXI.147}{\nolinkurl{doi:10.15607/RSS.2025.XXI.147}} (전문 읽음, 별도 리뷰 문서)
+  \item Zhang, Y., Liang, T., Chen, Z., Ze, Y., Xu, H.\ (2025). Catch It! Learning to Catch in Flight with Mobile Dexterous Hands. \textit{ICRA 2025}, 14385--14391. \href{https://doi.org/10.1109/ICRA55743.2025.11127596}{\nolinkurl{doi:10.1109/ICRA55743.2025.11127596}} (전문 읽음, 별도 리뷰 문서)
+  \item Ma, Y., Farshidian, F., Miki, T., Lee, J., Hutter, M.\ (2022). Combining Learning-Based Locomotion Policy With Model-Based Manipulation for Legged Mobile Manipulators. \textit{IEEE RA-L}, 7(2), 2377--2384. \href{https://doi.org/10.1109/LRA.2022.3143567}{\nolinkurl{doi:10.1109/LRA.2022.3143567}} (전문 읽음, 별도 리뷰 문서)
+  \item Lee, J., Hwangbo, J., Wellhausen, L., Koltun, V., Hutter, M.\ (2020). Learning quadrupedal locomotion over challenging terrain. \textit{Science Robotics}, 5(47), eabc5986. \href{https://doi.org/10.1126/scirobotics.abc5986}{\nolinkurl{doi:10.1126/scirobotics.abc5986}}\nr
+  \item Miki, T., Lee, J., Hwangbo, J., Wellhausen, L., Koltun, V., Hutter, M.\ (2022). Learning robust perceptive locomotion for quadrupedal robots in the wild. \textit{Science Robotics}, 7(62), eabk2822. \href{https://doi.org/10.1126/scirobotics.abk2822}{\nolinkurl{doi:10.1126/scirobotics.abk2822}}\nr
+  \item Kumar, A., Fu, Z., Pathak, D., Malik, J.\ (2021). RMA: Rapid Motor Adaptation for Legged Robots. \textit{RSS XVII}. \href{https://doi.org/10.15607/RSS.2021.XVII.011}{\nolinkurl{doi:10.15607/RSS.2021.XVII.011}}\nr
+  \item Jeon, S.\,H., Lee, H.\,J., Hong, S., Kim, S.\ (2026). Residual MPC: Blending Reinforcement Learning With GPU-Parallelized Model Predictive Control. \textit{IEEE T-RO}, 42, 3469--3488. \href{https://doi.org/10.1109/TRO.2026.3721669}{\nolinkurl{doi:10.1109/TRO.2026.3721669}} (arXiv 2510.12717v1 전문 읽음, 별도 리뷰 문서)
+  \item Johannink, T.\ et al.\ (2019). Residual Reinforcement Learning for Robot Control. \textit{ICRA 2019}, 6023--6029. \href{https://doi.org/10.1109/ICRA.2019.8794127}{\nolinkurl{doi:10.1109/ICRA.2019.8794127}}\nr
+  \item Silver, T., Allen, K., Tenenbaum, J., Kaelbling, L.\ (2018). Residual Policy Learning. \href{https://doi.org/10.48550/arXiv.1812.06298}{\nolinkurl{doi:10.48550/arXiv.1812.06298}}\nr
+  \item Kim, J., Kwon, J., Kim, H.\,S., Seo, T., Seo, H.-T.\ (2026). Stability-aware Residual Reinforcement Learning Framework for Robotic Manipulator Disturbance Compensation. arXiv 2609.21307v1. \href{https://doi.org/10.48550/arXiv.2609.21307}{\nolinkurl{doi:10.48550/arXiv.2609.21307}} (전문 읽음, 별도 리뷰 문서)
+  \item Ng, A.\,Y., Harada, D., Russell, S.\ (1999). Policy Invariance Under Reward Transformations: Theory and Application to Reward Shaping. \textit{ICML 1999}, 278--287 (DOI 없음)\nr
+  \item Kendall, A., Gal, Y., Cipolla, R.\ (2018). Multi-task Learning Using Uncertainty to Weigh Losses for Scene Geometry and Semantics. \textit{CVPR 2018}. \href{https://doi.org/10.1109/CVPR.2018.00781}{\nolinkurl{doi:10.1109/CVPR.2018.00781}}\nr
+  \item Kumar, A., Hong, J., Singh, A., Levine, S.\ (2022). When Should We Prefer Offline Reinforcement Learning Over Behavioral Cloning? \textit{ICLR 2022}. \href{https://doi.org/10.48550/arXiv.2204.05618}{\nolinkurl{doi:10.48550/arXiv.2204.05618}} (전문 읽음)
+  \item NVIDIA, Mittal, M., Roth, P., et al.\ (2025). Isaac Lab: A GPU-Accelerated Simulation Framework for Multi-Modal Robot Learning. \href{https://doi.org/10.48550/arXiv.2511.04831}{\nolinkurl{doi:10.48550/arXiv.2511.04831}}\nr
+  \item NVIDIA, Bjorck, J.\ et al.\ (2025). GR00T N1: An Open Foundation Model for Generalist Humanoid Robots. \href{https://doi.org/10.48550/arXiv.2503.14734}{\nolinkurl{doi:10.48550/arXiv.2503.14734}} (전문 읽음)
+  \item Peebles, W., Xie, S.\ (2023). Scalable Diffusion Models with Transformers (DiT). \textit{ICCV 2023}. \href{https://doi.org/10.1109/ICCV51070.2023.00387}{\nolinkurl{doi:10.1109/ICCV51070.2023.00387}} (전문 읽음)
+  \item Brohan, A.\ et al.\ (2023). RT-1: Robotics Transformer for Real-World Control at Scale. \textit{RSS XIX}. \href{https://doi.org/10.15607/RSS.2023.XIX.025}{\nolinkurl{doi:10.15607/RSS.2023.XIX.025}}\nr
+  \item Chi, C.\ et al.\ (2023). Diffusion Policy: Visuomotor Policy Learning via Action Diffusion. \textit{RSS XIX}. \href{https://doi.org/10.15607/RSS.2023.XIX.026}{\nolinkurl{doi:10.15607/RSS.2023.XIX.026}}\nr
+  \item Oquab, M.\ et al.\ (2023). DINOv2: Learning Robust Visual Features without Supervision. \href{https://doi.org/10.48550/arXiv.2304.07193}{\nolinkurl{doi:10.48550/arXiv.2304.07193}}\nr
+  \item Kostrikov, I.\ et al.\ (2020). Image Augmentation Is All You Need: Regularizing Deep Reinforcement Learning from Pixels (DrQ). \href{https://doi.org/10.48550/arXiv.2004.13649}{\nolinkurl{doi:10.48550/arXiv.2004.13649}}\nr
+  \item Laskin, M.\ et al.\ (2020). Reinforcement Learning with Augmented Data (RAD). \href{https://doi.org/10.48550/arXiv.2004.14990}{\nolinkurl{doi:10.48550/arXiv.2004.14990}}\nr
+  \item Sundermeyer, M.\ et al.\ (2021). Contact-GraspNet: Efficient 6-DoF Grasp Generation in Cluttered Scenes. \textit{ICRA 2021}. \href{https://doi.org/10.1109/icra48506.2021.9561877}{\nolinkurl{doi:10.1109/icra48506.2021.9561877}}\nr
+  \item 비교 논문 표기 Woolfrey, Xu 2024a는 문헌 조사 문서의 목록을 따른다. 최근 몇 주 사이의 프리프린트는 빠졌을 수 있다.
+\end{itemize}
+
+\end{document}
