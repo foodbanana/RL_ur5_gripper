@@ -1,0 +1,13 @@
+[project]
+name = "drone-grasp-cad"
+version = "0.1.0"
+description = "CAD of the printed parts (CadQuery), kept apart from the Isaac Lab environment"
+requires-python = "==3.12.*"
+dependencies = [
+    "cadquery==2.8.0",
+    "matplotlib>=3.8",
+    "numpy>=1.26",
+]
+
+[tool.uv]
+package = false

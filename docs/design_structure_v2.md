@@ -300,6 +300,33 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
 - [해석] 그래서 D456은 파지 직전 가까운 거리에서 depth가 비어 있을 가능성이 크다. RealSense의 최소 측정 거리는 해상도를 낮추면
   줄어들지만, 잡기 직전(v1 기준 TCP–드론 약 0.11 m)까지 depth가 남기는 어렵다. 잡기 직전은 RGB(또는 마커)로만 판단한다고 가정하고 설계한다.
 - **필요한 값**: 손목 기준 카메라 위치(카메라별), 시야각, 사용할 해상도·fps.
+- **카메라 에셋 완료 (2026-12-22)**: 설정 `assets/cameras.py`(D456 / D435i: 640×480, 30 fps, 내부 파라미터, depth 모델, 질량),
+  몸체 USD `assets/data/cameras/{d456,d435i}/`(`scripts/build_camera_usd.py`, 원본 `assets/data/source/realsense/`, Apache-2.0),
+  검사 `scripts/check_cameras.py`(렌더링, 6/6). 내부 파라미터와 depth 모델(baseline, 초점거리)은 **카메라 개체마다** 다르므로
+  `serial` 필드에 어느 개체의 값인지 적는다: 손목 D456 = 252122301126(공장 캘리브레이션, 2026-12-22),
+  D435i = 843112074130(v1 `camera_info`). 카메라를 바꾸면 `scripts/read_realsense_calibration.py`로 읽어 serial과 값을 함께 바꾼다.
+- [보충] D400 데이터시트(Rev 023, 2026-03) Min-Z: D456 640×480 0.32 m, 848×480 0.35 m, 1280×720 0.52 m /
+  D435(i) 640×480 0.175 m, 1280×720 0.28 m. 무게(3.8.1절, ±10 %, USB 캡 2.3 g 제외): D43x 75 g(Table 3-52),
+  D455/D455f/D456 116 g(Table 3-53, D456이 표 제목에 명시). 손목 D456 라벨의 M48865-100은 D456 자재 코드(3.8.3절)다.
+  v1은 D435i Min-Z를 0.14 m로 계산해 썼다.
+- **손목 D456 depth 실측 (2026-12-22)**: `scripts/measure_realsense_depth_noise.py`(평평한 바닥 + ArUco 마커로 기준 거리,
+  손으로 들고 0.26–1.22 m, 결과 `outputs/realsense_depth_noise/`). 0.26 m에서 depth 없음, 0.30 m에서 화면 가운데 92 %
+  (이론 Min-Z = f·b/126 = 0.293 m, 데이터시트 0.32 m는 여유값) → `min_z` 0.29 m. 노이즈는 표면에 따라 달라
+  subpixel 흰 종이 0.14–0.17 px, 카펫 0.04–0.06 px(공간 RMS 0.5 m 1.2 mm, 1.0 m 3.9 mm) → `subpixel` 0.10 px
+  (랜덤화 범위 후보 0.05–0.2). 편향 −0.1 … −0.4 %(무시). 왼쪽 IR이나 오른쪽 IR 한쪽만 보는 영역(depth 이미지 왼쪽
+  f·b/z px 띠, 컬러 이미지가 depth 시야를 벗어나는 가장자리)을 `realsense_depth_mm`에서 0으로 만든다(D456 0.30 m에서
+  컬러 이미지 열 56–568만 유효). 1.3 m보다 먼 거리는 아직 측정하지 않았다(케이블 길이). 실물은 컬러에 정렬한 depth를
+  쓴다고 가정한다.
+- **손목 D456 RGB 실측 (2026-12-22)**: `scripts/measure_realsense_color.py`, 결과 `assets/cameras.py`의 `D456.color`.
+  픽셀 노이즈 R 1.5 / G 1.2 / B 1.5 DN(255 단계, 밝기와 거의 무관), 화면 전체 밝기 프레임 간 흔들림 2.8 %(자동 노출 또는
+  조명 깜빡임). 고정 초점(1 m 이상에 맞춤)이라 가까울수록 흐리다: 경계 폭(10–90 %)을 가우시안 σ로 바꾸면 0.98 m 0.47,
+  0.48 m 0.49, 0.18 m 0.66, 0.13 m 0.87, 0.11 m 1.05, 0.08 m 1.52 px(4 cm·15 cm 마커가 0.18 m에서 일치). 잡기 직전
+  (0.1 m 안팎)은 눈에 띄게 흐리므로 학습 증강에 블러 σ 0–1.5 px를 넣고, 필요하면 depth에 따라 σ를 바꾸는 블러로 만든다.
+  그리퍼 손가락(수 cm)은 더 흐리다.
+- **마운트 CAD 완료 (2026-12-22, 인쇄·무게 측정 전)**: `tools/cad/wrist_mount_v2.py`(별도 uv 환경, CadQuery 2.8.0),
+  치수 `assets/wrist_mount_v2.py`, 출력 `assets/data/source/wrist_mount_v2/`(STEP, STL, 충돌판 STL, 미리보기).
+  플랜지 쪽은 v1과 같다(RB10 플랜지도 ISO 9409-1-50-4-M6). 10° 기울어진 면에 D435i M3 ×2(간격 45, 구멍 중심 x −32.5)와
+  D456 M4 ×2(간격 95, 구멍 중심 x +11.5)를 뚫어, 어느 카메라든 컬러 렌즈가 그리퍼 중심선(x = 0)에 온다.
 
 ### 4.4 드론
 
@@ -313,18 +340,33 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
 - 위치는 "팔 base 기준 오프셋"으로 정의하고, 시뮬에서는 설정값으로 둔다.
 - [해석] 판 중심에서 떨어져 있으면 회전할 때 원심 가속도와 접선 가속도가 더해진다. 그래서 시뮬 IMU도 실물과 같은 오프셋에 둬야 한다.
 - **필요한 값**: 기종(측정 속도, 잡음), 오프셋.
+- **시뮬 IMU 완료 (2026-12-22, 값은 임시)**: `assets/base_imu.py`. 오프셋 (−0.15, 0, 0) m, 100 Hz, Gazebo VRX 잡음 모델
+  (바이어스, 동적 바이어스, 양자화)은 data_collection 값이다. 읽기는 `PoseImu`(윗판 자세를 미분, PhysX·Newton 같은 결과,
+  1 step = 8.3 ms 지연) → `BaseImuSampler`(10 ms 경계마다 샘플 + 잡음). Isaac Lab `ImuCfg`는 강한 drive에서 solver가
+  보고하는 속도·가속도가 실제 운동과 달라(Newton 가속도 오차 3–20 m/s²) 쓰지 않는다.
 
 ### 4.6 Stewart 플랫폼
 
 - CLI 인자로 `stable` / `sim`(default) / `real` 세 버전을 고른다(1.4절).
 - 실물 Stewart는 없을 가능성이 높아서 크게 집중하지 않는다.
+- **에셋 완료 (2026-12-22)**: `assets/stewart_v2.py`, USD `assets/data/bases/stewart_v2/`(`scripts/build_stewart_v2_usd.py`),
+  검사 `scripts/check_stewart_v2.py`(PhysX·Newton × 3버전, 모두 5/5). `sim`(=`stable`)은 다리 없이 윗판을 서보 관절 6개
+  (x, y, z, yaw, pitch, roll)로 움직이고, `real`은 v1 폐루프 USD를 참조한다. 두 USD 모두 윗판 아래에 `arm_mount`(윗판 중심)와
+  `imu_link` 프레임이 있다. v1 파일은 바꾸지 않았다.
+- [주의] 목표 위치와 함께 **목표 속도(feedforward)를 꼭 보낸다**(`sim_joint_targets`, `real_leg_velocity_targets`).
+  없으면 sim 버전이 2.5 mm 늦고 PhysX가 보고하는 속도가 25 % 작다. real도 3.2 mm → 0.37 mm로 준다.
+- 직선 이동(5.5)은 에셋과 분리해서 나중에 한다.
 
 ### 4.7 메인 세션으로 돌려줄 정보 (체크리스트)
 
 - [ ] RB10의 토크 한계와 PD 게인 (+ 관절 최대 속도)
 - [ ] 드론의 크기, 질량, 잡는 위치, 마커 크기와 위치
-- [ ] 카메라 마운트의 손목 기준 위치 (D456, D435i 각각)
-- [ ] IMU 기종(측정 속도, 잡음)과 팔 base 기준 오프셋
+- [x] 카메라 마운트의 손목 기준 위치 (D456, D435i 각각): `wrist_mount_v2.camera_rear_mount_pose` (인쇄 후 확인 필요)
+- [ ] IMU 기종(측정 속도, 잡음)과 팔 base 기준 오프셋 (시뮬 IMU는 임시값으로 완료)
+- [x] 손목 D456 실물 내부 파라미터: serial 252122301126 공장 캘리브레이션
+- [x] 손목 D456 depth 실측 0.26–1.22 m (`min_z` 0.29, `subpixel` 0.10) / [ ] 1.5 m 이상은 가능할 때 추가 측정
+- [x] 손목 D456 RGB 노이즈·선명도 실측 0.08–0.98 m
+- [x] 마운트 무게: 42.69 g (20 % 채움, 슬라이서 값) → `wrist_mount_v2.PRINT_MASS`, 질량중심·관성은 CAD에서 계산 (출력물 실측하면 교체)
 
 <br>
 
