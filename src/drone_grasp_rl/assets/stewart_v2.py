@@ -16,6 +16,8 @@ Below the top plate two frames are authored (plain Xforms, no physics):
 
 - ``arm_mount``: where the arm base sits (the top plate origin, no yaw)
 - ``imu_link``: the base IMU at :data:`drone_grasp_rl.assets.base_imu.IMU_OFFSET_ARM_BASE` from the arm base
+- ``apriltag`` (with ``apriltag_frame`` at the top face center): the AprilTag plate of ``assets/apriltag.py``, a
+  collider without mass of its own, the same plate and place as on the Gazebo boat
 
 The v1 assets (``bases/stewart/stewart.usda``, ``bases.STEWART_CFG``) stay unchanged; the ``real`` USD references
 the v1 file and only adds the two frames.
@@ -33,6 +35,7 @@ from isaaclab_physx.sim.schemas import PhysxArticulationCfg
 
 from . import DRONE_GRASP_RL_ASSETS_DIR
 from . import stewart as st
+from .apriltag import APRILTAG_XYZ_ARM_BASE
 from .base_imu import IMU_OFFSET_ARM_BASE
 from .bases import STEWART_CFG
 
@@ -55,6 +58,10 @@ ARM_MOUNT_POS = (0.0, 0.0, 0.0)
 """Arm base in the top plate frame [m]: the top surface center."""
 IMU_POS_TOP = tuple(a + b for a, b in zip(ARM_MOUNT_POS, IMU_OFFSET_ARM_BASE, strict=True))
 """Base IMU in the top plate frame [m]."""
+APRILTAG_FRAME = "top_plate/apriltag/apriltag_frame"
+"""AprilTag detector frame (top face center, z up, x = image top) below the platform prim."""
+APRILTAG_POS_TOP = tuple(a + b for a, b in zip(ARM_MOUNT_POS, APRILTAG_XYZ_ARM_BASE, strict=True))
+"""AprilTag plate bottom center in the top plate frame [m]."""
 
 SIM_JOINTS = ["top_x", "top_y", "top_z", "top_yaw", "top_pitch", "top_roll"]
 """Servo joints of the ``sim`` asset, base to top. The chain T(x, y, z) Rz(yaw) Ry(pitch) Rx(roll) is the v1 pose

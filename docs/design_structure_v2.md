@@ -313,7 +313,8 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
   손으로 들고 0.26–1.22 m, 결과 `outputs/realsense_depth_noise/`). 0.26 m에서 depth 없음, 0.30 m에서 화면 가운데 92 %
   (이론 Min-Z = f·b/126 = 0.293 m, 데이터시트 0.32 m는 여유값) → `min_z` 0.29 m. 노이즈는 표면에 따라 달라
   subpixel 흰 종이 0.14–0.17 px, 카펫 0.04–0.06 px(공간 RMS 0.5 m 1.2 mm, 1.0 m 3.9 mm) → `subpixel` 0.10 px
-  (랜덤화 범위 후보 0.05–0.2). 편향 −0.1 … −0.4 %(무시). 왼쪽 IR이나 오른쪽 IR 한쪽만 보는 영역(depth 이미지 왼쪽
+  (랜덤화 범위 후보 0.05–0.2). 편향 −0.1 … −0.4 %(무시; 이 측정은 OpenCV 기본 코너(보정 없음)를 써서 마커 거리가
+  0.5–0.9 % 멀게 나왔을 수 있다. 측정 스크립트는 이제 sub-pixel 코너를 쓴다. 어느 쪽이든 1 % 안이다). 왼쪽 IR이나 오른쪽 IR 한쪽만 보는 영역(depth 이미지 왼쪽
   f·b/z px 띠, 컬러 이미지가 depth 시야를 벗어나는 가장자리)을 `realsense_depth_mm`에서 0으로 만든다(D456 0.30 m에서
   컬러 이미지 열 56–568만 유효). 1.3 m보다 먼 거리는 아직 측정하지 않았다(케이블 길이). 실물은 컬러에 정렬한 depth를
   쓴다고 가정한다.
@@ -361,6 +362,14 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
   `imu_link` 프레임이 있다. v1 파일은 바꾸지 않았다.
 - [주의] 목표 위치와 함께 **목표 속도(feedforward)를 꼭 보낸다**(`sim_joint_targets`, `real_leg_velocity_targets`).
   없으면 sim 버전이 2.5 mm 늦고 PhysX가 보고하는 속도가 25 % 작다. real도 3.2 mm → 0.37 mm로 준다.
+- **AprilTag 판 (2026-12-22)**: `assets/apriltag.py`, 세 버전 모두 윗판 위 `top_plate/apriltag`에 있다. Gazebo 보트
+  (vrx_ws `urdf/apriltag.xacro`)와 같은 판·같은 자리다: tag36h11 ID 0, 검은 사각형 0.20 m(검출기 tag size), 흰 여백 포함
+  판 0.25 m, 두께 3 mm, 충돌 켬, 팔 base 기준 (−0.45, 0, 0)(보트 `base_link` (−0.45, 0, 1.30) − 팔 base (0, 0, 1.30)),
+  위를 보고 이미지 위쪽 = +x. 검출기 프레임 `apriltag/apriltag_frame`(윗면 중심). 텍스처
+  `assets/data/markers/apriltag/tag36h11_00000.png`는 빌드 스크립트가 OpenCV로 만들고 다시 검출해 확인한다. 질량은 따로 두지
+  않는다(보트의 1e-5 kg은 URDF 때문에 넣은 값, 효과 없음). 검사 `scripts/check_apriltag.py`(위 1.2 m에서 렌더, D456
+  내부 파라미터, sim·real 6/6): ID 0 검출, 중심 오차 0.1 px, 방향 맞음. 렌더된 검은 사각형은 기하보다 약 1 px 작게
+  보여(1.2 m 62.9 px vs 64.4 px) solvePnP 거리가 1–2 % 멀게 나온다. 2.4 m(32 px)에서는 OpenCV가 못 찾는다.
 - 직선 이동(5.5)은 에셋과 분리해서 나중에 한다.
 
 ### 4.7 메인 세션으로 돌려줄 정보 (체크리스트)

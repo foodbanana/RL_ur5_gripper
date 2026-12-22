@@ -48,6 +48,16 @@ WIDTH, HEIGHT, FPS = 640, 480, 30
 MARKER_DICT, MARKER_ID, MARKER_MM = "DICT_4X4_50", 0, 150.0
 
 
+def subpix_parameters():
+    """ArUco detector parameters with sub-pixel corners: the default (no refinement) takes the corners about 1 px
+    inside the black square, so a marker of 50 px reads about 2 % too far."""
+    import cv2
+
+    p = cv2.aruco.DetectorParameters()
+    p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    return p
+
+
 def make_target(path, size_mm=MARKER_MM, dict_name=MARKER_DICT):
     """A4 page at 300 dpi: marker id 0 (``size_mm`` black square, white quiet zone) and a 100 mm scale bar."""
     import cv2
@@ -90,7 +100,7 @@ def marker_in_depth_frame(colors, color_intr, color_to_depth, size, dict_name, r
     k = np.array([[color_intr.fx, 0, color_intr.ppx], [0, color_intr.fy, color_intr.ppy], [0, 0, 1]])
     dist = np.array(color_intr.coeffs)
     detector = cv2.aruco.ArucoDetector(
-        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dict_name)), cv2.aruco.DetectorParameters()
+        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dict_name)), subpix_parameters()
     )
     h = size / 2
     obj = np.array([[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]], np.float64)

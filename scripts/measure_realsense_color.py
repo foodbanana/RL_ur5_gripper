@@ -39,6 +39,16 @@ import numpy as np
 WIDTH, HEIGHT, FPS = 640, 480, 30
 
 
+def subpix_parameters():
+    """ArUco detector parameters with sub-pixel corners: the default (no refinement) takes the corners about 1 px
+    inside the black square, so a marker of 50 px reads about 2 % too far."""
+    import cv2
+
+    p = cv2.aruco.DetectorParameters()
+    p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    return p
+
+
 def capture(n, warmup, serial):
     import pyrealsense2 as rs
 
@@ -174,7 +184,7 @@ def sharpness(args):
     imgs, meta, info, intr = capture(args.frames, args.warmup, args.serial)
     k = np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]])
     detector = cv2.aruco.ArucoDetector(
-        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, args.marker_dict)), cv2.aruco.DetectorParameters()
+        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, args.marker_dict)), subpix_parameters()
     )
     h = args.marker_size / 2
     obj = np.array([[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]], np.float64)
