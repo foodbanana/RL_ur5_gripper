@@ -25,3 +25,6 @@ imgui.ini
 # Third-party paper material (ETH Zurich, arXiv 2506.09588): kept locally, not redistributed
 attention based map encoding .pdf
 docs/pipeline_block_diagram/v0_attentionbasedmapencoding/
+
+# IROS paper templates (IEEE / PaperPlaza, third-party) and the unpublished draft: kept locally
+docs/iros_paper_template/
