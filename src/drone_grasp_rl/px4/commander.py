@@ -112,6 +112,7 @@ class PX4Commander:
         self.armed, self.mode, self.landed = False, None, None
         self.estimate, self.estimate_yaw = None, None
         self.estimate_vel = None
+        self.px4_target = None
         self.param_values, self.param_wanted = {}, {}
         self.messages = []  # (t, severity, text) from PX4 STATUSTEXT
         self.t, self._t_sp, self._t_req = 0.0, -1e9, -1e9
@@ -133,6 +134,8 @@ class PX4Commander:
             elif k == "LOCAL_POSITION_NED":
                 self.estimate = np.array([m.y, m.x, -m.z])
                 self.estimate_vel = np.array([m.vy, m.vx, -m.vz])
+            elif k == "POSITION_TARGET_LOCAL_NED":  # PX4's own position setpoint (NaN on axes it does not hold)
+                self.px4_target = np.array([m.y, m.x, -m.z], dtype=float)
             elif k == "ATTITUDE":
                 self.estimate_yaw = math.pi / 2 - m.yaw
             elif k == "EXTENDED_SYS_STATE":
@@ -170,6 +173,8 @@ class PX4Commander:
         )
 
     def _param_ok(self, name) -> bool:
+        if name not in self.param_wanted:  # not requested yet
+            return False
         got, want = self.param_values.get(name), float(self.param_wanted[name])
         return got is not None and abs(got - want) <= 1e-4 * max(1.0, abs(want))
 

@@ -15,7 +15,8 @@ Upper level (where the drone should be) and lower level (who flies it):
 ``"command"``  the user's target and preset                 the same; ``scripts/drone_cmd.py`` changes them live
                (``scripts/drone_cmd.py``, main mode)
 ``"rc"``       as ``"hover"``, and one drone is handed to   PX4 position mode flown by the transmitter
-               the Radiolink transmitter (optional)
+               the Radiolink transmitter (deploy            (``scripts/rc_deploy.py``)
+               observation mode)
 =============  ==========================================  ===================================================
 
 One PX4 process per environment (instance ``instance_offset + env``), so use a few environments. PX4-Autopilot is
@@ -190,6 +191,8 @@ class DronePX4Controller(DroneHoverController):
         self._lost = np.zeros(n, dtype=bool)  # PX4 left offboard / disarmed while flying (episode not trusted)
         self.not_ready_steps = torch.zeros(n, dtype=torch.long, device=dev)
         self.retakeoffs = 0
+        self.deployed = torch.full((n,), not cfg.require_deploy, dtype=torch.bool, device=dev)
+        """``require_deploy``: the policy may act (set by :meth:`request_deploy`, cleared on reset)."""
         self.settle_steps = 0  # twin-only steps run in resets (_settle_twin)
         self.unsettled = 0  # resets whose twin did not settle in time
         # commanded target (setpoint "command"), robot base frame; NaN = use the reset event's placement
@@ -289,12 +292,36 @@ class DronePX4Controller(DroneHoverController):
     def _base_to_world(self, ids, pos_b):
         return base_pos_w(self._robot)[ids] + math_utils.quat_apply(base_quat_w(self._robot)[ids], pos_b)
 
+    def request_deploy(self, ids) -> str:
+        """Let the policy act in these environments (key Z of ``scripts/rc_deploy.py``)."""
+        if not self.cfg.require_deploy:
+            return "deploy: the policy already acts (require_deploy is off)"
+        self.deployed[ids] = True
+        return f"deploy: policy started in env {torch.as_tensor(ids).view(-1).tolist()}"
+
+    def request_kill(self, ids) -> str:
+        """Ask the judge to stop the drone motors (key X); needs the judge's ``manual_kill``."""
+        term = self.cfg.judge_term
+        tm = self._env.termination_manager
+        if term is None or term not in tm.active_terms or not tm.get_term_cfg(term).params.get("manual_kill"):
+            raise ValueError("motor stop by hand needs the judge's manual_kill (scripts/rc_deploy.py sets it)")
+        tm.get_term_cfg(term).func.kill_request[ids] = True
+        return f"motor stop requested in env {torch.as_tensor(ids).view(-1).tolist()}"
+
     def _handle(self, req: dict) -> dict:
         cmd = req.get("cmd")
         if cmd == "status":
             return {"ok": True, "setpoint": self.cfg.setpoint, "envs": self.status()}
+        if cmd in ("deploy", "kill"):
+            env = req.get("env")
+            ids = torch.arange(self.num_envs, device=self.device) if env is None else torch.tensor([int(env)])
+            if ids.numel() == 0 or int(ids.max()) >= self.num_envs or int(ids.min()) < 0:
+                return {"ok": False, "error": f"env {env} out of range (0..{self.num_envs - 1})"}
+            msg = self.request_deploy(ids) if cmd == "deploy" else self.request_kill(ids.to(self.device))
+            print(f"[px4] {msg}", flush=True)
+            return {"ok": True, "message": msg}
         if cmd not in ("goto", "nudge", "preset", "clear"):
-            return {"ok": False, "error": f"unknown command {cmd!r} (status, goto, nudge, preset, clear)"}
+            return {"ok": False, "error": f"unknown command {cmd!r} (status, goto, nudge, preset, clear, deploy, kill)"}
         if self.cfg.setpoint != "command":
             return {"ok": False, "error": f"setpoint is '{self.cfg.setpoint}'; run with the 'command' setpoint"}
         env = req.get("env")
@@ -413,9 +440,18 @@ class DronePX4Controller(DroneHoverController):
             c.tick(b.t_us * 1e-6)
             if self.rc is not None and i == cfg.rc_env:
                 ok = self.phase[i] == READY and not self._frozen[i] and not self._lost[i]
+                was_manual = c.want_manual
                 self.rc.update(c, ok, p.copy(), b.t_us * 1e-6)
-                if c.want_manual and c.estimate is not None:
-                    self._ref_pos[i] = torch.as_tensor(c.estimate + self._origins[i], device=self.device)
+                if c.want_manual:
+                    # where the drone should be (drone_knocked): the position PX4 holds once the sticks are
+                    # released, per axis; on an axis the pilot is moving, the drone itself (no knock judged)
+                    hold = c.px4_target
+                    ref = p if hold is None else np.where(np.isfinite(hold), hold, p)
+                    self._ref_pos[i] = torch.as_tensor(ref + self._origins[i], device=self.device)
+                elif was_manual and not self._frozen[i]:
+                    # taken back (signal lost): hold where the drone is, not back at the reset target
+                    here = torch.as_tensor(p + self._origins[i], dtype=torch.float32, device=self.device)
+                    self._p0[i] = self._p0_goal[i] = here
 
         self._apply_wrench(rot, data)
 
@@ -494,6 +530,7 @@ class DronePX4Controller(DroneHoverController):
                 self._set_preset(idx[has], k[has])
         self._p0_goal[idx] = self._p0[idx]
         self.not_ready_steps[idx] = 0
+        self.deployed[idx] = not self.cfg.require_deploy
         self._env_mass = self._asset.data.body_mass.torch.sum(dim=-1).detach().cpu().numpy().astype(float)
         pose = self._asset.data.root_pose_w.torch[idx]
         yaw_axis = self._yaw_axis[idx]
@@ -509,6 +546,8 @@ class DronePX4Controller(DroneHoverController):
             # PX4 keeps flying: the twin takes over (or already flies, after a motor stop) and settles into a hover;
             # then the frame origin moves so the reset pose is where PX4 sees the twin (no jump for EKF2)
             twin = self.phase[i] != HELD and (self._frozen[i] or self._prev[i] is not None)
+            if self.rc is not None and i == self.cfg.rc_env and self._prev[i] is not None:
+                self.rc.taken_back_by_reset(c, self._prev[i][0])  # offboard before the twin settles
             if twin:
                 if not self._frozen[i]:
                     self._start_twin(i, self._prev[i][0])
@@ -534,8 +573,6 @@ class DronePX4Controller(DroneHoverController):
                 self._hold[i] = target
                 if self.phase[i] == SETTLING:
                     self._settle[i] = 0.0
-            if self.rc is not None and i == self.cfg.rc_env:
-                self.rc.taken_back_by_reset(c, target)
         if teleport:
             sel = idx[teleport]
             low = pose[teleport].clone()
@@ -703,7 +740,12 @@ class DronePX4ControllerCfg(DroneHoverControllerCfg):
     """Setpoint ``rc``: the environment the transmitter flies."""
 
     rc_port: str | None = None
-    """Setpoint ``rc``: serial port of the Pico; None: :data:`drone_grasp_rl.px4.rc.DEFAULT_RC` ``port``."""
+    """Setpoint ``rc``: serial port of the Pico; None: :data:`drone_grasp_rl.px4.rc.DEFAULT_RC` ``port``; ``"script"``:
+    sticks set by a test script (:class:`drone_grasp_rl.px4.rc.ScriptedRcInput`)."""
+
+    require_deploy: bool = False
+    """The policy only acts after :meth:`DronePX4Controller.request_deploy` (key Z, ``drone_cmd.py deploy``), again
+    after each reset; the script running the policy masks its actions with :attr:`DronePX4Controller.deployed`."""
 
 
 def px4_controller_from(hover_cfg: DroneHoverControllerCfg, **overrides) -> DronePX4ControllerCfg:

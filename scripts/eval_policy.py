@@ -112,10 +112,10 @@ parser.add_argument(
 )
 parser.add_argument(
     "--px4_setpoint",
-    choices=("hover", "command", "rc"),
+    choices=("hover", "command"),
     default="hover",
-    help="With --drone_controller px4: hover preset targets, the user's command (scripts/drone_cmd.py), or the "
-    "Radiolink transmitter flying environment 0.",
+    help="With --drone_controller px4: hover preset targets or the user's command (scripts/drone_cmd.py). The "
+    "Radiolink transmitter: scripts/rc_deploy.py.",
 )
 parser.add_argument(
     "--px4_target",
@@ -132,7 +132,6 @@ parser.add_argument(
     help="With --drone_controller px4: random disturbance force std [N] (training uses 0.1; off by default because "
     "PX4 hovers less stiffly and wobbles on its own).",
 )
-parser.add_argument("--rc_port", type=str, default=None, help="--px4_setpoint rc: serial port of the Pico.")
 parser.add_argument(
     "--px4_warmup", type=float, default=120.0, help="Longest simulated time [s] to wait for all PX4 takeoffs."
 )
@@ -372,7 +371,6 @@ def main():
             setpoint=args_cli.px4_setpoint,
             command_target_b=None if args_cli.px4_target is None else tuple(args_cli.px4_target),
             px4_dir=args_cli.px4_dir,
-            rc_port=args_cli.rc_port,
             seed=args_cli.seed,
             disturbance_std=args_cli.px4_disturbance,
         )

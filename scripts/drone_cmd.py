@@ -13,6 +13,8 @@ Usage (only the standard library is needed, any Python 3 works):
     python scripts/drone_cmd.py nudge 0 0 0.05                     # 5 cm up from the current target
     python scripts/drone_cmd.py preset small                       # hover motion: static, small, mid, big
     python scripts/drone_cmd.py clear                              # back to the reset targets and random presets
+    python scripts/drone_cmd.py deploy                             # rc_deploy.py: start the policy (key Z)
+    python scripts/drone_cmd.py kill                               # rc_deploy.py: stop the drone motors (key X)
 """
 
 import argparse
@@ -39,6 +41,10 @@ def main() -> int:
     p.add_argument("name", choices=("static", "small", "mid", "big"))
     p.add_argument("--env", type=int, default=None)
     p = sub.add_parser("clear", help="Forget the commands (from the next episode).")
+    p.add_argument("--env", type=int, default=None)
+    p = sub.add_parser("deploy", help="rc_deploy.py: start the policy (key Z).")
+    p.add_argument("--env", type=int, default=None)
+    p = sub.add_parser("kill", help="rc_deploy.py: stop the drone motors (key X).")
     p.add_argument("--env", type=int, default=None)
     a = ap.parse_args()
 

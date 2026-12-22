@@ -151,9 +151,30 @@ python scripts/drone_cmd.py nudge 0 0 0.05
 python scripts/drone_cmd.py preset small             # hover motion: static, small, mid, big
 python scripts/drone_cmd.py clear                    # back to the task's targets
 
-# rc (option): fly the drone with the Radiolink transmitter to put the arm in different situations
-$PX4 python scripts/eval_policy.py --checkpoint $CKPT --num_envs 1 --drone_controller px4 --px4_setpoint rc
 ```
+
+**Deploy observation mode (Radiolink transmitter, optional)**: fly the drone yourself and watch how the deployed
+policy reacts. One environment, GUI, long episodes (`--episode_s`, default 120 s), on the CPU (faster than real time
+for one environment; the run is paced to wall time):
+
+```bash
+$PX4 python scripts/rc_deploy.py --checkpoint $CKPT --viz kit
+python -m drone_grasp_rl.px4.rc --watch               # check the transmitter alone (no simulation)
+```
+
+| Step | What happens |
+| --- | --- |
+| reset | the drone hovers at the task's reset position (PX4 offboard), the arm waits |
+| center the sticks | the drone is handed to the transmitter (PX4 position mode); fly it anywhere |
+| **Z** (Isaac Sim window) | the policy starts (`drone_cmd.py deploy` without a window) |
+| **X** | stop the drone motors when you judge it grasped (`drone_cmd.py kill`); the judge checks the hold for 2.5 s: held / slip / dropped; with the gripper open: `killed_open` |
+| arm knocks the drone | more than 10 cm from where PX4 holds it, on the axes whose sticks are released (none while you move a stick): `drone_knocked` |
+| episode end | reset; the transmitter is taken back, center the sticks again, then Z |
+
+Every policy step (sticks, PX4 mode, drone and hold positions, knock distance, TCP distance, finger forces, judge
+phase, events) is written to `outputs/px4/<time>/rc_deploy.csv`. If the transmitter signal is lost, PX4 holds where
+the drone is (offboard). `scripts/check_px4_rc.py` tests this path with scripted sticks (no hardware). Checklist for the hardware test and for checking a
+chosen policy: `docs/rc_deploy_check.md`.
 
 - Each run waits for all PX4 takeoffs first (about 20 s simulated); after the judge's motor stop or a reset, PX4
   keeps flying a stand-in drone until it hovers quietly, so episodes start without a new takeoff.
@@ -190,6 +211,7 @@ scripts/
 ├── eval_policy.py           # trained checkpoint: judge outcomes and approach geometry on the 25 reference starts
 │                            #   (--drone_controller px4: PX4 SITL flies the drone)
 ├── check_px4.py, drone_cmd.py  # PX4 SITL checks (takeoff, hover, reset, motor stop); commands to a running evaluation
+├── rc_deploy.py, check_px4_rc.py  # deploy observation mode (Radiolink transmitter); its check with scripted sticks
 ├── check_hover.py           # drone flight controller: hover tracking per preset, recovery after a push
 ├── check_wrist_camera.py    # recording task: wrist camera images with the projected TCP and drone
 ├── record_demos.py          # teacher rollouts -> intermediate episode folders (wrist images, state, action)

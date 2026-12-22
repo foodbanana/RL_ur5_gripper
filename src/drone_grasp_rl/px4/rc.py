@@ -18,11 +18,19 @@ Header ``RC`` plus 10 integers: values 1 and 2 are signal-lost flags, 3-6 the fo
 center (so it does not jump), and takes it back to offboard hold when the signal is lost or the input is invalid.
 Only the standard library is used for the serial port (``termios``). The port needs the ``dialout`` group
 (``sudo usermod -aG dialout $USER``, then log in again); this is a machine setting, done by the user.
+
+Port ``"script"`` replaces the transmitter with :class:`ScriptedRcInput` (sticks set by a test script).
+
+Show the raw values (which number moves with which stick or switch)::
+
+    python -m drone_grasp_rl.px4.rc --watch [--port /dev/serial/by-id/...]
 """
 
 from __future__ import annotations
 
+import argparse
 import os
+import sys
 import threading
 import time
 
@@ -167,6 +175,25 @@ class RcInput:
         self.reader.close()
 
 
+class ScriptedRcInput(RcInput):
+    """Stand-in for the transmitter in tests: :meth:`set` sticks ``(pitch, roll, throttle, yaw)``, or None for a
+    lost signal."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.value, self.why = (0.0, 0.0, 0.0, 0.0), None
+
+    def set(self, sticks, why: str = "scripted signal loss"):
+        self.value = None if sticks is None else tuple(float(x) for x in sticks)
+        self.why = None if sticks is not None else why
+
+    def poll(self):
+        return self.value, self.why
+
+    def close(self):
+        pass
+
+
 class DroneRc:
     """Hands one PX4 drone to the transmitter and back. Call :meth:`update` every control step."""
 
@@ -174,7 +201,7 @@ class DroneRc:
 
     def __init__(self, cfg: dict, port: str | None = None):
         self.cfg = cfg
-        self.rc = RcInput(cfg, port)
+        self.rc = ScriptedRcInput(cfg) if port == "script" else RcInput(cfg, port)
         self.sticks, self.why = None, "no line received"
         self.n_handover, self.n_takeback = 0, 0
         self._notice = (None, -1e9)
@@ -228,3 +255,38 @@ class DroneRc:
 
     def close(self):
         self.rc.close()
+
+
+def watch(port: str, baudrate: int = 115200):
+    """Print the latest values until Ctrl+C (to see which value number belongs to which stick or switch)."""
+    reader = RcReader(port, baudrate)
+    print("value no.  " + " ".join(f"{i + 1:5d}" for i in range(N_VALUES)) + "    (Ctrl+C to stop)")
+    try:
+        while True:
+            if reader.error is not None:
+                raise RuntimeError(f"serial read error: {reader.error!r}")
+            if reader.latest is not None:
+                vals = " ".join(f"{x:5d}" for x in reader.latest[1])
+                age = time.monotonic() - reader.latest[0]
+                print(f"\r           {vals}   age {age:4.2f} s, bad lines {reader.n_bad}", end="", flush=True)
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        print()
+    finally:
+        reader.close()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Radiolink transmitter input through the Pico (serial).")
+    ap.add_argument("--port", default=DEFAULT_RC["port"], help="Serial device (/dev/serial/by-id/... is stable).")
+    ap.add_argument("--watch", action="store_true", help="Print the raw values.")
+    a = ap.parse_args()
+    if not a.watch:
+        ap.print_help()
+        return 1
+    watch(a.port, DEFAULT_RC["baudrate"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

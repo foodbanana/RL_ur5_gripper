@@ -24,6 +24,11 @@ Phases per environment::
 - FAILED: opening the gripper after the grasp (``opened_early``), the drone more than ``drop_distance`` away from
   where it was grasped (``dropped``), or the hold criteria not met at the end (``slip``).
 
+With ``manual_kill`` (the transmitter observation mode, ``scripts/rc_deploy.py``) a person stops the motors instead
+of ``kill_delay``: :attr:`grasp_judge.kill_request` set in APPROACH or GRASPED enters KILLED at once, with the drone
+pose at that moment as the reference of the hold checks; a stop while the gripper is not closing fails at once
+(``killed_open``).
+
 The judge runs as the first termination term (``grasp_success``), so the other terminations and the rewards of
 the same step read its state through :func:`get_judge`.
 """
@@ -49,7 +54,7 @@ if TYPE_CHECKING:
 APPROACH, GRASPED, KILLED, HELD, FAILED = 0, 1, 2, 3, 4
 """Judge phases."""
 
-FAIL_REASONS = {1: "dropped", 2: "slip", 3: "opened_early"}
+FAIL_REASONS = {1: "dropped", 2: "slip", 3: "opened_early", 4: "killed_open"}
 """``slip`` also covers a held drone with the gripper tilted beyond the limit; see :attr:`grasp_judge.hold_metrics`."""
 """Failure reason codes stored in :attr:`grasp_judge.fail_reason`."""
 
@@ -86,6 +91,8 @@ class grasp_judge(ManagerTermBase):
         """Drone position in the TCP frame 0.5 s before the end of the hold [m]."""
         self.mid_set = torch.zeros(n, dtype=torch.bool, device=dev)
         self.was_killed = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.kill_request = torch.zeros(n, dtype=torch.bool, device=dev)
+        """``manual_kill``: a person asked to stop the motors (consumed by the next update)."""
         self.last_phase = torch.zeros(n, dtype=torch.long, device=dev)
         """Final phase of each environment's previous episode (kept across the reset, for logging and datasets)."""
         self.last_fail_reason = torch.zeros(n, dtype=torch.long, device=dev)
@@ -121,6 +128,7 @@ class grasp_judge(ManagerTermBase):
         self.empty_close[ids] = False
         self.mid_set[ids] = False
         self.was_killed[ids] = False
+        self.kill_request[ids] = False
         self.finished[ids] = False
         self.vel_history[ids] = 1.0
         self.prev_angle[ids] = 0.0
@@ -161,6 +169,7 @@ class grasp_judge(ManagerTermBase):
         max_rotation_deg: float = 10.0,
         max_gripper_tilt_deg: float = 10.0,
         drop_distance: float = 0.03,
+        manual_kill: bool = False,
     ) -> torch.Tensor:
         robot: Articulation = env.scene[robot_cfg.name]
         joint = robot.joint_names.index(gripper_joint)
@@ -209,8 +218,13 @@ class grasp_judge(ManagerTermBase):
         fail(holding & ~closing, 3)
         fail(holding & (moved > drop_distance), 1)
 
-        # GRASPED -> KILLED: stop the drone motors
-        kill = (self.phase == GRASPED) & (self.phase_time >= kill_delay)
+        # GRASPED -> KILLED: stop the drone motors (kill_delay after the grasp, or when a person asks)
+        if manual_kill:
+            kill = self.kill_request & ((self.phase == APPROACH) | (self.phase == GRASPED))
+            self.kill_request[:] = False
+            open_kill = kill & (self.phase == APPROACH) & ~closing
+        else:
+            kill = (self.phase == GRASPED) & (self.phase_time >= kill_delay)
         if kill.any():
             drone: Articulation = env.scene[drone_cfg.name]
             ids = kill.nonzero(as_tuple=False).squeeze(-1)
@@ -222,6 +236,8 @@ class grasp_judge(ManagerTermBase):
             )
             enter(kill, KILLED)
             self.was_killed |= kill
+            if manual_kill:
+                fail(open_kill, 4)
 
         # KILLED -> HELD or slip
         killed = self.phase == KILLED

@@ -165,13 +165,26 @@ Logs (PX4 console, parameters) are written to `outputs/px4/<time>/env<i>/` (git-
 
 ### 6.4 Radiolink transmitter (optional)
 
-The `rc` setpoint reads the transmitter through the Raspberry Pi Pico USB adapter of the data collection setup.
-Its calibration and serial port are in `src/drone_grasp_rl/px4/rc.py` (`DEFAULT_RC`); pass another port with
-`--rc_port`. Reading the serial port needs the `dialout` group (log out and in again afterwards):
+`scripts/rc_deploy.py` (deploy observation mode, see README) reads the transmitter through the Raspberry Pi Pico USB
+adapter of the data collection setup. Its calibration and serial port are in `src/drone_grasp_rl/px4/rc.py`
+(`DEFAULT_RC`); pass another port with `--rc_port`. Reading the serial port needs the `dialout` group (log out and in
+again afterwards):
 
 ```bash
 sudo usermod -aG dialout "$USER"
 ```
+
+Check without hardware (scripted sticks: handover, stick directions, signal loss, motor stop key, reset), then the
+transmitter alone:
+
+```bash
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim --extra px4 python scripts/check_px4_rc.py   # expect 10/10 passed
+uv run --extra px4 python -m drone_grasp_rl.px4.rc --watch                                   # sticks in [-1, 1]
+```
+
+One environment runs faster than real time on the CPU (the `rc_deploy.py` default) but about 3x slower than real
+time on the GPU, because a single environment is bound by per-step overhead; with the Isaac Sim window it is slower.
+The real-time factor is printed every 10 s; below 1 the drone answers the sticks in slow motion.
 
 ### 6.5 What can differ between machines
 
