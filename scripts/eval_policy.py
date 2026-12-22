@@ -11,6 +11,11 @@ Usage (from the repository root):
 
     uv run --extra isaacsim python scripts/eval_policy.py --checkpoint logs/rsl_rl/drone_grasp_ur5/<run>/model_<n>.pt
     # add physics=newton_mjwarp for Newton, --viz kit to watch
+
+    # PX4 SITL flies the drone (a few environments; PX4 built outside the repo, see INSTALL.md "PX4 SITL"):
+    uv run --extra isaacsim --extra px4 python scripts/eval_policy.py --checkpoint <ckpt> --num_envs 4 \
+        --drone_controller px4 [--px4_setpoint command] [--px4_target 0.55 0.0 0.75]
+    # with --px4_setpoint command, move the drone from another terminal: python scripts/drone_cmd.py goto 0.6 0.1 0.8
 """
 
 import argparse
@@ -98,6 +103,38 @@ parser.add_argument(
     "--train_env",
     action="store_true",
     help="Keep the training resets (near starts) and hover presets instead of the evaluation settings.",
+)
+parser.add_argument(
+    "--drone_controller",
+    choices=("geometric", "px4"),
+    default="geometric",
+    help="Lower-level drone controller: the training one (geometric) or PX4 SITL (one PX4 process per environment).",
+)
+parser.add_argument(
+    "--px4_setpoint",
+    choices=("hover", "command", "rc"),
+    default="hover",
+    help="With --drone_controller px4: hover preset targets, the user's command (scripts/drone_cmd.py), or the "
+    "Radiolink transmitter flying environment 0.",
+)
+parser.add_argument(
+    "--px4_target",
+    type=float,
+    nargs=3,
+    default=None,
+    help="--px4_setpoint command: starting drone target in the robot base frame [m] (default: the reset targets).",
+)
+parser.add_argument("--px4_dir", type=str, default=None, help="PX4-Autopilot folder (default $PX4_AUTOPILOT_DIR).")
+parser.add_argument(
+    "--px4_disturbance",
+    type=float,
+    default=0.0,
+    help="With --drone_controller px4: random disturbance force std [N] (training uses 0.1; off by default because "
+    "PX4 hovers less stiffly and wobbles on its own).",
+)
+parser.add_argument("--rc_port", type=str, default=None, help="--px4_setpoint rc: serial port of the Pico.")
+parser.add_argument(
+    "--px4_warmup", type=float, default=120.0, help="Longest simulated time [s] to wait for all PX4 takeoffs."
 )
 parser.add_argument("--task", type=str, default=TASK, help="Grasp task variant.")
 add_launcher_args(parser)
@@ -280,6 +317,26 @@ class VelocityFilterDiag:
             print(line)
 
 
+def px4_warmup(env, px4):
+    """Step with a still arm (zero actions) until every PX4 has taken off and settled, then reset all episodes."""
+    base = env.unwrapped
+    zeros = torch.zeros(base.num_envs, env.num_actions, device=base.device)
+    steps = int(args_cli.px4_warmup / base.step_dt)
+    with torch.no_grad():  # not inference_mode: buffers touched here are later updated in place outside of it
+        for k in range(steps):
+            env.step(zeros)
+            if bool(px4.ready.all()):
+                break
+            if k % int(5.0 / base.step_dt) == 0:
+                print(f"[eval] PX4 warm-up {k * base.step_dt:5.1f} s: " + ", ".join(
+                    f"env{s['env']} {s['phase']} {s['link']} {s['mode']} armed={s['armed']}" for s in px4.status()
+                ), flush=True)  # fmt: skip
+        else:
+            raise RuntimeError(f"PX4 not ready after {args_cli.px4_warmup} s: {px4.status()}")
+    print(f"[eval] PX4 ready after {k * base.step_dt:.1f} s of warm-up; starting the counted episodes", flush=True)
+    env.reset()
+
+
 def main():
     import isaaclab.utils.math as math_utils
 
@@ -307,6 +364,18 @@ def main():
         env_cfg.observations.student.history_length = args_cli.student_history
     if args_cli.no_dr:
         env_cfg.disable_randomization()
+    if args_cli.drone_controller == "px4":
+        from drone_grasp_rl.tasks.grasp.mdp.drone_px4 import px4_controller_from
+
+        env_cfg.actions.drone_hover = px4_controller_from(
+            env_cfg.actions.drone_hover,
+            setpoint=args_cli.px4_setpoint,
+            command_target_b=None if args_cli.px4_target is None else tuple(args_cli.px4_target),
+            px4_dir=args_cli.px4_dir,
+            rc_port=args_cli.rc_port,
+            seed=args_cli.seed,
+            disturbance_std=args_cli.px4_disturbance,
+        )
     env_cfg.seed = args_cli.seed
     if args_cli.device is not None:
         env_cfg.sim.device = args_cli.device
@@ -327,6 +396,12 @@ def main():
         base = env.unwrapped
         n, dev = base.num_envs, base.device
         judge = get_judge(base)
+        px4 = None
+        if args_cli.drone_controller == "px4":
+            px4 = base.action_manager.get_term("drone_hover")
+            cleanup.callback(px4.close)
+            px4_warmup(env, px4)
+            px4_unready = torch.zeros(n, dtype=torch.bool, device=dev)
         gripper = base.action_manager.get_term("gripper_action")
 
         done_once = torch.zeros(n, dtype=torch.bool, device=dev)
@@ -391,6 +466,8 @@ def main():
                 arm = actions[:, :6].clamp(-1.0, 1.0)
                 policy.reset(dones)
                 live = ~done_once & ~dones.bool()
+                if px4 is not None:  # the drone was not flying on its target under PX4 during a counted episode
+                    px4_unready |= live & ~px4.ready
                 rel = tcp_in_grasp_frame(base)
                 path = approach_path_distance(rel, 0.10, 0.02)
                 better = live & (path < best_path)
@@ -474,7 +551,12 @@ def main():
                 if args_cli.steps:
                     for i in dones.bool().nonzero(as_tuple=False).squeeze(-1).tolist():
                         phase, reason = int(judge.last_phase[i]), int(judge.last_fail_reason[i])
-                        all_outcomes["held" if phase == HELD else FAIL_REASONS.get(reason, "other")] += 1
+                        fired = [
+                            k
+                            for k in base.termination_manager.active_terms
+                            if bool(base.termination_manager.get_term(k)[i])
+                        ]
+                        all_outcomes["held" if phase == HELD else FAIL_REASONS.get(reason, "+".join(fired) or "?")] += 1
                 for i in (dones.bool() & ~done_once).nonzero(as_tuple=False).squeeze(-1).tolist():
                     phase, reason = int(judge.last_phase[i]), int(judge.last_fail_reason[i])
                     fired = [
@@ -490,6 +572,13 @@ def main():
         dr = "off" if args_cli.no_dr else "on"
         print(f"[eval] checkpoint: {args_cli.checkpoint} (hover preset: {args_cli.hover}, randomization {dr})")
         print(f"[eval] outcomes over {n} episodes: {dict(Counter(outcomes))}")
+        if px4 is not None:
+            bad = px4_unready.nonzero().squeeze(-1).tolist()
+            print(
+                f"[eval] PX4 ({args_cli.px4_setpoint}): {len(bad)} episodes had the drone off PX4 hover {bad}, "
+                f"{px4.retakeoffs} new takeoffs, {px4.unsettled} resets where PX4 did not settle in time "
+                f"({px4.settle_steps * px4._dt:.0f} s of PX4-only settling); logs {px4.run_dir}"
+            )
         if args_cli.steps:
             print(f"[eval] all episodes over {args_cli.steps} steps: {dict(all_outcomes)}")
         judged = ~torch.isnan(hold[:, 3])

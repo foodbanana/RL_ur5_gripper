@@ -30,6 +30,8 @@ __all__ = [
     "DroneHoverController",
     "DroneHoverControllerCfg",
     "drone_target_pos_b",
+    "DronePX4Controller",
+    "DronePX4ControllerCfg",
     "APPROACH",
     "FAILED",
     "GRASPED",
@@ -104,6 +106,7 @@ from .base_motion import (
 )
 from .curriculums import ramp_reward_weight
 from .drone_control import HOVER_PRESETS, DroneHoverController, DroneHoverControllerCfg, drone_target_pos_b
+from .drone_px4 import DronePX4Controller, DronePX4ControllerCfg
 from .events import hold_drone_in_place, reset_drone_at_targets, reset_scene_keep_base
 from .intercept import (
     CANDIDATE_FEATURES,

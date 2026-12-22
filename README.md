@@ -128,6 +128,41 @@ Design notes (Korean): [docs/moving_base_and_student.md](docs/moving_base_and_st
 
 <br>
 
+### Evaluate with PX4 SITL
+
+Training uses the geometric hover controller. For evaluation, PX4 SITL can fly the drone instead (one PX4 process
+per environment, motion capture as its position source, the drone's rotors and mass taken from the asset). PX4 is
+built outside this repository: **set it up first with [INSTALL.md, section 6](INSTALL.md#6-px4-sitl-optional-evaluation-only)**,
+then check it with `scripts/check_px4.py`.
+
+```bash
+CKPT=logs/rsl_rl/drone_grasp_ur5/<run>/model_<n>.pt
+PX4="uv run --extra isaacsim --extra px4"
+
+# hover: PX4 flies the task's hover targets and motion presets (same episodes as with the geometric controller)
+$PX4 python scripts/eval_policy.py --checkpoint $CKPT --num_envs 4 --drone_controller px4 --steps 1800
+
+# command (main use): the drone hovers where you tell it; move it from a second terminal while the policy runs
+$PX4 python scripts/eval_policy.py --checkpoint $CKPT --num_envs 1 --drone_controller px4 \
+    --px4_setpoint command --px4_target 0.55 0.0 0.75
+python scripts/drone_cmd.py status
+python scripts/drone_cmd.py goto 0.60 0.10 0.80      # robot base frame [m]; also used for the next episodes
+python scripts/drone_cmd.py nudge 0 0 0.05
+python scripts/drone_cmd.py preset small             # hover motion: static, small, mid, big
+python scripts/drone_cmd.py clear                    # back to the task's targets
+
+# rc (option): fly the drone with the Radiolink transmitter to put the arm in different situations
+$PX4 python scripts/eval_policy.py --checkpoint $CKPT --num_envs 1 --drone_controller px4 --px4_setpoint rc
+```
+
+- Each run waits for all PX4 takeoffs first (about 20 s simulated); after the judge's motor stop or a reset, PX4
+  keeps flying a stand-in drone until it hovers quietly, so episodes start without a new takeoff.
+- The random disturbance force of training is off with PX4 (`--px4_disturbance` turns it on): PX4 already wobbles
+  about 20 mm RMS, where the geometric controller holds the target almost exactly.
+- PX4 runs in lockstep with the simulation, so 4 environments take a few minutes per 1800 policy steps.
+
+<br>
+
 ## Project structure
 
 The RL design (observations, actions, rewards, judge, training history) is documented in Korean in
@@ -137,10 +172,12 @@ The RL design (observations, actions, rewards, judge, training history) is docum
 src/drone_grasp_rl/
 ├── physics.py         # physics backends (PhysX default, Newton MJWarp) and the 120 Hz step
 ├── assets/            # robot and drone configs; data/ holds project-owned URDF, meshes and USD (Git LFS)
+├── px4/               # PX4 SITL link for evaluation: launcher, sensors, lockstep bridge, offboard commander,
+│                      #   stand-in drone (twin) for motor stops and resets, Radiolink reader
 └── tasks/
     ├── grasp/         # drone grasp task family
     │   ├── grasp_env_cfg.py   # scene, observations, events, rewards shared by all robots
-    │   ├── mdp/               # task terms (drone reset and hold, profiled gripper action, ...)
+    │   ├── mdp/               # task terms (drone reset and hold, profiled gripper action, PX4 drone controller, ...)
     │   └── config/ur5/        # UR5 scene, sensors, actions, registration, agent configs; wrist camera and
     │                          #   visual randomization of the recording task
     └── balance/       # template example (cart-pole)
@@ -151,6 +188,8 @@ scripts/
 ├── check_task.py            # task checks: reset positions, mocap model, action contract, contact sensors, grasp
 ├── scripted_grasp.py        # IK expert runs the full episode protocol and reports the judge's outcomes
 ├── eval_policy.py           # trained checkpoint: judge outcomes and approach geometry on the 25 reference starts
+│                            #   (--drone_controller px4: PX4 SITL flies the drone)
+├── check_px4.py, drone_cmd.py  # PX4 SITL checks (takeoff, hover, reset, motor stop); commands to a running evaluation
 ├── check_hover.py           # drone flight controller: hover tracking per preset, recovery after a push
 ├── check_wrist_camera.py    # recording task: wrist camera images with the projected TCP and drone
 ├── record_demos.py          # teacher rollouts -> intermediate episode folders (wrist images, state, action)

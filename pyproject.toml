@@ -49,6 +49,7 @@ torchrl = ["isaaclab[torchrl]==3.0.0"]
 video = ["isaaclab[video]==3.0.0"]
 viser = ["isaaclab[viser]==3.0.0"]
 wandb = ["isaaclab[wandb]==3.0.0"]
+px4 = ["pymavlink==2.4.50"]  # PX4 SITL evaluation (drone_grasp_rl.px4); PX4 itself: INSTALL.md "PX4 SITL"
 
 [dependency-groups]
 dev = ["codespell>=2.4", "pre-commit>=4.2", "pytest>=8.3", "ruff>=0.11"]
@@ -130,6 +131,7 @@ markers = [
 
 [tool.codespell]
 skip = "*.usd,*.usda,*.usdc,*.json,*.onnx,*.pt,*.mp4,*.data,uv.lock,logs"
+ignore-words-list = "sitl,ned,nd"  # PX4 SITL, NED frame, noise density
 
 [[tool.uv.index]]
 name = "pytorch-cu130"
