@@ -5,9 +5,12 @@
 
 """AprilTag plate on the robot base, the same plate and place as on the Gazebo ocean sim2sim boat.
 
-Isaac uses no part of it: it is not a policy input (the wrist camera does not see it), and the drone camera and tag
-following exist only in Gazebo (vrx_ws ``docs/tag_follow.md``). It is here only so that the scene matches the Gazebo
-boat.
+**Off in Isaac by default** (:data:`APRILTAG` False, 2026-12-23). Isaac uses no part of it: it is not a policy input
+(the wrist camera does not see it), and the drone camera and tag following exist only in Gazebo (vrx_ws
+``docs/tag_follow.md``). Gazebo keeps it on (``apriltag:=true``, the drone follows it), also for sim2sim
+evaluation: the scenes then differ only by the post and plate in front of the arm (x 0.78-1.03 m, 0-0.40 m high),
+below and in front of the grasp region (drone at x 0.45-0.65 m, 0.70-0.80 m high) and out of the wrist camera view at
+the gripper-up start pose. Turned on here, the Isaac scene matches the Gazebo boat.
 
 Gazebo: vrx_ws ``ocean_sim2sim_description``, ``urdf/apriltag.xacro``, ``docs/apriltag.md`` (argument names kept):
 tag36h11 id 0, black square 0.20 m, plate 0.25 m with one white quiet-zone cell, 3 mm thick, collision on, facing up.
@@ -29,8 +32,10 @@ from pathlib import Path
 
 from . import DRONE_GRASP_RL_ASSETS_DIR
 
-APRILTAG = True
-"""Author the plate on the platform (False: none; rebuild with ``scripts/build_stewart_v2_usd.py``)."""
+APRILTAG = False
+"""Author the plate, post and crossbar on the Stewart v2 platform. False (default): none, Isaac does not use the tag.
+True: the Gazebo boat's scene. Rebuild with ``scripts/build_stewart_v2_usd.py`` after changing it (the mounted RB10
+USDs reference the platform USDs and follow)."""
 APRILTAG_FAMILY = "tag36h11"
 APRILTAG_ID = 0
 APRILTAG_SIZE = 0.20

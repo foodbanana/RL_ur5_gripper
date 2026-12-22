@@ -10,10 +10,11 @@
 - ``bases/stewart_v2/stewart_real.usda`` (version ``real``): references the v1 closed-loop platform
   (``bases/stewart/stewart.usda``, built by ``scripts/build_stewart_usd.py``) and adds only the frames.
 
-Both add two plain Xforms below ``top_plate``: ``arm_mount`` (arm base) and ``imu_link`` (base IMU), and the AprilTag
-plate ``apriltag`` (``assets/apriltag.py``: white box collider + textured top face, frame ``apriltag/apriltag_frame`` at
-the top face center, x = image top) on its post ``apriltag/stand``, with the crossbar ``apriltag_bar`` from inside the
-top plate edge to the post's foot; its texture is written to ``assets/data/markers/apriltag``.
+Both add two plain Xforms below ``top_plate``: ``arm_mount`` (arm base) and ``imu_link`` (base IMU). Only with
+``apriltag.APRILTAG`` True (default False) they also get the AprilTag plate ``apriltag`` (``assets/apriltag.py``: white
+box collider + textured top face, frame ``apriltag/apriltag_frame`` at the top face center, x = image top) on its post
+``apriltag/stand``, with the crossbar ``apriltag_bar`` from inside the top plate edge to the post's foot; its texture
+is written to ``assets/data/markers/apriltag``.
 
 Usage (from the repository root):
 

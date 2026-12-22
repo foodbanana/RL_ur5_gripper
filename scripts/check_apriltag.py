@@ -120,6 +120,10 @@ def check_frame(version):
 def main():
     import cv2
 
+    if not at.APRILTAG:
+        print("[check] assets/apriltag.py APRILTAG is False (the Isaac default): no tag to check. Set it True and run "
+              "scripts/build_stewart_v2_usd.py first.")  # fmt: skip
+        return
     results = []
     launch = LaunchCfg()
     with launch_simulation(cfg=launch, launcher_args=args_cli):

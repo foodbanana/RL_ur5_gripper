@@ -425,7 +425,12 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
   `imu_link` 프레임이 있다. v1 파일은 바꾸지 않았다.
 - [주의] 목표 위치와 함께 **목표 속도(feedforward)를 꼭 보낸다**(`sim_joint_targets`, `real_leg_velocity_targets`).
   없으면 sim 버전이 2.5 mm 늦고 PhysX가 보고하는 속도가 25 % 작다. real도 3.2 mm → 0.37 mm로 준다.
-- **AprilTag 판 (2026-12-22)**: `assets/apriltag.py`, 세 버전 모두 윗판 위 `top_plate/apriltag`에 있다. Gazebo 보트
+- **AprilTag 판 (2026-12-22)**: **Isaac 기본은 없음** (`assets/apriltag.py` `APRILTAG = False`, 2026-12-23 사용자 결정).
+  Isaac에서는 정책 입력도 드론 카메라도 없어 쓰지 않는다. `True`로 바꾸고 `build_stewart_v2_usd.py`를 다시 돌리면 아래처럼
+  Gazebo 보트와 같은 판·기둥·막대가 생긴다(팔 앞 x 0.78–1.03 m, 높이 0–0.40 m의 장애물). Gazebo는 sim2sim 평가에서도
+  켠 채로 둔다(`apriltag:=true`, 드론이 태그를 따라감). 두 장면의 차이는 팔 앞 낮은 곳의 판·기둥뿐이고, 잡는 곳(드론 x 0.45–0.65 m,
+  높이 0.70–0.80 m)보다 앞·아래에 있으며 그리퍼가 위를 보는 시작 자세의 손목 카메라에는 안 보인다.
+  켰을 때: 세 버전 모두 윗판 위 `top_plate/apriltag`에 있다. Gazebo 보트
   (vrx_ws `urdf/apriltag.xacro`)와 같은 판·같은 자리다: tag36h11 ID 0, 검은 사각형 0.20 m(검출기 tag size), 흰 여백 포함
   판 0.25 m, 두께 3 mm, 충돌 켬, 위를 보고 이미지 위쪽 = +x.
   **2026-12-23 자리 옮김 (vrx_ws와 같이)**: 판 아랫면 중심 = 팔 base 기준 (0.90, 0, 0.40)(보트 `base_link` (0.90, 0, 1.70)
