@@ -24,12 +24,17 @@ import isaaclab_tasks  # noqa: F401
 from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
 
 import drone_grasp_rl.tasks  # noqa: F401
+from drone_grasp_rl.tasks.grasp.drone_flight import use_drone
 
 TASK = "DroneGraspRl-Grasp-UR5"
 PRESETS = ["static", "small", "mid", "big"]
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--num_envs", type=int, default=32)
+parser.add_argument(
+    "--drone", default="iris", choices=["iris", "spry_plus", "mavic3"], help="Drone (tasks/grasp/drone_flight.py)."
+)
+parser.add_argument("--drone_usd", default=None, help="Use this USD for the drone (e.g. an asset under test).")
 parser.add_argument("--disturbance", type=float, default=None, help="Override the disturbance force std [N].")
 add_launcher_args(parser)
 parser.set_defaults(device=None)
@@ -46,13 +51,23 @@ def main():
     env_cfg.actions.drone_hover.preset_weights = dict.fromkeys(PRESETS, 1.0)
     for name in ("grasp_success", "grasp_failed", "drone_knocked", "protective_stop"):
         setattr(env_cfg.terminations, name, None)
-    for name in env_cfg.rewards.__dataclass_fields__:
+    for name in list(vars(env_cfg.rewards)):  # also the terms a config adds in __post_init__
         if name not in ("action_rate", "joint_vel", "joint_limits"):
             setattr(env_cfg.rewards, name, None)
     env_cfg.curriculum = None  # it ramps reward terms that are turned off here
     env_cfg.actions.drone_hover.judge_term = None
     if args_cli.disturbance is not None:
         env_cfg.actions.drone_hover.disturbance_std = args_cli.disturbance
+    flight = use_drone(env_cfg, args_cli.drone)
+    if args_cli.drone_usd is not None:
+        env_cfg.scene.drone.spawn.usd_path = args_cli.drone_usd
+    print(
+        f"[drone] {args_cli.drone}: mass {flight.mass:.3f} kg, max thrust {flight.max_thrust:.1f} N "
+        f"(thrust/weight {flight.thrust_to_weight:.2f}), rotor k {flight.rotor_constant:.3g}, c "
+        f"{flight.rolling_moment_coefficient:.3g}, max {flight.max_rotor_velocity:.0f} rad/s, hover command "
+        f"{flight.hover_command:.3f}",
+        flush=True,
+    )
     if args_cli.device is not None:
         env_cfg.sim.device = args_cli.device
     args_cli.device = env_cfg.sim.device

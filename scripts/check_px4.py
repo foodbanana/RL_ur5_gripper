@@ -31,6 +31,7 @@ import isaaclab_tasks  # noqa: F401
 from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
 
 import drone_grasp_rl.tasks  # noqa: F401
+from drone_grasp_rl.tasks.grasp.drone_flight import use_drone
 
 TASK = "DroneGraspRl-Grasp-UR5"
 PRESETS = ["static", "small", "mid", "big"]
@@ -38,6 +39,10 @@ PRESETS = ["static", "small", "mid", "big"]
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--num_envs", type=int, default=2)
 parser.add_argument("--px4_dir", type=str, default=None)
+parser.add_argument(
+    "--drone", default="iris", choices=["iris", "spry_plus", "mavic3"], help="Drone (tasks/grasp/drone_flight.py)."
+)
+parser.add_argument("--drone_usd", default=None, help="Use this USD for the drone (e.g. an asset under test).")
 parser.add_argument("--warmup", type=float, default=120.0, help="Longest warm-up [s, simulated].")
 parser.add_argument("--trace", type=float, default=5.0, help="Print the drone states every this many seconds.")
 parser.add_argument("--hover_time", type=float, default=30.0, help="Static hover measurement [s].")
@@ -62,6 +67,16 @@ def main():
     env_cfg.disable_randomization()
     env_cfg.actions.drone_hover = px4_controller_from(
         env_cfg.actions.drone_hover, judge_term=None, setpoint="command", px4_dir=args_cli.px4_dir, command_port=None
+    )
+    flight = use_drone(env_cfg, args_cli.drone)
+    if args_cli.drone_usd is not None:
+        env_cfg.scene.drone.spawn.usd_path = args_cli.drone_usd
+    print(
+        f"[drone] {args_cli.drone}: mass {flight.mass:.3f} kg, max thrust {flight.max_thrust:.1f} N "
+        f"(thrust/weight {flight.thrust_to_weight:.2f}), rotor k {flight.rotor_constant:.3g}, c "
+        f"{flight.rolling_moment_coefficient:.3g}, max {flight.max_rotor_velocity:.0f} rad/s, hover command "
+        f"{flight.hover_command:.3f}",
+        flush=True,
     )
     if args_cli.device is not None:
         env_cfg.sim.device = args_cli.device

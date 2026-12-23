@@ -67,7 +67,12 @@ import torch
 import isaaclab.utils.math as math_utils
 from isaaclab.utils import configclass
 
-from drone_grasp_rl.assets.drones import MAX_ROTOR_VELOCITY, ROLLING_MOMENT_COEFFICIENT, ROTOR_CONSTANT
+from drone_grasp_rl.assets.drones import (
+    DRONE_MASS,
+    MAX_ROTOR_VELOCITY,
+    ROLLING_MOMENT_COEFFICIENT,
+    ROTOR_CONSTANT,
+)
 
 from .actions import _to_index
 from .drone_control import HOVER_PRESETS, DroneHoverController, DroneHoverControllerCfg
@@ -77,6 +82,8 @@ if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
 
 HELD, SETTLING, READY = 0, 1, 2
+_IRIS_HOVER_OMEGA = math.sqrt(DRONE_MASS * 9.81 / (4 * ROTOR_CONSTANT))
+"""[rad/s] rotor speed of the 0.75x Iris in hover (the reference of the rate gain scaling)."""
 PHASE_NAMES = ("held", "settling", "ready")
 REPO_ROOT = Path(__file__).resolve().parents[5]
 
@@ -233,9 +240,12 @@ class DronePX4Controller(DroneHoverController):
     def _airframe_params(self, inertia: np.ndarray) -> dict:
         """PX4 parameters for this drone: rotor positions, and the rate gains scaled from the reference drone.
 
-        ``MC_{ROLL,PITCH,YAW}RATE_K = (I / I_ref) / (arm / arm_ref)`` per axis: angular acceleration = torque / I and
-        the largest torque grows with the arm (roll: mean rotor |y|, pitch: mean |x|, yaw: reaction torque, no arm).
-        Without it the Iris gains made the 0.75x drone oscillate at 17 Hz in the data collection repo.
+        ``MC_{ROLL,PITCH,YAW}RATE_K = (I / I_ref) / (torque / torque_ref)`` per axis, so that the rate loop has the
+        reference drone's gain: angular acceleration = torque / I. The torque is the one a small change of the motor
+        commands makes around hover (the loop's small-signal gain): roll / pitch: arm (mean rotor |y| / |x|) x thrust
+        slope ``d(k w^2)/du = 2 k w_hover s``; yaw: reaction torque slope ``2 c w_hover s`` (``s`` = motor map
+        ``input_scaling``). Without it the Iris gains made the 0.75x drone oscillate at 17 Hz in the data collection
+        repo. The slopes are those of the 0.75x Iris, so its gains are unchanged.
         """
         cfg = self.cfg
         out = {}
@@ -248,7 +258,10 @@ class DronePX4Controller(DroneHoverController):
             ratio_i = np.diag(inertia) / np.asarray(cfg.reference_inertia)
             arm = np.abs(frd).mean(axis=0)
             arm_ref = np.asarray(cfg.reference_arm_xy)
-            k = ratio_i / np.array([arm[1] / arm_ref[1], arm[0] / arm_ref[0], 1.0])
+            slope = 2.0 * self._omega_hover(self._mass) * float(np.mean(cfg.input_scaling))
+            thrust = cfg.rotor_constant * slope / cfg.reference_hover_thrust_slope
+            moment = cfg.rolling_moment_coefficient * slope / cfg.reference_hover_moment_slope
+            k = ratio_i / np.array([arm[1] / arm_ref[1] * thrust, arm[0] / arm_ref[0] * thrust, moment])
             for name, v in zip(("MC_ROLLRATE_K", "MC_PITCHRATE_K", "MC_YAWRATE_K"), k, strict=True):
                 out[name] = round(float(v), 4)
         return out
@@ -612,7 +625,11 @@ class DronePX4Controller(DroneHoverController):
             self.unsettled += 1
 
     def _omega_cmd_hover(self, i: int) -> float:
-        return math.sqrt(self._env_mass[i] * self._g / (self._nr * self.cfg.rotor_constant))
+        return self._omega_hover(self._env_mass[i])
+
+    def _omega_hover(self, mass: float) -> float:
+        """[rad/s] rotor speed that holds ``mass`` (all rotors equal)."""
+        return math.sqrt(mass * self._g / (self._nr * self.cfg.rotor_constant))
 
     def _place_at_command(self, ids):
         """Setpoint ``command``: put the drone at the user's target (robot base frame) instead of the reset event's."""
@@ -711,13 +728,20 @@ class DronePX4ControllerCfg(DroneHoverControllerCfg):
     """Set ``CA_ROTORi_PX/PY`` from the rotor positions in the USD."""
 
     rate_gain_scaling: bool = True
-    """Scale ``MC_*RATE_K`` by inertia and arm length from the reference drone below."""
+    """Scale ``MC_*RATE_K`` by inertia, arm length and rotor strength from the reference drone below."""
 
     reference_inertia: tuple[float, float, float] = (0.029125, 0.029125, 0.055225)
     """[kg m^2] PX4 Gazebo Iris (sitl_gazebo iris.sdf), whose gains the airframe has."""
 
     reference_arm_xy: tuple[float, float] = (0.13135, 0.21265)
     """[m] mean rotor |x|, |y| of the 1.0x Pegasus Iris (FRD)."""
+
+    reference_hover_thrust_slope: float = 2.0 * ROTOR_CONSTANT * _IRIS_HOVER_OMEGA * 1000.0
+    """[N per unit motor command] thrust change of one rotor per motor command around hover for the 0.75x Iris (8.2),
+    with which the scaling was checked; a drone with a smaller slope gets larger roll / pitch gains."""
+
+    reference_hover_moment_slope: float = 2.0 * ROLLING_MOMENT_COEFFICIENT * _IRIS_HOVER_OMEGA * 1000.0
+    """[N m per unit motor command] the same for the rotor reaction torque (yaw gain)."""
 
     takeoff_lift: float = 0.05
     """[m] held this far below the target before takeoff (PX4 takes off when the setpoint is above the drone)."""
