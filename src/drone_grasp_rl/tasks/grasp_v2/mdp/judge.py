@@ -81,6 +81,11 @@ class grasp_judge(ManagerTermBase):
         self.slip = torch.zeros(n, device=dev)
         self.close_error = torch.zeros(n, device=dev)
         """Grasp-point distance from the TCP when the closing ended (confirmation or failure) [m]."""
+        self.dist_close = torch.zeros(n, device=dev)
+        """Grasp-point distance from the TCP at the close command [m] (the design's closing-moment error)."""
+        self.tilt_close = torch.zeros(n, 2, device=dev)
+        """Gripper approach axis (gripper body +z) at the close command: angle from the world vertical and from the
+        drone body +z [rad] (separates base tilt carried to the gripper from position lag in the evaluation)."""
         self.dist = torch.zeros(n, device=dev)
         """Grasp-point distance from the TCP at this step [m]."""
         self.rel_vel = torch.zeros(n, 3, device=dev)
@@ -106,6 +111,8 @@ class grasp_judge(ManagerTermBase):
         self.last_t_close = torch.zeros(n, device=dev)
         self.last_t_confirm = torch.zeros(n, device=dev)
         self.last_time = torch.zeros(n, device=dev)
+        self.last_tilt_close = torch.zeros(n, 2, device=dev)
+        self.last_dist_close = torch.zeros(n, device=dev)
         """Values of the episode that ended last (read by the evaluation; 0 where the gripper never closed)."""
         self.episodes_done = torch.zeros(n, dtype=torch.long, device=dev)
         self.hold_time_env: torch.Tensor | None = None
@@ -124,6 +131,14 @@ class grasp_judge(ManagerTermBase):
         pose = self._robot.data.body_link_pose_w.torch[:, self._gbody]
         q = pose[:, 3:7]
         return pose[:, :3] + math_utils.quat_apply(q, self._tcp_off.expand(q.shape[0], 3)), q
+
+    def _tilts(self) -> torch.Tensor:
+        """Gripper approach axis angle from the world vertical and from the drone body +z [rad], (N, 2)."""
+        q = self._robot.data.body_link_pose_w.torch[:, self._gbody, 3:7]
+        z = torch.tensor([0.0, 0.0, 1.0], device=q.device).expand(q.shape[0], 3)
+        a = math_utils.quat_apply(q, z)
+        d = math_utils.quat_apply(self._drone.data.body_link_pose_w.torch[:, self._dbody, 3:7], z)
+        return torch.stack([torch.acos(a[:, 2].clamp(-1.0, 1.0)), torch.acos((a * d).sum(-1).clamp(-1.0, 1.0))], -1)
 
     def grasp_point_w(self) -> torch.Tensor:
         pose = self._drone.data.body_link_pose_w.torch[:, self._dbody]
@@ -165,6 +180,8 @@ class grasp_judge(ManagerTermBase):
         self.last_t_close[env_ids] = self.t_close[env_ids]
         self.last_t_confirm[env_ids] = self.t_confirm[env_ids]
         self.last_time[env_ids] = self.time[env_ids]
+        self.last_tilt_close[env_ids] = self.tilt_close[env_ids]
+        self.last_dist_close[env_ids] = self.dist_close[env_ids]
         self.episodes_done[env_ids] += 1
         self.confirm_angle[env_ids] = 0.0
         self.prev_angle[env_ids] = self.gripper_angle()[env_ids]
@@ -176,6 +193,8 @@ class grasp_judge(ManagerTermBase):
         self.grasp_rel0[env_ids] = 0.0
         self.slip[env_ids] = 0.0
         self.close_error[env_ids] = 0.0
+        self.tilt_close[env_ids] = 0.0
+        self.dist_close[env_ids] = 0.0
         self.contact_speed[env_ids] = 0.0
         self._contact_set[env_ids] = False
         self.closing_ended[env_ids] = False
@@ -216,6 +235,8 @@ class grasp_judge(ManagerTermBase):
         # torch.where / masked_fill_ throughout: boolean-index assignment makes the GPU wait on every call
         self.phase.masked_fill_(start, CLOSING)
         self.t_close = torch.where(start, self.time, self.t_close)
+        self.tilt_close = torch.where(start[:, None], self._tilts(), self.tilt_close)
+        self.dist_close = torch.where(start, self.dist, self.dist_close)
         self.in_range_time.masked_fill_(start, 0.0)
 
         in_range = (angle >= angle_range[0]) & (angle <= angle_range[1])

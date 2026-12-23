@@ -7,9 +7,12 @@ axis at the cell frequency with a random phase, after the usual 1 s ramp. Traini
 column is unseen. The drone drifts at the curriculum's C2 preset without gusts, T_hold = 1 s, and the measurement
 errors and mass / COM randomization stay as in training.
 
-Per cell: success rate with its 95 % Wilson interval, median closing error, contact speed, slip and time of the close
-command, and how the failures ended. Summary: A80 (share of the 15 moving cells at >= 80 % success) and f50 per
-amplitude (frequency where success falls below 50 %, linear between grid points). Results go to
+Per cell: success rate with its 95 % Wilson interval, median closing error (grasp point from the TCP at the close
+command; the error when the closing ends goes to the csv), contact speed (episodes that reached a contact), slip and
+time of the close command, the gripper approach axis at the close command (angle from the world vertical / from the
+drone axis: base tilt carried to the gripper, apart from position lag), and how the failures ended. Summary: A80
+(share of the 15 moving cells at >= 80 % success) and f50 per amplitude (frequency where success falls below 50 %,
+linear between grid points). Results go to
 ``outputs/eval/<name>/`` (cells.csv, summary.json) and the short table to stdout (paste it from the server).
 
 Usage (from the repository root; on the server after ``source scripts/server/env.sh <gpu>``, add
@@ -133,7 +136,8 @@ def main():
         done = torch.zeros(n, dtype=torch.bool, device=dev)
         rec = {
             key: torch.zeros(n, device=dev)
-            for key in ("success", "close_error", "contact_speed", "slip", "t_close", "closed")
+            for key in ("success", "close_error", "close_end_error", "contact_speed", "slip", "t_close", "closed")
+            + ("tilt_w", "tilt_d")
         }
         end_term = torch.full((n,), -1, dtype=torch.long, device=dev)
         fail_reason = torch.zeros(n, dtype=torch.long, device=dev)
@@ -149,11 +153,14 @@ def main():
                 if bool(new.any()):
                     ids = new.nonzero().flatten()
                     rec["success"][ids] = (judge.last_phase[ids] == mdp.SUCCESS).float()
-                    rec["close_error"][ids] = judge.last_close_error[ids]
+                    rec["close_error"][ids] = judge.last_dist_close[ids]
+                    rec["close_end_error"][ids] = judge.last_close_error[ids]
                     rec["contact_speed"][ids] = judge.last_contact_speed[ids]
                     rec["slip"][ids] = judge.last_slip[ids]
                     rec["t_close"][ids] = judge.last_t_close[ids]
                     rec["closed"][ids] = (judge.last_t_close[ids] > 0).float()
+                    rec["tilt_w"][ids] = judge.last_tilt_close[ids, 0]
+                    rec["tilt_d"][ids] = judge.last_tilt_close[ids, 1]
                     fail_reason[ids] = judge.last_fail_reason[ids]
                     for t_i, t in enumerate(names):
                         hit = tm.get_term(t)[ids].bool() & (end_term[ids] < 0)
@@ -164,8 +171,8 @@ def main():
 
         rows = []
         print(f"\n==== eval_v2 {name} ({args_cli.task}, level {args_cli.level}, {k} episodes per cell) ====")
-        head = ("cell", "z cm", "succ %", "95% CI", "e_c mm", "v_c cm/s", "t_cl s")
-        print("{:12s} {:>5s} {:>7s} {:>13s} {:>7s} {:>8s} {:>6s}  ends".format(*head))
+        head = ("cell", "z cm", "succ %", "95% CI", "e_c mm", "v_c cm/s", "t_cl s", "tilt w/d deg")
+        print("{:12s} {:>5s} {:>7s} {:>13s} {:>7s} {:>8s} {:>6s} {:>12s}  ends".format(*head))
         rate = {}
         for c, (a, f) in enumerate(cells):
             sl = slice(c * k, (c + 1) * k)
@@ -190,9 +197,16 @@ def main():
                 "ci_lo": lo,
                 "ci_hi": hi,
                 "close_error_mm": median(rec["close_error"][sl][fin][closed]) * 1000,
-                "contact_speed_cms": median(rec["contact_speed"][sl][fin][closed]) * 100,
+                "close_end_error_mm": median(
+                    rec["close_end_error"][sl][fin][closed & (rec["close_end_error"][sl][fin] > 0)]
+                )
+                * 1000,
+                "contact_speed_cms": median(rec["contact_speed"][sl][fin][closed & (rec["contact_speed"][sl][fin] > 0)])
+                * 100,
                 "slip_mm": median(rec["slip"][sl][fin][succ]) * 1000,
                 "t_close_s": median(rec["t_close"][sl][fin][closed]),
+                "tilt_world_deg": math.degrees(median(rec["tilt_w"][sl][fin][closed])),
+                "tilt_drone_deg": math.degrees(median(rec["tilt_d"][sl][fin][closed])),
                 "peak_heave_cm": float(heave[sl].max()) * 100,
                 "ends": ends,
             }
@@ -203,7 +217,8 @@ def main():
             print(
                 f"{label:12s} {row['peak_heave_cm']:5.1f} {row['success_rate'] * 100:7.1f} "
                 f"[{lo * 100:5.1f},{hi * 100:5.1f}] {row['close_error_mm']:7.1f} "
-                f"{row['contact_speed_cms']:8.1f} {row['t_close_s']:6.2f}  {top}"
+                f"{row['contact_speed_cms']:8.1f} {row['t_close_s']:6.2f} "
+                f"{row['tilt_world_deg']:5.1f} /{row['tilt_drone_deg']:5.1f}  {top}"
             )
         moving = [rate[(a, f)] for a in AMPS for f in FREQS]
         a80 = sum(r >= 0.8 for r in moving) / len(moving)
