@@ -143,6 +143,7 @@ def main():
         seed=args_cli.seed,
     )
     use_drone(env_cfg, args_cli.drone)
+    env_cfg.actions.drone_hover.spin_propellers = True  # propellers turn while the motors run (SPRY+, Mavic 3 pieces)
     env_cfg.seed = args_cli.seed
     if args_cli.device is not None:
         env_cfg.sim.device = args_cli.device

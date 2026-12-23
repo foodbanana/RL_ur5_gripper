@@ -24,6 +24,7 @@ from isaaclab.utils import configclass
 
 from .actions import _to_index
 from .frames import base_pos_w, base_quat_w
+from .prop_spin import PropellerSpin
 
 if TYPE_CHECKING:
     from isaaclab.assets import Articulation
@@ -93,6 +94,7 @@ class DroneHoverController(ActionTerm):
         self._preset_freq = torch.tensor([HOVER_PRESETS[k][1] for k in names], device=dev)
         self._drag = torch.tensor(cfg.linear_drag, device=dev)
         self._raw = torch.zeros(n, 0, device=dev)
+        self._spin = None  # PropellerSpin, made at the first step (cfg.spin_propellers)
 
     # -- action term interface (no policy input) --
     @property
@@ -108,7 +110,14 @@ class DroneHoverController(ActionTerm):
         return self._raw
 
     def process_actions(self, actions: torch.Tensor):
-        pass
+        if self.cfg.spin_propellers:  # once per policy step
+            if self._spin is None:
+                self._spin = PropellerSpin(
+                    self._asset.cfg.prim_path,
+                    getattr(self.cfg, "rotor_body_names", ("rotor0", "rotor1", "rotor2", "rotor3")),
+                    getattr(self.cfg, "rotor_directions", (-1.0, -1.0, 1.0, 1.0)),
+                )
+            self._spin.update(self._motors_running(), self._env.step_dt)
 
     # -- state --
     @property
@@ -120,6 +129,10 @@ class DroneHoverController(ActionTerm):
     def preset_index(self) -> torch.Tensor:
         """Index into :attr:`preset_names` of each environment's hover preset."""
         return self._preset_index
+
+    def _motors_running(self):
+        """Per environment, whether the motors run (shown by :class:`PropellerSpin`)."""
+        return (~self._motors_off()).tolist()
 
     def _motors_off(self) -> torch.Tensor:
         judge_term = self.cfg.judge_term
@@ -333,6 +346,10 @@ class DroneHoverControllerCfg(ActionTermCfg):
 
     disturbance_time: float = 0.5
     """Correlation time of the disturbance force [s]."""
+
+    spin_propellers: bool = False
+    """Turn the propeller visuals while the motors run (on / off only; ``prop_spin.py``). For watching in the GUI or
+    videos; no physics effect, about 0.8 ms per policy step and drone."""
 
 
 def drone_target_pos_b(env: ManagerBasedEnv, term_name: str = "drone_hover", reset_event: str = "reset_drone"):

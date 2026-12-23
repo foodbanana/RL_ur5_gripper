@@ -638,6 +638,12 @@ class DronePX4Controller(DroneHoverController):
         else:
             self.unsettled += 1
 
+    def _motors_running(self):
+        """Rotors faster than 30 % of the hover speed (armed and not stopped; the spin-down after a stop counts as
+        off)."""
+        hover = np.sqrt(self._env_mass * self._g / (self._nr * self.cfg.rotor_constant))
+        return (self._omega.mean(axis=1) > 0.3 * hover).tolist()
+
     def _omega_cmd_hover(self, i: int) -> float:
         return self._omega_hover(self._env_mass[i])
 
