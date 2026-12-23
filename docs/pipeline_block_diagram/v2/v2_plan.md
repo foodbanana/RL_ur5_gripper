@@ -48,9 +48,10 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
 - 목표: 서버에서 학습이 돌고, v2 실행 규모(env 수, 동시 실행 수)를 정할 숫자를 얻는다.
 - 할 일
   - [x] 서버용 스크립트: `scripts/server/` (`env.sh`, `setup.sh`, `check.sh`, `bench_v1.sh`, `measure.py`). 사용법은 각 파일 머리말에 있다
-  - [ ] 작업 폴더에 clone, `setup.sh`(uv, Git LFS, `uv sync --locked --extra isaacsim`, 패치)
-  - [ ] `check.sh`: GPU 한 장만 보이는지, 과제 목록, cartpole 학습
-  - [ ] `bench_v1.sh`: v1 teacher(env 1024, 4096)와 이미지 env(256, 1024)의 속도와 VRAM
+  - [x] 작업 폴더(`~/taeung/drone_grasp_ws/drone_grasp_rl`)에 clone, `setup.sh`(uv, Git LFS, `uv sync --locked --extra isaacsim`, 패치)
+  - [x] `check.sh`: GPU 한 장만 보이는지, 과제 목록, cartpole 학습
+  - [x] `bench_v1.sh`: v1 teacher(env 1024, 4096)와 이미지 env(256, 1024)의 속도와 VRAM
+  - [x] 긴 학습용 백그라운드 실행 `scripts/server/train.sh`(start / status / stop, 터미널을 닫아도 돎)
 - 끝나는 조건: `bench_v1_summary.txt`의 숫자로 v2 teacher·student의 env 수를 정한다.
 - 주의: tmux를 쓰지 않는다. 짧은 일은 서버 터미널 창에서 바로 돌리고, 긴 학습(Step 1부터)은 터미널을 닫아도 도는 실행 스크립트를 따로 만든다.
 
@@ -58,12 +59,12 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
 
 - 목표: 주 장비로 v2 과제를 만들고, 비학습 비교군으로 과제가 풀릴 수 있는지 확인한다.
 - 할 일 (v1 과제 `tasks/grasp`는 그대로 두고 새 과제로 만든다)
-  - [ ] 장면: RB10-1300E 손목 합본을 올린 Stewart v2(stable / sim / real), SPRY+. 손목 D456은 student용(teacher는 렌더링 없음)
-  - [ ] 행동: 손끝 위치 증분 3(+yaw 1) → IK → 125 Hz 안전 필터(속도·가속도 램프, 도달 영역 밖 자르기, 프로펠러 금지 구) → PD. 그리퍼는 닫기 한 번이면 유지. 25/30 Hz 전환
-  - [ ] 판정: 그리퍼 각도가 범위 안에서 N s 유지 + 파지 유지 T_hold. 각도 범위는 SPRY+ 잡는 곳 폭에서 계산
-  - [ ] 스크립트 전문가로 장면, 행동, 판정 확인
-  - [ ] 보상 7항, 종료 조건, 에피소드 상태 기계
-  - [ ] 드론: 기하 제어기 호버링 + 느린 드리프트 + 돌풍, 질량·무게중심 무작위화
+  - [x] 장면: RB10-1300E 손목 합본을 올린 Stewart v2(stable / sim / real), SPRY+. 손목 D456은 student용(teacher는 렌더링 없음)
+  - [ ] 행동: 손끝 위치 증분 3(+yaw 1) → IK → 125 Hz 안전 필터(속도·가속도 램프, 도달 영역 밖 자르기, 프로펠러 금지 구) → PD. 그리퍼는 닫기 한 번이면 유지. 25/30 Hz 전환 (위치 3 + IK + 안전 필터 + 그리퍼 완료, 30 Hz. yaw와 25 Hz 전환 남음)
+  - [x] 판정: 그리퍼 각도가 범위 안에서 N s 유지 + 파지 유지 T_hold. 각도 범위는 SPRY+ 잡는 곳 폭에서 계산 (스크립트 파지에서 33.7–33.8°, 범위 0.50–0.70 rad)
+  - [x] 스크립트 전문가로 장면, 행동, 판정 확인 (`scripts/check_v2_task.py`)
+  - [x] 보상 7항, 종료 조건, 에피소드 상태 기계 (복구는 결정 대기)
+  - [ ] 드론: 기하 제어기 호버링 + 느린 드리프트 + 돌풍, 질량·무게중심 무작위화 (호버링·사인 드리프트·OU 외란·질량 ±15 %·무게중심 ±1 cm 완료, 돌풍 사건 남음)
   - [ ] 베이스 운동 생성기(사인 합, 협대역 랜덤, 기록 재생, 충격)
   - [ ] 예측기 슬롯(AR)과 오프라인 벤치마크
   - [ ] 파지 후보 library와 품질 MLP Q (SPRY+)
@@ -155,4 +156,5 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
 | 단계 | 기록 |
 |---|---|
 | 준비 | 주 장비를 RB10-1300E + SPRY+로 정하고, 설계 문서의 장비·AprilTag·계산 위치·관문 2 줄을 고쳤다 |
-| Step S | 서버 스크립트 커밋(`543a1ab`). 서버 실행 전 |
+| Step S | 서버 스크립트 커밋(`543a1ab`). 설치 25 GB(남은 디스크 363 GB). 첫 `check.sh`가 AnyDesk 화면의 GLX 오류로 멈춰 headless + Kit 렌더러 GPU 고정을 넣음(`1d2a2c3`, `92c01ec`). Kit가 다른 Max-Q에 8–10 MiB 그래픽 전용 컨텍스트를 여는 것은 Vulkan 장치 나열이라 피할 수 없고 계산은 없음(`measure.py`가 note로 표시, `ea002c0`). cartpole 325k steps/s. `bench_v1`(GPU 1): v1 teacher 1024 env 6.5k steps/s 9.3 GiB, 4096 env 18.5k steps/s 12.1 GiB; 이미지 env 256 env 1.0k steps/s 8.0 GiB, 1024 env 3.0k steps/s 13.3 GiB. 스텝당 고정 비용이 커서 env를 늘릴수록 처리량이 거의 비례해 오름. 정한 값: v2 teacher 첫 학습 4096 env(속도를 보고 8192 검토), 이미지 student 1024 env. 긴 학습 실행 `train.sh`(`d516157`) |
+| Step 0 | v2 과제 `DroneGraspRl-V2-Grasp-RB10`(`5faf62a`, `d516157`): IK·안전 필터·판정·보상·종료·PPO 설정. 데스크탑 `check_v2_task` 전부 통과, 짧은 PPO(1024 env, 30회)에서 성공 종료 15 %. 고친 것: 손가락이 지나가는 중 확정되던 판정, 닫는 중 드론을 밀어 올리는 편법(닫는 중 8 cm 넘게 밀리면 종료), GPU 동기화로 느리던 매 스텝 계산 |
