@@ -14,6 +14,8 @@
 set -euo pipefail
 
 : "${DGR_GPU:?run 'source scripts/server/env.sh <gpu>' first}"
+: "${DGR_KIT_ARGS:?source scripts/server/env.sh <gpu> again (this shell has an older version)}"
+[[ "${DGR_KEEP_DISPLAY:-0}" == 1 ]] || unset DISPLAY   # headless (see env.sh)
 cd "$DGR_REPO"
 PY=(.venv/bin/python -I)
 WHICH="${1:-all}"
@@ -26,7 +28,7 @@ teacher() {  # <num_envs>
   OMNI_KIT_ACCEPT_EULA=YES "${PY[@]}" scripts/server/measure.py --name "teacher_$1" -- \
     uv run --no-sync --extra isaacsim isaaclab benchmark training --rl_library rsl_rl \
     --task DroneGraspRl-Grasp-UR5-Stewart --num_envs "$1" --max_iterations 30 \
-    --benchmark_formatter summary --output_path "$OUT" || true
+    --benchmark_formatter summary --output_path "$OUT" --kit_args "$DGR_KIT_ARGS" || true
 }
 
 image() {  # <num_envs>
@@ -34,7 +36,7 @@ image() {  # <num_envs>
   OMNI_KIT_ACCEPT_EULA=YES "${PY[@]}" scripts/server/measure.py --name "image_$1" -- \
     uv run --no-sync --extra isaacsim isaaclab benchmark runtime \
     --task DroneGraspRl-Grasp-UR5-Stewart-ImageStudent --num_envs "$1" --num_steps 300 --warmup_steps 50 \
-    --benchmark_formatter summary --output_path "$OUT" || true
+    --benchmark_formatter summary --output_path "$OUT" --kit_args "$DGR_KIT_ARGS" || true
 }
 
 TEACHER_ENVS="${TEACHER_ENVS:-1024 4096}"

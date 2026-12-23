@@ -66,6 +66,16 @@ export UV_LINK_MODE=hardlink   # .venv and the cache share files (same disk): th
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export CUDA_VISIBLE_DEVICES="$_dgr_gpu"
 
+# Kit's renderer picks its GPU through Vulkan, which ignores CUDA_VISIBLE_DEVICES ("[omni.rtx] CUDA_VISIBLE_DEVICES
+# environment variable is set"): pin it by CUDA index (0 = the one visible GPU), so it never starts on another
+# person's GPU. Every isaaclab / Kit command on the server takes it: --kit_args "$DGR_KIT_ARGS".
+export DGR_KIT_ARGS="--/renderer/multiGpu/activeCudaGpus=0,"
+
+# Headless only. The desktop this shell runs in (AnyDesk) has an X display whose GLX cannot give Kit the frame
+# buffer config it asks for; the first run died with "X Error of failed request: GLXBadFBConfig". Without DISPLAY,
+# Kit never touches X (cameras still render, off screen). DGR_KEEP_DISPLAY=1 keeps it.
+if [[ "${DGR_KEEP_DISPLAY:-0}" != 1 ]]; then unset DISPLAY; fi
+
 # Kit opens many files; the soft limit here is 1024 (hard limit is much higher). This shell only.
 _dgr_hard="$(ulimit -Hn)"
 if [[ "$_dgr_hard" == unlimited || "$_dgr_hard" -ge 65536 ]]; then ulimit -Sn 65536; fi
@@ -86,5 +96,6 @@ echo "repo      : $DGR_REPO ($(git rev-parse --abbrev-ref HEAD 2>/dev/null) $(gi
 echo "uv        : $(command -v uv || echo 'not installed yet (run scripts/server/setup.sh)')"
 echo "GPU $DGR_GPU     : $(nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader -i "$DGR_GPU")"
 echo "open files: $(ulimit -Sn)"
+echo "display   : ${DISPLAY:-none (headless)}"
 echo "disk free : $(df -h --output=avail "$DGR_WS" | tail -1 | tr -d ' ') (shared with other projects)"
 unset _dgr_gpu _dgr_name _dgr_hard _dgr_uuid _dgr_apps _dgr_used
