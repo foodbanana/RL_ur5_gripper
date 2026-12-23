@@ -93,6 +93,8 @@ class DroneHoverController(ActionTerm):
         self._preset_amp = torch.tensor([HOVER_PRESETS[k][0] for k in names], device=dev)
         self._preset_freq = torch.tensor([HOVER_PRESETS[k][1] for k in names], device=dev)
         self._drag = torch.tensor(cfg.linear_drag, device=dev)
+        self._gravity = torch.tensor([0.0, 0.0, -env.sim.cfg.gravity[2]], device=dev)
+        self._mass_cache = None
         self._raw = torch.zeros(n, 0, device=dev)
         self._spin = None  # PropellerSpin, made at the first step (cfg.spin_propellers)
 
@@ -149,9 +151,18 @@ class DroneHoverController(ActionTerm):
         acc = (-half * w * w * torch.sin(arg)).sum(dim=-1)
         return pos, vel, acc
 
+    def _masses(self) -> torch.Tensor:
+        """Body masses (num_envs, num_bodies). PhysX keeps them on the CPU, so each read is a host copy; with
+        ``cache_masses`` they are read once (for masses changed only by startup events)."""
+        if not self.cfg.cache_masses:
+            return self._asset.data.body_mass.torch
+        if self._mass_cache is None:
+            self._mass_cache = self._asset.data.body_mass.torch.clone()
+        return self._mass_cache
+
     def _float(self):
         """Per-body gravity compensation: the drone floats exactly where it is put (no flight dynamics)."""
-        mass = self._asset.data.body_mass.torch
+        mass = self._masses()
         forces = torch.zeros(self.num_envs, self._asset.num_bodies, 3, device=self.device)
         forces[..., 2] = -self._env.sim.cfg.gravity[2] * mass * (~self._motors_off()).unsqueeze(-1)
         self._asset.permanent_wrench_composer.set_forces_and_torques_index(forces=forces, is_global=True)
@@ -203,7 +214,7 @@ class DroneHoverController(ActionTerm):
         pos, quat = pose[:, :3], pose[:, 3:7]
         vel = data.body_link_lin_vel_w.torch[:, self._body]
         omega_w = data.body_link_ang_vel_w.torch[:, self._body]
-        mass = data.body_mass.torch.sum(dim=-1, keepdim=True)
+        mass = self._masses().sum(dim=-1, keepdim=True)
         rot = math_utils.matrix_from_quat(quat)
         b3 = rot[..., 2]
 
@@ -211,7 +222,7 @@ class DroneHoverController(ActionTerm):
         e_p = pos - ref_pos
         e_v = vel - ref_vel
         self._integral = (self._integral + e_p * self._dt).clamp(-cfg.integral_limit, cfg.integral_limit)
-        gravity = torch.tensor([0.0, 0.0, -self._env.sim.cfg.gravity[2]], device=self.device)
+        gravity = self._gravity
         force_des = -cfg.kp * e_p - cfg.kd * e_v - cfg.ki * self._integral + mass * (gravity + ref_acc)
         thrust = (force_des * b3).sum(dim=-1, keepdim=True).clamp(0.0, cfg.max_thrust)
 
@@ -314,6 +325,10 @@ class DroneHoverControllerCfg(ActionTermCfg):
 
     max_thrust: float = 41.0
     """Total thrust limit [N] (4 rotors x about 10.3 N at the maximum rotor speed)."""
+
+    cache_masses: bool = False
+    """Read the drone body masses once instead of every physics step (PhysX returns them through the CPU). Only for
+    tasks whose mass randomization is a startup event."""
 
     linear_drag: tuple[float, float, float] = (0.50, 0.30, 0.0)
     """Body-frame linear drag coefficients [N s/m] (Pegasus Iris)."""

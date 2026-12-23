@@ -22,6 +22,7 @@ Usage (from the repository root):
 """
 
 import argparse
+import collections
 import contextlib
 import math
 import sys
@@ -66,6 +67,7 @@ def main():
     env_cfg.events.drone_com = None
     env_cfg.events.reset_drone.params["lower"] = PARKED
     env_cfg.events.reset_drone.params["upper"] = PARKED
+    env_cfg.terminations.drone_lost.params["max_dist"] = 5.0  # the parked drone is 1.6 m from the arm base (limit 1.6)
     results = []
 
     with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
@@ -79,13 +81,19 @@ def main():
         a_ids = [robot.joint_names.index(j) for j in RB10_1300E_JOINT_NAMES]
         tau_max = torch.tensor([RB10_1300E_MAX_TORQUE[j] for j in RB10_1300E_JOINT_NAMES], device=dev)
         env.reset()
+        tm = env.termination_manager
+        ended = collections.Counter()
+        """Terminations since the last ``ended.clear()``, by term name."""
 
         def act(arm_a=None, close=False):
             a = torch.zeros(n, 4, device=dev)
             if arm_a is not None:
                 a[:, :3] = arm_a
-            a[:, 3] = -1.0 if close else 1.0
+            a[:, 3] = -2.0 if close else 1.0  # close below the -1.16 threshold
             env.step(a)
+            for t in tm.active_terms:
+                if int(tm.get_term(t).sum()):
+                    ended[t] += int(tm.get_term(t).sum())
 
         def torque_ratio():
             """Largest |drive torque| / maximum per arm joint over the envs, (6,) (end-of-step estimate, see
@@ -184,6 +192,8 @@ def main():
         base._preset_scale = torch.zeros_like(base._preset_scale)
         base.reset(all_ids)
 
+        results.append(("ends", not ended, f"terminations during checks 1-4: {dict(ended) or 'none'}"))
+
         # 5. grasp (scripted expert)
         ev = env.event_manager.get_term_cfg("reset_drone")
         ev.params["lower"], ev.params["upper"] = GRASP_REGION
@@ -198,6 +208,7 @@ def main():
         def track(goal, close=False):
             act(((goal() - arm.pos_target) / arm.cfg.max_step).clamp(-1.0, 1.0), close)
 
+        ended.clear()
         below = torch.tensor([0.0, 0.0, -0.08], device=dev)
         for _ in range(60):
             track(lambda: grasp_b() + below)
@@ -205,21 +216,44 @@ def main():
         for _ in range(45):
             track(grasp_b)
         e_at = float((arm.tcp_pose_b()[0] - grasp_b()).norm(dim=-1).max())
+        approach_ends = dict(ended)
         done0 = judge.episodes_done.clone()
         tr = torch.zeros(6, device=dev)
+        rm = env.reward_manager
+        sums = torch.zeros(n, len(rm.active_terms), device=dev)
+        live = torch.ones(n, dtype=torch.bool, device=dev)
+        ended_by = [""] * n
         for _ in range(180):
             track(grasp_b, close=True)
             tr = torch.maximum(tr, torque_ratio())
-            if bool((judge.episodes_done > done0).all()):
+            sums += rm._step_reward * env.step_dt * live.unsqueeze(-1).float()
+            newly = live & (judge.episodes_done > done0)
+            for i in newly.nonzero().flatten().tolist():
+                ended_by[i] = ",".join(
+                    t for t in env.termination_manager.active_terms if bool(env.termination_manager.get_term(t)[i])
+                )
+            live &= ~newly
+            if not bool(live.any()):
                 break
         finished = judge.episodes_done > done0
         succ = finished & (judge.last_phase == mdp.SUCCESS)
         ang = judge.last_confirm_angle[succ] if succ.any() else torch.zeros(1, device=dev)
+        mean = sums.mean(dim=0)
+        results.append(
+            (
+                "INFO",
+                None,
+                "scripted grasp reward sums from the close (env mean; success factor uses the check's 60 s episodes): "
+                + ", ".join(f"{t} {float(v):.2f}" for t, v in zip(rm.active_terms, mean, strict=True))
+                + f"; ended by {sorted(set(ended_by))}",
+            )
+        )
         results.append(
             (
                 "grasp",
-                bool(succ.all()) and bool((tr < 0.95).all()),
-                f"success {int(succ.sum())}/{n}, finished {int(finished.sum())}, fail reasons "
+                bool(succ.all()) and bool((tr < 0.95).all()) and not approach_ends,
+                f"success {int(succ.sum())}/{n}, terminations before the close {approach_ends or 'none'}, "
+                f"finished {int(finished.sum())}, fail reasons "
                 f"{judge.last_fail_reason.tolist()}; TCP error 8 cm below {e_below * 1000:.1f} mm, at the grasp point "
                 f"{e_at * 1000:.1f} mm; grip angle {math.degrees(float(ang.min())):.1f}-"
                 f"{math.degrees(float(ang.max())):.1f} deg, slip at the end up to "

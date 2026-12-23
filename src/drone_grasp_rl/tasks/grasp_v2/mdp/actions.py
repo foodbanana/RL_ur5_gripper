@@ -24,6 +24,10 @@ from isaaclab.utils import configclass
 
 from drone_grasp_rl.assets import stewart as st
 from drone_grasp_rl.assets import stewart_v2 as sv
+from drone_grasp_rl.tasks.grasp.mdp.actions import (
+    ProfiledBinaryJointPositionAction,
+    ProfiledBinaryJointPositionActionCfg,
+)
 
 from ..kinematics import SerialArmKinematics
 
@@ -91,6 +95,9 @@ class TcpIncrementAction(ActionTerm):
         self.q_cmd = torch.zeros(n, j, device=dev)
         self.qd_cmd = torch.zeros(n, j, device=dev)
         self.cartesian_clip = torch.zeros(n, device=dev)
+        self.exec_action = torch.zeros(n, 3, device=dev)
+        """Executed TCP increment of the last policy step in action units (target change / ``max_step``), (N, 3)."""
+        self.prev_exec_action = torch.zeros(n, 3, device=dev)
         self.joint_lag = torch.zeros(n, device=dev)
         self.ik_error = torch.zeros(n, device=dev)
         # propeller keep-out: hub positions in the drone body frame
@@ -177,6 +184,8 @@ class TcpIncrementAction(ActionTerm):
         dist = off.norm(dim=-1, keepdim=True).clamp(min=1e-9)
         p = tcp + off * (cfg.leash / dist).clamp(max=1.0)
         self.cartesian_clip = (req - p).norm(dim=-1)
+        self.prev_exec_action = self.exec_action
+        self.exec_action = (p - self.pos_target) / cfg.max_step
         self.pos_target = p
         q, ep, _ = self.kin.ik(
             self.q_cmd,
@@ -224,6 +233,8 @@ class TcpIncrementAction(ActionTerm):
         self._raw[ids] = 0.0
         self._processed[ids] = 0.0
         self.cartesian_clip[ids] = 0.0
+        self.exec_action[ids] = 0.0
+        self.prev_exec_action[ids] = 0.0
         self.joint_lag[ids] = 0.0
         self.ik_error[ids] = 0.0
 
@@ -285,6 +296,9 @@ class StewartV2Motion(ActionTerm):
         self._dt = env.physics_dt
         names = sv.SIM_JOINTS if cfg.version != "real" else [f"leg_{i}" for i in range(6)]
         self._drive_ids, _ = self._asset.find_joints(names, preserve_order=True)
+        # pose (x, y, z, roll, pitch, yaw) -> sim joint order, taken once from stewart_v2 (its list index would be
+        # copied to the GPU on every call)
+        self._sim_perm = sv.pose_to_sim_joint_pos(torch.arange(6.0)[None])[0].long().to(dev)
         self.preset_names = list(cfg.preset_weights)
         w = torch.tensor([cfg.preset_weights[k] for k in self.preset_names], device=dev, dtype=torch.float32)
         self._preset_probs = w / w.sum()
@@ -328,8 +342,8 @@ class StewartV2Motion(ActionTerm):
         if self.cfg.version == "real":
             pos = sv.real_leg_targets(self.command)
             vel = sv.real_leg_velocity_targets(self.command, self.command_vel)
-        else:
-            pos, vel = sv.sim_joint_targets(self.command, self.command_vel)
+        else:  # = stewart_v2.sim_joint_targets
+            pos, vel = self.command.index_select(1, self._sim_perm), self.command_vel.index_select(1, self._sim_perm)
         self._asset.set_joint_position_target_index(target=pos, joint_ids=self._drive_ids)
         self._asset.set_joint_velocity_target_index(target=vel, joint_ids=self._drive_ids)
 
@@ -355,3 +369,27 @@ class StewartV2MotionCfg(ActionTermCfg):
     amplitude_scale: float = 1.0
     ramp_time: float = st.RAMP_TIME
     """[s] the motion ramps in from zero after each reset."""
+
+
+class GripperCloseAction(ProfiledBinaryJointPositionAction):
+    """The v1 profiled, latched gripper action with a close threshold: close when the action is below
+    ``close_threshold``.
+
+    With the Gaussian policy (initial std 0.5, mean 0) a threshold of -1.16 makes a close about 1 % likely per step at
+    the start, the design's Bernoulli prior (close probability about 0.01): random early closes would otherwise end most
+    episodes before the arm gets near the drone.
+    """
+
+    cfg: GripperCloseActionCfg
+
+    def process_actions(self, actions: torch.Tensor):
+        self._raw_actions[:] = actions
+        close = actions[:, 0] < self.cfg.close_threshold
+        self._closing = self._closing | close if self.cfg.latch_close else close
+        self._processed_actions = torch.where(self._closing.unsqueeze(-1), self._close_command, self._open_command)
+
+
+@configclass
+class GripperCloseActionCfg(ProfiledBinaryJointPositionActionCfg):
+    class_type: type = GripperCloseAction
+    close_threshold: float = 0.0

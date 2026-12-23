@@ -17,7 +17,9 @@ v1 (``tasks/grasp``, UR5 + Iris) stays as it is; this task reuses only its gripp
 - Actions: TCP increment (3) -> IK -> safety filter; gripper close (1, latched); base motion and drone hover (no
   policy input).
 - Judge: gripper angle in the grip range for N s -> motors off -> hold T_hold (``mdp/judge.py``).
-- Rewards, the teacher's full observation set, curriculum and randomization levels come next (Step 0 list).
+- Rewards and terminations: the teacher plan's tables (``mdp/rewards.py``, ``mdp/terminations.py``).
+- Still to come (Step 0 list): the teacher's full actor input (L1/L2 noise, sensor mode flag, predictor outputs,
+  grasp candidate tokens, history), the per-env curriculum C0-C4, motion generators beyond the sine presets.
 """
 
 from __future__ import annotations
@@ -30,9 +32,11 @@ from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
+from isaaclab.sensors import ContactSensorCfg
 from isaaclab.utils import configclass
 from isaaclab.visualizers import VisualizerCfg
 
@@ -89,6 +93,20 @@ each hub, outside it."""
 
 FLIGHT = DRONE_FLIGHT["spry_plus"]
 
+FINGER_OPEN_HALF_WIDTH = 0.057
+"""Open finger link distance from the TCP axis [m] (check_v2_task: distal links at y = +-0.057 in the TCP frame)."""
+CAPTURE_RADIUS = FINGER_OPEN_HALF_WIDTH - spry_plus.GRASP_WIDTH_MID / 2000.0 - 0.008
+"""Capture radius r_c = open half width - waist half width - 8 mm margin = 0.020 m (design: grasp quality sigma_c =
+r_c / 2)."""
+GRIPPER_POINTS_TCP = [
+    (0.0, 0.0, 0.0),
+    (0.0, FINGER_OPEN_HALF_WIDTH, 0.0),
+    (0.0, -FINGER_OPEN_HALF_WIDTH, 0.0),
+    (0.0, FINGER_OPEN_HALF_WIDTH, -0.033),
+    (0.0, -FINGER_OPEN_HALF_WIDTH, -0.033),
+]
+"""Gripper points in the TCP frame for the propeller strike check: TCP, open finger tips, distal link origins [m]."""
+
 
 @configclass
 class GraspV2SceneCfg(InteractiveSceneCfg):
@@ -97,6 +115,8 @@ class GraspV2SceneCfg(InteractiveSceneCfg):
         prim_path="{ENV_REGEX_NS}/Drone",
         init_state=ArticulationCfg.InitialStateCfg(pos=(GRASP_REGION[0][0] + 0.1, 0.0, BASE_POS_DEFAULT[2] + 0.75)),
     )
+    # anything pushing on the drone body (before the close only the arm can)
+    drone_contact = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Drone/" + DRONE_BODY_NAME, history_length=1)
     ground = AssetBaseCfg(prim_path="/World/ground", spawn=sim_utils.GroundPlaneCfg())
     dome_light = AssetBaseCfg(prim_path="/World/DomeLight", spawn=sim_utils.DomeLightCfg(intensity=1000.0))
 
@@ -119,15 +139,16 @@ class ActionsCfg:
         prop_hubs=SPRY_PROP_HUBS,
         drone_body_name=DRONE_BODY_NAME,
     )
-    # one grasp attempt per episode: the first close command (action < 0) holds; the fingers close at the real
-    # gripper's profile speed (fully closed in about 2.2 s)
-    gripper_action = mdp.ProfiledBinaryJointPositionActionCfg(
+    # one grasp attempt per episode: the first close command holds; the fingers close at the real gripper's profile
+    # speed (fully closed in about 2.2 s). Close below -1.16: about 1 % per step at the initial std 0.5
+    gripper_action = mdp.GripperCloseActionCfg(
         asset_name="robot",
         joint_names=[GRIPPER_JOINT_NAME],
         open_command_expr={GRIPPER_JOINT_NAME: 0.0},
         close_command_expr={GRIPPER_JOINT_NAME: GRIPPER_CLOSED_POS},
         profile_velocity=GRIPPER_PROFILE_VELOCITY,
         latch_close=True,
+        close_threshold=-1.16,
     )
     base_motion = mdp.StewartV2MotionCfg(
         asset_name="robot",
@@ -145,28 +166,34 @@ class ActionsCfg:
         follow_asset="robot",
         follow_body="link0",
         follow_base_default=BASE_POS_DEFAULT,
+        cache_masses=True,  # the mass randomization is a startup event
     )
+
+
+_ARM = SceneEntityCfg("robot", joint_names=RB10_1300E_JOINT_NAMES, preserve_order=True)
 
 
 @configclass
 class ObservationsCfg:
     @configclass
     class PolicyCfg(ObsGroup):
-        arm_joint_pos = ObsTerm(
-            func=mdp.joint_pos,
-            params={"asset_cfg": SceneEntityCfg("robot", joint_names=RB10_1300E_JOINT_NAMES, preserve_order=True)},
-        )
-        arm_joint_vel = ObsTerm(
-            func=mdp.joint_vel,
-            params={"asset_cfg": SceneEntityCfg("robot", joint_names=RB10_1300E_JOINT_NAMES, preserve_order=True)},
-        )
+        """Actor: what the student can measure or infer (true values for now; the L1/L2 measurement models, the
+        predictor outputs and the grasp candidate tokens come with those modules)."""
+
+        arm_joint_pos = ObsTerm(func=mdp.joint_pos, params={"asset_cfg": _ARM})
+        arm_joint_vel = ObsTerm(func=mdp.joint_vel, params={"asset_cfg": _ARM})
         gripper_pos = ObsTerm(
             func=mdp.joint_pos, params={"asset_cfg": SceneEntityCfg("robot", joint_names=[GRIPPER_JOINT_NAME])}
         )
+        gripper_closing = ObsTerm(func=mdp.gripper_closing)
         tcp_pos = ObsTerm(func=mdp.tcp_pos_b)
+        tcp_target = ObsTerm(func=mdp.tcp_target_b)
         drone_pos = ObsTerm(func=mdp.drone_pos_b)
         drone_vel = ObsTerm(func=mdp.drone_lin_vel_b)
+        drone_yaw = ObsTerm(func=mdp.drone_yaw_rel)
+        grasp_in_tcp = ObsTerm(func=mdp.grasp_in_tcp)
         base_rpy = ObsTerm(func=mdp.base_rpy)
+        base_ang_vel = ObsTerm(func=mdp.base_ang_vel)
         actions = ObsTerm(func=mdp.last_action)
         phase = ObsTerm(func=mdp.judge_phase)
 
@@ -174,7 +201,23 @@ class ObservationsCfg:
             self.enable_corruption = False
             self.concatenate_terms = True
 
+    @configclass
+    class CriticCfg(ObsGroup):
+        """Critic extras (with the actor input): true drone and base state, contact force, time left."""
+
+        drone_quat = ObsTerm(func=mdp.drone_quat_b)
+        drone_ang_vel = ObsTerm(func=mdp.drone_ang_vel_b)
+        base_lin_vel = ObsTerm(func=mdp.base_lin_vel_w)
+        base_motion = ObsTerm(func=mdp.base_motion_state)
+        drone_contact = ObsTerm(func=mdp.drone_contact_force, scale=0.1)
+        time_left = ObsTerm(func=mdp.time_left)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
     policy: PolicyCfg = PolicyCfg()
+    critic: CriticCfg = CriticCfg()
 
 
 @configclass
@@ -213,7 +256,17 @@ class EventCfg:
 
 @configclass
 class RewardsCfg:
-    """The seven rewards of the teacher plan come with the next step."""
+    """Teacher plan rewards. Weights: per second for the per-step terms, the reward itself for the potential and
+    one-time terms (see ``mdp/rewards.py``). Sizes: success <= 100 > grasp quality <= 30 > fine alignment sum <= 20 >
+    approach sum ~10 >> penalties ~5."""
+
+    approach = RewTerm(func=mdp.approach_potential, weight=50.0, params={"gamma": 0.995, "d_max": 0.5})
+    fine_alignment = RewTerm(func=mdp.fine_alignment, weight=1.0)
+    grasp_quality = RewTerm(func=mdp.grasp_quality, weight=30.0, params={"sigma_c": CAPTURE_RADIUS / 2.0})
+    grasp_success = RewTerm(func=mdp.grasp_success, weight=100.0)
+    action_change = RewTerm(func=mdp.action_change, weight=-0.15)
+    near_relative_speed = RewTerm(func=mdp.near_relative_speed, weight=-0.5)
+    safety_filter = RewTerm(func=mdp.safety_filter, weight=-0.5)
 
 
 @configclass
@@ -241,6 +294,21 @@ class TerminationsCfg:
         },
     )
     grasp_failed = DoneTerm(func=mdp.grasp_failed)
+    drone_collision = DoneTerm(func=mdp.drone_collision)
+    drone_pushed = DoneTerm(func=mdp.drone_pushed)
+    propeller_strike = DoneTerm(
+        func=mdp.propeller_strike,
+        params={
+            "hubs": SPRY_PROP_HUBS,
+            "radius": spry_plus.PROP_RADIUS / 1000.0,
+            "points_tcp": GRIPPER_POINTS_TCP,
+            "camera_body": "wrist_camera",
+            "drone_body": DRONE_BODY_NAME,
+        },
+    )
+    left_after_near = DoneTerm(func=mdp.left_after_near)
+    workspace_exit = DoneTerm(func=mdp.workspace_exit)
+    drone_lost = DoneTerm(func=mdp.drone_lost)
     time_out = DoneTerm(func=mdp.time_out, time_out=True)
 
 

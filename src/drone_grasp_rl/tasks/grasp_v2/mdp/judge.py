@@ -81,6 +81,13 @@ class grasp_judge(ManagerTermBase):
         self.slip = torch.zeros(n, device=dev)
         self.close_error = torch.zeros(n, device=dev)
         """Grasp-point distance from the TCP when the closing ended (confirmation or failure) [m]."""
+        self.dist = torch.zeros(n, device=dev)
+        """Grasp-point distance from the TCP at this step [m]."""
+        self.rel_vel = torch.zeros(n, 3, device=dev)
+        """Grasp-point velocity relative to the TCP point (world frame) at this step [m/s]."""
+        self.contact_speed = torch.zeros(n, device=dev)
+        """Relative speed when the fingers first stopped on something during the closing (or at its end) [m/s]."""
+        self._contact_set = torch.zeros(n, dtype=torch.bool, device=dev)
         self.closing_ended = torch.zeros(n, dtype=torch.bool, device=dev)
         """The closing ended at this step (confirmed or failed): the one-time grasp-quality reward reads it."""
         self.success_now = torch.zeros(n, dtype=torch.bool, device=dev)
@@ -115,6 +122,24 @@ class grasp_judge(ManagerTermBase):
         q = pose[:, 3:7]
         return pose[:, :3] + math_utils.quat_apply(q, self._grasp_off.expand(q.shape[0], 3))
 
+    def relative_velocity_w(self) -> torch.Tensor:
+        """Grasp-point velocity minus TCP-point velocity, world frame [m/s], (N, 3)."""
+        rd = self._robot.data
+        q = rd.body_link_pose_w.torch[:, self._gbody, 3:7]
+        v_tcp = rd.body_link_lin_vel_w.torch[:, self._gbody] + torch.linalg.cross(
+            rd.body_link_ang_vel_w.torch[:, self._gbody],
+            math_utils.quat_apply(q, self._tcp_off.expand(q.shape[0], 3)),
+            dim=-1,
+        )
+        dd = self._drone.data
+        qd = dd.body_link_pose_w.torch[:, self._dbody, 3:7]
+        v_gp = dd.body_link_lin_vel_w.torch[:, self._dbody] + torch.linalg.cross(
+            dd.body_link_ang_vel_w.torch[:, self._dbody],
+            math_utils.quat_apply(qd, self._grasp_off.expand(qd.shape[0], 3)),
+            dim=-1,
+        )
+        return v_gp - v_tcp
+
     def grasp_in_tcp(self) -> torch.Tensor:
         """Grasp point in the TCP frame (gripper base orientation) [m], (N, 3)."""
         tcp, q = self.tcp_pose_w()
@@ -138,6 +163,8 @@ class grasp_judge(ManagerTermBase):
         self.grasp_rel0[env_ids] = 0.0
         self.slip[env_ids] = 0.0
         self.close_error[env_ids] = 0.0
+        self.contact_speed[env_ids] = 0.0
+        self._contact_set[env_ids] = False
         self.closing_ended[env_ids] = False
         self.success_now[env_ids] = False
         self.failed_now[env_ids] = False
@@ -169,11 +196,14 @@ class grasp_judge(ManagerTermBase):
         speed = (angle - self.prev_angle).abs() / dt
         self.prev_angle = angle.clone()
         rel = self.grasp_in_tcp()
+        self.dist = rel.norm(dim=-1)
+        self.rel_vel = self.relative_velocity_w()
 
         start = (self.phase == APPROACH) & closing
-        self.phase[start] = CLOSING
-        self.t_close[start] = self.time[start]
-        self.in_range_time[start] = 0.0
+        # torch.where / masked_fill_ throughout: boolean-index assignment makes the GPU wait on every call
+        self.phase.masked_fill_(start, CLOSING)
+        self.t_close = torch.where(start, self.time, self.t_close)
+        self.in_range_time.masked_fill_(start, 0.0)
 
         in_range = (angle >= angle_range[0]) & (angle <= angle_range[1])
         is_closing = self.phase == CLOSING
@@ -186,27 +216,31 @@ class grasp_judge(ManagerTermBase):
         timeout = is_closing & ~confirmed & ~missed & (self.time - self.t_close > close_timeout)
         failed_close = (missed | timeout) & ~confirmed
         self.closing_ended = confirmed | failed_close
+        # contact: the first step the closing fingers stop (on the drone or on each other), else the closing end
+        touch = is_closing & ~self._contact_set & ((speed < stall_speed) & (angle > 0.05) | self.closing_ended)
+        self.contact_speed = torch.where(touch, self.rel_vel.norm(dim=-1), self.contact_speed)
+        self._contact_set |= touch
         self.close_error = torch.where(self.closing_ended, rel.norm(dim=-1), self.close_error)
 
-        self.phase[confirmed] = HOLDING
-        self.t_confirm[confirmed] = self.time[confirmed]
-        self.grasp_rel0[confirmed] = rel[confirmed]
-        self.confirm_angle[confirmed] = angle[confirmed]
-        self.fail_reason[missed] = FAIL_MISSED
-        self.fail_reason[timeout] = FAIL_TIMEOUT
+        self.phase.masked_fill_(confirmed, HOLDING)
+        self.t_confirm = torch.where(confirmed, self.time, self.t_confirm)
+        self.grasp_rel0 = torch.where(confirmed[:, None], rel, self.grasp_rel0)
+        self.confirm_angle = torch.where(confirmed, angle, self.confirm_angle)
+        self.fail_reason.masked_fill_(missed, FAIL_MISSED)
+        self.fail_reason.masked_fill_(timeout, FAIL_TIMEOUT)
 
         holding = (self.phase == HOLDING) & ~confirmed
         self.slip = torch.where(self.phase == HOLDING, (rel - self.grasp_rel0).norm(dim=-1), self.slip)
         slipped = holding & (self.slip > slip_limit)
         opened = holding & ~slipped & ~in_range
-        self.fail_reason[slipped] = FAIL_SLIP
-        self.fail_reason[opened] = FAIL_OPENED
+        self.fail_reason.masked_fill_(slipped, FAIL_SLIP)
+        self.fail_reason.masked_fill_(opened, FAIL_OPENED)
         held = holding & ~slipped & ~opened & (self.time - self.t_confirm >= hold_time)
 
         self.failed_now = failed_close | slipped | opened
         self.success_now = held
-        self.phase[self.failed_now] = FAILED
-        self.phase[held] = SUCCESS
+        self.phase.masked_fill_(self.failed_now, FAILED)
+        self.phase.masked_fill_(held, SUCCESS)
         return held
 
 

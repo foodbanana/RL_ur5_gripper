@@ -73,7 +73,9 @@ def kit_active_gpus(lines: list[str], bus_to_index: dict[str, int]) -> list[int]
 def gpu_index_by_bus() -> dict[str, int]:
     out = subprocess.run(
         ["nvidia-smi", "--query-gpu=index,pci.bus_id", "--format=csv,noheader"],
-        capture_output=True, text=True, check=True,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
     table = {}
     for line in out.strip().splitlines():

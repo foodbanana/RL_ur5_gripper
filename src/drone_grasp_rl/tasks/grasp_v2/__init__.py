@@ -11,5 +11,8 @@ gym.register(
     id="DroneGraspRl-V2-Grasp-RB10",
     entry_point="isaaclab.envs:ManagerBasedRLEnv",
     disable_env_checker=True,
-    kwargs={"env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2EnvCfg"},
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2EnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:TeacherPPORunnerCfg",
+    },
 )

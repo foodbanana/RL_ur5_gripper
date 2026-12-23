@@ -68,13 +68,14 @@ def rotation_error(rot_target: torch.Tensor, rot: torch.Tensor) -> torch.Tensor:
     # angle / (2 sin angle) -> 1/2 at 0; near pi the axis comes from the symmetric part
     scale = torch.where(sin.abs() > 1e-6, angle / (2.0 * sin), torch.full_like(angle, 0.5))
     out = v * scale[..., None]
-    near_pi = angle > math.pi - 1e-3
-    if near_pi.any():
-        sym = (r[near_pi] + torch.eye(3, dtype=r.dtype, device=r.device)) * 0.5
-        axis = sym[..., torch.arange(3), torch.arange(3)].clamp(min=0.0).sqrt()
-        axis = axis * torch.where(sym[..., 0, :] >= 0, 1.0, -1.0)  # sign relative to the x component
-        out[near_pi] = torch.nn.functional.normalize(axis, dim=-1) * angle[near_pi, None]
-    return out
+    # near pi the axis comes from the symmetric part (R + I) / 2 = a a^T; computed for all and selected without
+    # boolean indexing, which would make the GPU wait on every call
+    diag = torch.stack([r[..., 0, 0], r[..., 1, 1], r[..., 2, 2]], dim=-1)
+    axis = ((diag + 1.0) * 0.5).clamp(min=0.0).sqrt()
+    sym_x = torch.stack([(r[..., 0, 0] + 1.0), r[..., 0, 1] + r[..., 1, 0], r[..., 0, 2] + r[..., 2, 0]], dim=-1)
+    axis = axis * torch.where(sym_x >= 0, 1.0, -1.0)  # sign relative to the x component
+    axis_pi = torch.nn.functional.normalize(axis, dim=-1) * angle[..., None]
+    return torch.where((angle > math.pi - 1e-3)[..., None], axis_pi, out)
 
 
 class SerialArmKinematics:
@@ -132,11 +133,17 @@ class SerialArmKinematics:
         order = [names.index(n) for n in joint_names]  # q column -> chain position
         self.joint_names = list(joint_names)
         self.chain_names = names
-        self._q_to_chain = order
         self.device, self.dtype = torch.device(device), dtype
-        self._pre = torch.stack(pre).to(self.device, dtype)  # (J, 4, 4)
+        # index tensors on the device: a Python list index is copied to the GPU on every call
+        self._q_to_chain = torch.tensor(order, device=self.device)
+        pre_t = torch.stack(pre).to(self.device, dtype)  # (J, 4, 4)
+        self._pre_r, self._pre_p = pre_t[:, :3, :3], pre_t[:, :3, 3]
         self._axes = torch.stack(axes).to(self.device, dtype)  # (J, 3)
-        self._tail = tail.to(self.device, dtype)
+        tail = tail.to(self.device, dtype)
+        self._tail_r, self._tail_p = tail[:3, :3], tail[:3, 3]
+        self._eye3 = torch.eye(3, device=self.device, dtype=dtype)
+        self._eye6 = torch.eye(6, device=self.device, dtype=dtype)
+        self._weights: dict[float, torch.Tensor] = {}
         lo = torch.tensor([limits[names.index(n)][0] for n in joint_names])
         hi = torch.tensor([limits[names.index(n)][1] for n in joint_names])
         self.lower, self.upper = lo.to(self.device, dtype), hi.to(self.device, dtype)
@@ -147,7 +154,7 @@ class SerialArmKinematics:
         return len(self.joint_names)
 
     def _chain_q(self, q: torch.Tensor) -> torch.Tensor:
-        return q[:, self._q_to_chain]
+        return q.index_select(1, self._q_to_chain)
 
     def forward(self, q: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Tip pose and the joint frames for ``q`` (N, J) in ``joint_names`` order.
@@ -157,17 +164,19 @@ class SerialArmKinematics:
         """
         qc = self._chain_q(q)
         n = q.shape[0]
-        t = torch.eye(4, dtype=q.dtype, device=q.device).expand(n, 4, 4)
+        rot_q = axis_angle_to_matrix(self._axes, qc)  # (N, J, 3, 3), all joints at once
+        rot = self._eye3.expand(n, 3, 3)
+        pos = torch.zeros(n, 3, dtype=q.dtype, device=q.device)
         origins, axes = [], []
-        for j in range(self._pre.shape[0]):
-            t = t @ self._pre[j]
-            origins.append(t[:, :3, 3])
-            axes.append(t[:, :3, :3] @ self._axes[j])
-            rot = torch.eye(4, dtype=q.dtype, device=q.device).repeat(n, 1, 1)
-            rot[:, :3, :3] = axis_angle_to_matrix(self._axes[j], qc[:, j])
-            t = t @ rot
-        t = t @ self._tail
-        return t[:, :3, 3], t[:, :3, :3], torch.stack(origins, 1), torch.stack(axes, 1)
+        for j in range(self._axes.shape[0]):
+            pos = pos + rot @ self._pre_p[j]
+            rot = rot @ self._pre_r[j]
+            origins.append(pos)
+            axes.append(rot @ self._axes[j])
+            rot = rot @ rot_q[:, j]
+        pos = pos + rot @ self._tail_p
+        rot = rot @ self._tail_r
+        return pos, rot, torch.stack(origins, 1), torch.stack(axes, 1)
 
     def fk(self, q: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Tip position (N, 3) and rotation (N, 3, 3) in the base link frame."""
@@ -181,7 +190,7 @@ class SerialArmKinematics:
         lin = torch.linalg.cross(axes, pos[:, None, :] - origins, dim=-1)  # (N, J, 3)
         jac_chain = torch.cat([lin, axes], dim=-1).transpose(1, 2)  # (N, 6, J) in chain order
         jac = torch.empty_like(jac_chain)
-        jac[:, :, self._q_to_chain] = jac_chain
+        jac.index_copy_(2, self._q_to_chain, jac_chain)
         return jac, pos, rot
 
     def ik(
@@ -206,8 +215,11 @@ class SerialArmKinematics:
         """
         lo = self.lower if lower is None else lower
         hi = self.upper if upper is None else upper
-        eye = torch.eye(6, dtype=q.dtype, device=q.device)
-        w = torch.tensor([1.0, 1.0, 1.0, rot_weight, rot_weight, rot_weight], dtype=q.dtype, device=q.device)
+        eye = self._eye6
+        w = self._weights.get(rot_weight)
+        if w is None:
+            w = torch.tensor([1.0, 1.0, 1.0, rot_weight, rot_weight, rot_weight], dtype=self.dtype, device=self.device)
+            self._weights[rot_weight] = w
         for _ in range(iterations):
             jac, pos, rot = self.jacobian(q)
             err = torch.cat([pos_target - pos, rotation_error(rot_target, rot)], dim=-1) * w

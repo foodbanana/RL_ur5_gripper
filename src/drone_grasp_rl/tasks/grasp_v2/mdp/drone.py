@@ -54,8 +54,9 @@ class DroneHoverControllerV2(DroneHoverController):
             ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
         if ids.numel() == 0:
             return
-        x, y, z = self.cfg.follow_base_default
-        base = self._env.scene.env_origins[ids] + torch.tensor([x, y, z], device=self.device)
+        if getattr(self, "_base_default", None) is None:
+            self._base_default = torch.tensor(self.cfg.follow_base_default, device=self.device)
+        base = self._env.scene.env_origins[ids] + self._base_default
         planar = torch.stack([base[:, 0], base[:, 1], torch.zeros_like(base[:, 0]), base[:, 2]], dim=-1)
         self._base0[ids] = planar
         self._base_hist[:, ids] = planar
@@ -90,6 +91,14 @@ class reset_drone_in_region(ManagerTermBase):
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
         super().__init__(cfg, env)
         self.grasp_pos_b = torch.zeros(env.num_envs, 3, device=env.device)
+        self._consts: dict[tuple, torch.Tensor] = {}
+
+    def _const(self, values) -> torch.Tensor:
+        """Device tensor of ``values``, made once (a new tensor from a list is a blocking copy every reset)."""
+        key = tuple(values)
+        if key not in self._consts:
+            self._consts[key] = torch.tensor(key, device=self.device)
+        return self._consts[key]
 
     def __call__(
         self,
@@ -107,13 +116,13 @@ class reset_drone_in_region(ManagerTermBase):
         drone: Articulation = env.scene[drone_cfg.name]
         num = len(env_ids)
         dev = env.device
-        lo, hi = torch.tensor(lower, device=dev), torch.tensor(upper, device=dev)
+        lo, hi = self._const(lower), self._const(upper)
         grasp_b = lo + (hi - lo) * torch.rand(num, 3, device=dev)
         self.grasp_pos_b[env_ids] = grasp_b
         yaw = math_utils.sample_uniform(yaw_range[0], yaw_range[1], (num,), dev)
         zero = torch.zeros_like(yaw)
         quat = math_utils.quat_from_euler_xyz(zero, zero, yaw)
-        body_b = grasp_b - math_utils.quat_apply(quat, torch.tensor(grasp_offset, device=dev).expand(num, 3))
-        pos_w = env.scene.env_origins[env_ids] + torch.tensor(base_pos_default, device=dev) + body_b
+        body_b = grasp_b - math_utils.quat_apply(quat, self._const(grasp_offset).expand(num, 3))
+        pos_w = env.scene.env_origins[env_ids] + self._const(base_pos_default) + body_b
         drone.write_root_pose_to_sim_index(root_pose=torch.cat([pos_w, quat], dim=-1), env_ids=env_ids)
         drone.write_root_velocity_to_sim_index(root_velocity=torch.zeros(num, 6, device=dev), env_ids=env_ids)

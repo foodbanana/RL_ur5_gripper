@@ -78,3 +78,67 @@ def judge_phase(env: ManagerBasedEnv, judge_term: str = "grasp_success") -> torc
         return torch.zeros(env.num_envs, 3, device=env.device)
     phase = get_judge(env, judge_term).phase.clamp(max=2)
     return torch.nn.functional.one_hot(phase, 3).float()
+
+
+def drone_yaw_rel(
+    env: ManagerBasedEnv, action_name: str = "arm_action", drone_cfg: SceneEntityCfg = SceneEntityCfg("drone")
+) -> torch.Tensor:
+    """Drone yaw relative to the arm base, (sin 2psi, cos 2psi) (the waist grip is symmetric under 180 deg), (N, 2)."""
+    _, bquat = _arm(env, action_name).base_pose_w()
+    q = math_utils.quat_mul(math_utils.quat_conjugate(bquat), env.scene[drone_cfg.name].data.root_quat_w.torch)
+    yaw = math_utils.euler_xyz_from_quat(q)[2]
+    return torch.stack([torch.sin(2.0 * yaw), torch.cos(2.0 * yaw)], dim=-1)
+
+
+def drone_quat_b(
+    env: ManagerBasedEnv, action_name: str = "arm_action", drone_cfg: SceneEntityCfg = SceneEntityCfg("drone")
+) -> torch.Tensor:
+    """Drone orientation in the arm base frame (xyzw, w >= 0), (N, 4)."""
+    _, bquat = _arm(env, action_name).base_pose_w()
+    q = math_utils.quat_mul(math_utils.quat_conjugate(bquat), env.scene[drone_cfg.name].data.root_quat_w.torch)
+    return math_utils.quat_unique(q)
+
+
+def drone_ang_vel_b(
+    env: ManagerBasedEnv, action_name: str = "arm_action", drone_cfg: SceneEntityCfg = SceneEntityCfg("drone")
+) -> torch.Tensor:
+    """Drone angular velocity expressed in the arm base frame [rad/s], (N, 3)."""
+    _, bquat = _arm(env, action_name).base_pose_w()
+    return math_utils.quat_apply_inverse(bquat, env.scene[drone_cfg.name].data.root_ang_vel_w.torch)
+
+
+def base_ang_vel(env: ManagerBasedEnv, action_name: str = "arm_action") -> torch.Tensor:
+    """Arm base angular velocity in its own frame (what an IMU on the base measures) [rad/s], (N, 3)."""
+    arm = _arm(env, action_name)
+    d = arm._asset.data
+    _, bquat = arm.base_pose_w()
+    return math_utils.quat_apply_inverse(bquat, d.body_link_ang_vel_w.torch[:, arm._base_body])
+
+
+def base_lin_vel_w(env: ManagerBasedEnv, action_name: str = "arm_action") -> torch.Tensor:
+    """Arm base linear velocity, world frame [m/s], (N, 3)."""
+    arm = _arm(env, action_name)
+    return arm._asset.data.body_link_lin_vel_w.torch[:, arm._base_body]
+
+
+def base_motion_state(env: ManagerBasedEnv, action_name: str = "base_motion") -> torch.Tensor:
+    """Platform pose command and its velocity (x, y, z, roll, pitch, yaw), (N, 12)."""
+    term = env.action_manager.get_term(action_name)
+    return torch.cat([term.command, term.command_vel], dim=-1)
+
+
+def gripper_closing(env: ManagerBasedEnv, action_name: str = "gripper_action") -> torch.Tensor:
+    """The close command is in force (latched), (N, 1)."""
+    return env.action_manager.get_term(action_name).closing.float().unsqueeze(-1)
+
+
+def drone_contact_force(env: ManagerBasedEnv, sensor_name: str = "drone_contact") -> torch.Tensor:
+    """Net contact force on the drone body, world frame [N], (N, 3)."""
+    return env.scene.sensors[sensor_name].data.net_forces_w.torch[:, 0]
+
+
+def time_left(env: ManagerBasedEnv) -> torch.Tensor:
+    """Remaining episode time as a fraction, (N, 1)."""
+    if not hasattr(env, "episode_length_buf"):
+        return torch.ones(env.num_envs, 1, device=env.device)
+    return (1.0 - env.episode_length_buf.float() / env.max_episode_length).unsqueeze(-1)
