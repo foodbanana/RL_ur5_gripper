@@ -185,7 +185,15 @@ def main() -> int:
                     break
                 block.append(follow)
             report.append("benchmark :")
-            report.extend("  " + b.strip() for b in block if b.strip() and not set(b.strip()) <= {"=", "-"})
+            for b in block:
+                b = b.strip()
+                if not b or set(b) <= {"=", "-"}:
+                    continue
+                # Isaac Lab reads row i of `nvidia-smi --query-gpu`, which ignores CUDA_VISIBLE_DEVICES:
+                # with GPU 1 pinned, its row 0 is the other card (someone else's or idle), not ours.
+                if b.startswith(("gpu_util", "gpu_mem")) and expected not in ("", "0"):
+                    b += "   (not ours: Isaac Lab reads physical GPU 0, see GPU lines above)"
+                report.append("  " + b)
             break
     else:
         tail = [ln for ln in lines if ln.strip()][-15:]
