@@ -77,9 +77,10 @@ case "$cmd" in
     ;;
   status)
     if running; then echo "$name: running (process group $(cat "$pidfile"))"; else echo "$name: not running"; fi
-    # the last iteration block: speed, reward per term, curriculum, terminations, ETA (ANSI colors removed)
+    # the last complete iteration block (the one being written is cut off; ETA is its last line): speed, reward per
+    # term, curriculum, terminations, ETA (ANSI colors removed)
     if [[ -f "$OUT/$name.log" ]]; then
-      awk '/Learning iteration/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' "$OUT/$name.log" \
+      awk '/Learning iteration/{buf=""} {buf=buf $0 "\n"} /ETA/{done=buf} END{printf "%s", done}' "$OUT/$name.log" \
         | sed 's/\x1b\[[0-9;]*m//g' \
         | grep -E "Learning iteration|Steps per second|Mean reward|Mean episode length|Mean action std|Episode_Reward/|Curriculum/|Episode_Termination/|Time elapsed|ETA" \
         || true
