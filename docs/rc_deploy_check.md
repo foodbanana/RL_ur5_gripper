@@ -106,5 +106,6 @@ SPRY+ / Mavic 3로 하려면 `--drone spry_plus` 또는 `--drone mavic3`를 붙�
 - vrx_ws Gazebo PX4와 같은 포트(4560, 14540/14580, 14600)를 쓴다. 둘을 동시에 켜면 `Address already in use`로
   멈추므로 Gazebo를 끄고 실행한다.
 - 프로펠러는 모터가 도는 동안 천천히 돌고, 이륙 전과 X 뒤에는 멈춘다 (화면 표시만, 물리 영향 없음). Iris(프로펠러 메시가 충돌체)와
-  이 PC의 Mavic 3 메시 버전(프로펠러가 몸체 메시에 붙어 있음)은 돌지 않는다.
+  이 PC의 Mavic 3 메시 버전(프로펠러가 몸체 메시에 붙어 있음)은 돌지 않는다. Mavic 3를 조각 버전으로 보려면
+  `--drone_usd src/drone_grasp_rl/assets/data/drones/mavic3/mavic3.usda`를 붙인다.
 - SPRY+ / Mavic 3는 yaw가 느리다 (PX4 yaw 속도 30°/s 제한: 반토크가 작아 빠른 yaw에서 모터가 포화되고 드론이 떠오름).

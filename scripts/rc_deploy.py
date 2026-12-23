@@ -22,6 +22,8 @@ Usage (from the repository root):
         --checkpoint logs/rsl_rl/drone_grasp_ur5/<run>/model_<n>.pt --viz kit
     # without the transmitter (sticks stay centered; test the keys): --rc_port script
     # another drone (estimated thrust values, tasks/grasp/drone_flight.py): --drone spry_plus | mavic3
+    # Mavic 3 with turning propellers (piece visual):
+    #     --drone_usd src/drone_grasp_rl/assets/data/drones/mavic3/mavic3.usda
 """
 
 import argparse
@@ -53,6 +55,9 @@ parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--checkpoint", type=str, required=True)
 parser.add_argument(
     "--drone", default="iris", choices=["iris", "spry_plus", "mavic3"], help="Drone (tasks/grasp/drone_flight.py)."
+)
+parser.add_argument(
+    "--drone_usd", default=None, help="Use this USD for the drone (e.g. the Mavic 3 pieces, whose propellers turn)."
 )
 parser.add_argument("--task", type=str, default=TASK, help="Grasp task variant.")
 parser.add_argument("--agent", type=str, default="rsl_rl_cfg_entry_point", help="Agent config entry point.")
@@ -143,6 +148,8 @@ def main():
         seed=args_cli.seed,
     )
     use_drone(env_cfg, args_cli.drone)
+    if args_cli.drone_usd is not None:
+        env_cfg.scene.drone.spawn.usd_path = args_cli.drone_usd
     env_cfg.actions.drone_hover.spin_propellers = True  # propellers turn while the motors run (SPRY+, Mavic 3 pieces)
     env_cfg.seed = args_cli.seed
     if args_cli.device is not None:
