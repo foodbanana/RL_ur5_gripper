@@ -6,9 +6,9 @@ The command's output is shown live and saved to ``outputs/server_bench/<name>.lo
 ``--interval`` seconds ``nvidia-smi -q -d PIDS`` is read and the rows that belong to the command's
 process tree are kept (the server has one shared account, so filtering by user would also catch
 other people's jobs). At the end ``<name>.txt`` holds a short summary to paste back: exit code,
-wall time, peak memory per GPU of our processes, a warning if any GPU other than
-``CUDA_VISIBLE_DEVICES`` was touched, and the Isaac Lab benchmark summary block if the command
-printed one. Standard library only.
+wall time, peak memory per GPU of our processes, the GPU Kit's renderer was active on, a warning if
+any GPU other than ``CUDA_VISIBLE_DEVICES`` was used, and the Isaac Lab benchmark summary block if
+the command printed one. Standard library only.
 """
 
 from __future__ import annotations
@@ -44,6 +44,30 @@ def process_tree(root: int) -> set[int]:
             tree.add(pid)
             stack.extend(children.get(pid, []))
     return tree
+
+
+ENUM_ONLY_MIB = 64
+"""Largest graphics-only context on another GPU that counts as Kit's Vulkan device enumeration, not use [MiB].
+
+At startup Kit opens every graphics GPU through Vulkan (which ignores CUDA_VISIBLE_DEVICES) and skips those without
+a matching CUDA device. On the server that left a 10 MiB graphics context (type G, no compute) on the other RTX PRO
+6000 while Kit's GPU table marked only ours active. Compute, more memory or Kit active there is a warning."""
+
+
+def kit_active_gpus(lines: list[str], bus_to_index: dict[str, int]) -> list[int]:
+    """nvidia-smi indices of the GPUs that Kit's startup GPU table marks active (``Yes: n``), matched by PCI bus.
+
+    An entry is three table rows; the third holds the bus number (hex) in the Vendor-ID column."""
+    by_bus = {int(bus.split(":")[1], 16): idx for bus, idx in bus_to_index.items() if bus.count(":") >= 2}
+    active = []
+    for i, line in enumerate(lines):
+        if re.match(r"^\|\s*\d+\s*\|.*\|\s*Yes:\s*\d+\s*\|", line) and i + 2 < len(lines):
+            cols = [c.strip() for c in lines[i + 2].split("|")]
+            if len(cols) > 6 and re.fullmatch(r"[0-9a-fA-F]{1,4}", cols[6]):
+                gpu = by_bus.get(int(cols[6], 16))
+                if gpu is not None and gpu not in active:
+                    active.append(gpu)
+    return active
 
 
 def gpu_index_by_bus() -> dict[str, int]:
@@ -134,10 +158,22 @@ def main() -> int:
     if not peak:
         report.append("  no GPU process of this command was seen")
     for gpu in sorted(peak):
-        report.append(f"  GPU {gpu}: peak {peak[gpu] / 1024:.2f} GiB, types {'/'.join(sorted(kinds[gpu]))}")
-    others = [g for g in peak if expected and str(g) not in expected.split(",")]
-    if others:
-        report.append(f"  WARNING: also used GPU(s) {others}, not only {expected}")
+        report.append(
+            f"  GPU {gpu}: peak {peak[gpu] / 1024:.2f} GiB ({peak[gpu]} MiB), types {'/'.join(sorted(kinds[gpu]))}"
+        )
+    active = kit_active_gpus(lines, bus_to_index)
+    if active:
+        report.append(f"  Kit renderer active on: GPU {', '.join(map(str, active))}")
+    others = sorted(g for g in peak if expected and str(g) not in expected.split(","))
+    enum_only = [g for g in others if kinds[g] == {"G"} and peak[g] <= ENUM_ONLY_MIB and active and g not in active]
+    used = [g for g in others if g not in enum_only]
+    for g in enum_only:
+        report.append(
+            f"  note: GPU {g} has a {peak[g]} MiB graphics context, no compute: Kit opening every graphics GPU at"
+            " startup (expected on this server, not use)"
+        )
+    if used:
+        report.append(f"  WARNING: also used GPU(s) {used}, not only {expected}")
     # Isaac Lab benchmark summary block ("==== / Runtime|Training summary: ... / ====")
     for i, line in enumerate(lines):
         if re.search(r"(Runtime|Training) summary:", line):
