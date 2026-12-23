@@ -66,10 +66,15 @@ export UV_LINK_MODE=hardlink   # .venv and the cache share files (same disk): th
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export CUDA_VISIBLE_DEVICES="$_dgr_gpu"
 
-# Kit's renderer picks its GPU through Vulkan, which ignores CUDA_VISIBLE_DEVICES ("[omni.rtx] CUDA_VISIBLE_DEVICES
-# environment variable is set"): pin it by CUDA index (0 = the one visible GPU), so it never starts on another
-# person's GPU. Every isaaclab / Kit command on the server takes it: --kit_args "$DGR_KIT_ARGS".
-export DGR_KIT_ARGS="--/renderer/multiGpu/activeCudaGpus=0,"
+# Kit's renderer picks its GPUs through Vulkan, which ignores CUDA_VISIBLE_DEVICES ("[omni.rtx] CUDA_VISIBLE_DEVICES
+# environment variable is set"), so it must be kept off other people's GPUs explicitly:
+#   activeCudaGpus=0,   render on CUDA index 0 = the one visible GPU
+#   multiGpu off, 1 GPU SimulationApp turns multi-GPU rendering on by default (its multi_gpu=True overrides the Isaac
+#                       Lab kit file); with only the line above, the first server check still opened a 10 MiB
+#                       graphics context on the other RTX PRO 6000 (someone else's busy GPU 0)
+# Every isaaclab / Kit command on the server takes it: --kit_args "$DGR_KIT_ARGS" (Kit reads it after
+# SimulationApp's own arguments, so it wins).
+export DGR_KIT_ARGS="--/renderer/multiGpu/activeCudaGpus=0, --/renderer/multiGpu/enabled=false --/renderer/multiGpu/maxGpuCount=1"
 
 # Headless only. The desktop this shell runs in (AnyDesk) has an X display whose GLX cannot give Kit the frame
 # buffer config it asks for; the first run died with "X Error of failed request: GLXBadFBConfig". Without DISPLAY,
