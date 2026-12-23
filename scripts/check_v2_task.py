@@ -18,6 +18,11 @@ curriculum term stays on, fixed at C0 (platform still, hover without drift); che
             angle at the confirmation (the range the judge needs) and the slip
 6. empty    closing with no drone between the fingers: the judge fails the grasp as missed (and does not confirm
             while the fingers pass through the grip range)
+7. sensor   actor measurement models (``mdp/sensors.py``), drone in the grasp region, platform at C2, arm still,
+            half the envs at L1 and half at L2: drone estimate error against the true ``e^B`` (< 2 cm RMS, mostly
+            delay x rate), share of valid marker samples (> 0.7), RMS error of the gravity direction (L1 < 0.6 deg:
+            calibration offset, delay and occlusion holds; L2 < 1.0 deg), L1 position error (< 1 cm RMS), L2 yaw /
+            position / velocity exactly 0, all finite
 
 Usage (from the repository root):
 
@@ -308,6 +313,57 @@ def main():
                 f"missed {int(missed.sum())}/{n} (last phases {judge.last_phase.tolist()}, reasons "
                 f"{judge.last_fail_reason.tolist()}), largest angle before the end "
                 f"{math.degrees(float(peak.min())):.2f}-{math.degrees(float(peak.max())):.2f} deg",
+            )
+        )
+
+        # 7. sensor models
+        om = env.observation_manager
+        names = om.active_terms["policy"]
+        drone_m = om._group_obs_term_cfgs["policy"][names.index("drone")].func
+        base_m = om._group_obs_term_cfgs["policy"][names.index("base")].func
+        ev.params["lower"], ev.params["upper"] = GRASP_REGION
+        env.reset()
+        base.set_level(all_ids, 2)
+        base_m.l2[:] = torch.arange(n, device=dev) % 2 == 1
+        down = torch.tensor([0.0, 0.0, -1.0], device=dev).expand(n, 3)
+        err_e, err_g1, err_g2, err_p1, valid, ages = [], [], [], [], [], []
+        finite, l2_zero = True, True
+        for k in range(150):
+            act()
+            if k < 15:
+                continue
+            d_out, b_out = drone_m.out, base_m.out
+            finite &= bool(torch.isfinite(d_out).all()) and bool(torch.isfinite(b_out).all())
+            truth = drone_m._truth(env, "arm_action", "grasp_success")
+            ok = d_out[:, 9] > 0.5
+            valid.append(ok.float().mean())
+            ages.append(d_out[:, 10].mean())
+            err_e.append((d_out[:, :3] - truth[:, :3]).norm(dim=-1)[ok])
+            bpos, bq = arm.base_pose_w()
+            g_true = math_utils.quat_apply_inverse(bq, down)
+            ang = torch.acos((b_out[:, :3] * g_true).sum(-1).clamp(-1.0, 1.0))
+            l2 = base_m.l2
+            err_g1.append(ang[~l2])
+            err_g2.append(ang[l2])
+            p_true = math_utils.quat_apply_inverse(base_m.q_rest, bpos - base_m.p_rest)
+            err_p1.append((b_out[:, 4:7] - p_true).norm(dim=-1)[~l2])
+            l2_zero &= bool((b_out[l2, 3:10] == 0).all())
+
+        def rms(xs):
+            x = torch.cat(xs)
+            return float(x.square().mean().sqrt()) if x.numel() else float("nan")
+
+        e_rms, p_rms = rms(err_e), rms(err_p1)
+        g1, g2 = math.degrees(rms(err_g1)), math.degrees(rms(err_g2))
+        v_share = float(torch.stack(valid).mean())
+        results.append(
+            (
+                "sensor",
+                finite and l2_zero and e_rms < 0.02 and v_share > 0.7 and g1 < 0.6 and g2 < 1.0 and p_rms < 0.01,
+                f"C2: drone estimate error {e_rms * 1000:.1f} mm RMS, valid {v_share * 100:.0f} %, mean age "
+                f"{float(torch.stack(ages).mean()) * 1000:.0f} ms; gravity direction error RMS L1 {g1:.2f} deg, "
+                f"L2 {g2:.2f} deg; L1 position error {p_rms * 1000:.1f} mm RMS; L2 unknowns zero {l2_zero}, "
+                f"finite {finite}",
             )
         )
 

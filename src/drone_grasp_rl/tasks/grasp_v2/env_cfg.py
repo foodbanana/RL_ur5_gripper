@@ -174,8 +174,9 @@ _ARM = SceneEntityCfg("robot", joint_names=RB10_1300E_JOINT_NAMES, preserve_orde
 class ObservationsCfg:
     @configclass
     class PolicyCfg(ObsGroup):
-        """Actor: what the student can measure or infer (true values for now; the L1/L2 measurement models, the
-        predictor outputs and the grasp candidate tokens come with those modules)."""
+        """Actor: what the student can measure or infer. The drone estimate and the base state go through the
+        measurement models (``mdp/sensors.py``: marker noise, delay and losses; L1 motion capture or L2 IMU/AHRS with
+        the sensor mode); the predictor outputs and the grasp candidate tokens come with those modules."""
 
         arm_joint_pos = ObsTerm(func=mdp.joint_pos, params={"asset_cfg": _ARM})
         arm_joint_vel = ObsTerm(func=mdp.joint_vel, params={"asset_cfg": _ARM})
@@ -185,12 +186,10 @@ class ObservationsCfg:
         gripper_closing = ObsTerm(func=mdp.gripper_closing)
         tcp_pos = ObsTerm(func=mdp.tcp_pos_b)
         tcp_target = ObsTerm(func=mdp.tcp_target_b)
-        drone_pos = ObsTerm(func=mdp.drone_pos_b)
-        drone_vel = ObsTerm(func=mdp.drone_lin_vel_b)
-        drone_yaw = ObsTerm(func=mdp.drone_yaw_rel)
-        grasp_in_tcp = ObsTerm(func=mdp.grasp_in_tcp)
-        base_rpy = ObsTerm(func=mdp.base_rpy)
-        base_ang_vel = ObsTerm(func=mdp.base_ang_vel)
+        # e^B, e^T, rate of e^B, valid, age, drone yaw (13); the critic's measurement_params reads these two by name
+        drone = ObsTerm(func=mdp.drone_estimate)
+        # gravity, yaw, position, velocity, angular velocity, sensor mode (14)
+        base = ObsTerm(func=mdp.base_measurement)
         actions = ObsTerm(func=mdp.last_action)
         phase = ObsTerm(func=mdp.judge_phase)
 
@@ -200,8 +199,16 @@ class ObservationsCfg:
 
     @configclass
     class CriticCfg(ObsGroup):
-        """Critic extras (with the actor input): true drone and base state, contact force, time left, level."""
+        """Critic extras (with the actor input): true drone and base state, the drawn measurement errors, contact
+        force, time left, level."""
 
+        drone_pos = ObsTerm(func=mdp.drone_pos_b)
+        drone_vel = ObsTerm(func=mdp.drone_lin_vel_b)
+        drone_yaw = ObsTerm(func=mdp.drone_yaw_rel)
+        grasp_in_tcp = ObsTerm(func=mdp.grasp_in_tcp)
+        base_rpy = ObsTerm(func=mdp.base_rpy)
+        base_ang_vel = ObsTerm(func=mdp.base_ang_vel)
+        measurement = ObsTerm(func=mdp.measurement_params)
         drone_quat = ObsTerm(func=mdp.drone_quat_b)
         drone_ang_vel = ObsTerm(func=mdp.drone_ang_vel_b)
         base_lin_vel = ObsTerm(func=mdp.base_lin_vel_w)

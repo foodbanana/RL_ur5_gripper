@@ -1,0 +1,435 @@
+# Copyright (c) 2022-2026, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""Measurement models of the v2 actor inputs (design tex, teacher plan "3. 관측" and "랜덤화할 오차").
+
+The actor sees what the student can measure, with the errors drawn per episode from the start of teacher training
+(medium size, not tied to the curriculum); the critic gets the true values (``observations.py``).
+
+- :class:`drone_estimate`: the drone estimate from the drone's marker and the arm FK, the design's 8 values
+  (``e^B``, its rate, valid, age) plus ``e^T`` and the drone yaw. Marker-level white noise (larger along the line of
+  sight), a per-episode hand-eye calibration offset, a per-episode delay and random marker losses that hold the last
+  estimate. Image-specific errors (distance-dependent PnP bias, occlusion by geometry) come with the student.
+- :class:`base_measurement`: the base state at one of two input levels, drawn per episode: L1 (motion capture: pose,
+  position and velocity, small noise and delay, short occlusions) or L2 (IMU/AHRS: attitude with bias and drift, no
+  translation), with the sensor mode as an input (design: one teacher for both students, user decision 12/21).
+  The angular velocity comes from the base IMU gyro at both levels.
+
+Errors use the provisional models of ``assets/base_imu.py`` (AHRS attitude, gyro) and the ranges in the cfg params
+until the real units are measured. Both terms keep per-env state: they advance once per env step and return the
+cached result if the manager asks again in the same step. On the first step of an episode (body data from before
+the reset) they report "no measurement yet": zeros, valid 0.
+"""
+
+from __future__ import annotations
+
+import inspect
+import math
+from typing import TYPE_CHECKING
+
+import torch
+
+import isaaclab.utils.math as math_utils
+from isaaclab.managers import ManagerTermBase, SceneEntityCfg
+
+from drone_grasp_rl.assets.base_imu import AhrsAttitudeNoise, GzImuNoise
+
+from .judge import get_judge
+
+if TYPE_CHECKING:
+    from isaaclab.envs import ManagerBasedEnv
+    from isaaclab.managers import ObservationTermCfg
+
+    from .actions import TcpIncrementAction
+
+SENSOR_MODES = ("L1", "L2")
+DRONE_ESTIMATE_DIM = 13
+BASE_MEASUREMENT_DIM = 14
+
+
+def _uniform(lo: float, hi: float, n: int, device) -> torch.Tensor:
+    return lo + (hi - lo) * torch.rand(n, device=device)
+
+
+def _small_rotation(angles: torch.Tensor) -> torch.Tensor:
+    """Quaternion (x, y, z, w) of a small rotation vector (N, 3) [rad]."""
+    return math_utils.quat_from_angle_axis(angles.norm(dim=-1), torch.nn.functional.normalize(angles, dim=-1))
+
+
+class DelayLine:
+    """Per-env history of a signal at the policy rate, read back with a fractional per-env delay (linear
+    interpolation between the two neighbouring samples). Reads never reach before the episode's first sample."""
+
+    def __init__(self, num_envs: int, dim: int, max_delay_steps: float, device):
+        self.buf = torch.zeros(int(math.ceil(max_delay_steps)) + 2, num_envs, dim, device=device)
+        self.ptr = 0
+        self.count = torch.zeros(num_envs, dtype=torch.long, device=device)
+        self._ar = torch.arange(num_envs, device=device)
+
+    def reset(self, env_ids):
+        self.count[env_ids] = 0
+
+    def push(self, x: torch.Tensor):
+        self.ptr = (self.ptr + 1) % self.buf.shape[0]
+        self.buf[self.ptr] = x
+        self.count = (self.count + 1).clamp(max=self.buf.shape[0])
+
+    def read(self, delay_steps: torch.Tensor) -> torch.Tensor:
+        avail = (self.count - 1).clamp(min=0)
+        d = torch.minimum(delay_steps, avail.float())
+        k = d.floor().long()
+        f = (d - k).unsqueeze(-1)
+        k1 = torch.minimum(k + 1, avail)
+        h = self.buf.shape[0]
+        a = self.buf[(self.ptr - k) % h, self._ar]
+        b = self.buf[(self.ptr - k1) % h, self._ar]
+        return a + f * (b - a)
+
+
+class Dropouts:
+    """Random measurement losses: each step a loss starts with probability ``p`` (N,) if none runs, and lasts a
+    uniform number of steps in ``steps``. :meth:`step` returns True where the measurement arrives."""
+
+    def __init__(self, num_envs: int, device):
+        self.left = torch.zeros(num_envs, dtype=torch.long, device=device)
+
+    def reset(self, env_ids):
+        self.left[env_ids] = 0
+
+    def step(self, p: torch.Tensor, steps: tuple[int, int]) -> torch.Tensor:
+        n = self.left.shape[0]
+        start = (self.left == 0) & (torch.rand(n, device=p.device) < p)
+        dur = torch.randint(steps[0], steps[1] + 1, (n,), device=p.device)
+        self.left = torch.where(start, dur, (self.left - 1).clamp(min=0))
+        return self.left == 0
+
+
+class _SteppedTerm(ManagerTermBase):
+    """Advances once per env step (``common_step_counter``); a second call in the same step returns the cache."""
+
+    def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        self._last_step = None
+        self.out: torch.Tensor | None = None
+        # parameters: the __call__ defaults, overridden by the cfg params (one source for reset and call)
+        sig = inspect.signature(self.__call__)
+        self.p = {k: v.default for k, v in sig.parameters.items() if v.default is not inspect.Parameter.empty}
+        self.p.update(cfg.params)
+
+    def _fresh(self, env: ManagerBasedEnv) -> bool:
+        step = getattr(env, "common_step_counter", None)
+        if self.out is not None and step is not None and step == self._last_step:
+            return False
+        self._last_step = step
+        return True
+
+    def _invalidate(self):
+        self._last_step = None
+
+    def _ids(self, env_ids) -> torch.Tensor:
+        if env_ids is None or isinstance(env_ids, slice):
+            return torch.arange(self.num_envs, device=self.device)[env_ids or slice(None)]
+        return torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
+
+
+class drone_estimate(_SteppedTerm):
+    """Drone estimate as the actor gets it, (N, 13): ``e^B`` grasp point minus TCP in the arm base frame (3),
+    ``e^T`` the same in the TCP frame (3), the rate of ``e^B`` in the base frame (3), valid (1), age [s] (1, the
+    delay plus the time since the last marker detection, up to ``max_age``), drone yaw relative to the base as
+    (sin 2psi, cos 2psi) (2, the waist grip is symmetric under 180 deg).
+
+    Per episode: delay ``U(delay)`` [s]; noise scale ``U(noise_scale)`` on the white noise ``sigma_lat = a + b r``
+    across and ``sigma_los = a + b r`` along the camera-to-drone line (r = that distance); calibration offset
+    ``N(0, calib_pos)`` [m] and ``N(0, calib_rot)`` [rad] in the TCP frame; rate noise ``U(vel_noise) + vel_noise_r
+    r`` [m/s]; yaw noise ``U(yaw_noise)`` and offset ``N(0, yaw_offset)`` [rad]; loss start probability per step
+    ``U(drop_prob)``, loss length ``drop_steps``. During a loss all values hold the last estimate.
+    """
+
+    def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        p = self.p
+        n, dev = env.num_envs, env.device
+        self.dt = env.step_dt
+        robot = env.scene[p["robot_cfg"].name]
+        self._cam = robot.body_names.index(p["camera_body"])
+        self._robot = robot
+        self._drone = env.scene[p["drone_cfg"].name]
+        max_delay = p["delay"][1]
+        # delayed truth: e^B 3, rate 3, yaw (sin, cos) 2, camera-to-drone line in the base frame 3, TCP quat in base 4
+        self.line = DelayLine(n, 15, max_delay / self.dt, dev)
+        self.drops = Dropouts(n, dev)
+        self.delay = torch.zeros(n, device=dev)
+        self.scale = torch.ones(n, device=dev)
+        self.calib_pos = torch.zeros(n, 3, device=dev)
+        self.calib_rot = torch.zeros(n, 3, device=dev)
+        self.vel_noise = torch.zeros(n, device=dev)
+        self.yaw_noise = torch.zeros(n, device=dev)
+        self.yaw_offset = torch.zeros(n, device=dev)
+        self.drop_prob = torch.zeros(n, device=dev)
+        self.held = torch.zeros(n, 11, device=dev)  # e^B, e^T, rate, yaw sin/cos
+        self.age = torch.zeros(n, device=dev)
+        self.reset()
+
+    def reset(self, env_ids=None):
+        p = self.p
+        ids = self._ids(env_ids)
+        k, dev = len(ids), self.device
+        self.delay[ids] = _uniform(*p["delay"], k, dev) / self.dt
+        self.scale[ids] = _uniform(*p["noise_scale"], k, dev)
+        self.calib_pos[ids] = p["calib_pos"] * torch.randn(k, 3, device=dev)
+        self.calib_rot[ids] = p["calib_rot"] * torch.randn(k, 3, device=dev)
+        self.vel_noise[ids] = _uniform(*p["vel_noise"], k, dev)
+        self.yaw_noise[ids] = _uniform(*p["yaw_noise"], k, dev)
+        self.yaw_offset[ids] = p["yaw_offset"] * torch.randn(k, device=dev)
+        self.drop_prob[ids] = _uniform(*p["drop_prob"], k, dev)
+        self.line.reset(ids)
+        self.drops.reset(ids)
+        self.held[ids] = 0.0
+        self.age[ids] = 0.0
+        self._invalidate()
+
+    def _truth(self, env: ManagerBasedEnv, action_name: str, judge_term: str) -> torch.Tensor:
+        j = get_judge(env, judge_term)
+        arm: TcpIncrementAction = env.action_manager.get_term(action_name)
+        _, bq = arm.base_pose_w()
+        tcp_w, tcp_q = j.tcp_pose_w()
+        e_b = math_utils.quat_apply_inverse(bq, j.grasp_point_w() - tcp_w)
+        # rate of e^B as seen from the moving base frame (what differencing marker + FK estimates gives)
+        w_b = math_utils.quat_apply_inverse(bq, self._robot.data.body_link_ang_vel_w.torch[:, arm._base_body])
+        rate = math_utils.quat_apply_inverse(bq, j.relative_velocity_w()) - torch.linalg.cross(w_b, e_b, dim=-1)
+        qd = math_utils.quat_mul(math_utils.quat_conjugate(bq), self._drone.data.root_quat_w.torch)
+        yaw = math_utils.euler_xyz_from_quat(qd)[2]
+        cam_w = self._robot.data.body_link_pose_w.torch[:, self._cam, :3]
+        los = math_utils.quat_apply_inverse(bq, self._drone.data.root_pos_w.torch - cam_w)
+        tcp_qb = math_utils.quat_mul(math_utils.quat_conjugate(bq), tcp_q)
+        return torch.cat([e_b, rate, torch.sin(yaw)[:, None], torch.cos(yaw)[:, None], los, tcp_qb], dim=-1)
+
+    def __call__(
+        self,
+        env: ManagerBasedEnv,
+        delay: tuple[float, float] = (0.033, 0.080),
+        noise_scale: tuple[float, float] = (0.5, 1.5),
+        sigma_lat: tuple[float, float] = (0.0005, 0.003),
+        sigma_los: tuple[float, float] = (0.001, 0.015),
+        calib_pos: float = 0.002,
+        calib_rot: float = math.radians(0.3),
+        vel_noise: tuple[float, float] = (0.01, 0.03),
+        vel_noise_r: float = 0.03,
+        yaw_noise: tuple[float, float] = (math.radians(0.5), math.radians(2.0)),
+        yaw_offset: float = math.radians(1.0),
+        drop_prob: tuple[float, float] = (0.0, 0.03),
+        drop_steps: tuple[int, int] = (1, 20),
+        max_age: float = 1.0,
+        action_name: str = "arm_action",
+        judge_term: str = "grasp_success",
+        camera_body: str = "wrist_camera",
+        robot_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+        drone_cfg: SceneEntityCfg = SceneEntityCfg("drone"),
+    ) -> torch.Tensor:
+        if not hasattr(env, "termination_manager"):  # shape probe while the managers are built
+            return torch.zeros(env.num_envs, DRONE_ESTIMATE_DIM, device=env.device)
+        if not self._fresh(env):
+            return self.out
+        n, dev = env.num_envs, env.device
+        self.line.push(self._truth(env, action_name, judge_term))
+        x = self.line.read(self.delay)
+        e_b, rate, yaw_sc, los, tcp_qb = x[:, :3], x[:, 3:6], x[:, 6:8], x[:, 8:11], x[:, 11:15]
+        tcp_qb = torch.nn.functional.normalize(tcp_qb, dim=-1)
+        # white noise across / along the camera-to-drone line, scaled per episode
+        r = los.norm(dim=-1, keepdim=True).clamp(min=1e-3)
+        u = los / r
+        s_lat = self.scale[:, None] * (sigma_lat[0] + sigma_lat[1] * r)
+        s_los = self.scale[:, None] * (sigma_los[0] + sigma_los[1] * r)
+        xi = torch.randn(n, 3, device=dev)
+        noise = s_lat * (xi - (xi * u).sum(-1, keepdim=True) * u) + s_los * torch.randn(n, 1, device=dev) * u
+        # hand-eye calibration: offset and small rotation of the camera-to-drone vector, fixed in the TCP frame
+        calib = math_utils.quat_apply(tcp_qb, self.calib_pos) + torch.linalg.cross(
+            math_utils.quat_apply(tcp_qb, self.calib_rot), los, dim=-1
+        )
+        e_b = e_b + noise + calib
+        e_t = math_utils.quat_apply_inverse(tcp_qb, e_b)
+        rate = rate + (self.vel_noise[:, None] + vel_noise_r * r) * torch.randn(n, 3, device=dev)
+        yaw = torch.atan2(yaw_sc[:, 0], yaw_sc[:, 1]) + self.yaw_offset + self.yaw_noise * torch.randn(n, device=dev)
+        meas = torch.cat([e_b, e_t, rate, torch.sin(2.0 * yaw)[:, None], torch.cos(2.0 * yaw)[:, None]], dim=-1)
+
+        first = env.episode_length_buf == 0
+        valid = self.drops.step(self.drop_prob, drop_steps) & ~first
+        self.held = torch.where(valid[:, None], meas, torch.where(first[:, None], torch.zeros_like(meas), self.held))
+        self.age = torch.where(valid, self.delay * self.dt, torch.where(first, 0.0, self.age + self.dt))
+        self.line.count.masked_fill_(first, 0)  # the reset step's sample may predate the reset
+        self.out = torch.cat([self.held, valid.float()[:, None], self.age.clamp(max=max_age)[:, None]], dim=-1)
+        # order: e^B, e^T, rate, valid, age, yaw sin/cos
+        self.out = torch.cat([self.out[:, :9], self.out[:, 11:13], self.out[:, 9:11]], dim=-1)
+        return self.out
+
+
+class base_measurement(_SteppedTerm):
+    """Base state as the actor gets it, (N, 14): gravity direction in the arm base frame (3), yaw from the rest
+    pose (1), position from the rest pose in the rest frame (3), its velocity (3), angular velocity in the base frame
+    (3), sensor mode (1: 0 = L1, 1 = L2).
+
+    L1 (motion capture), per episode: delay ``U(mocap_delay)`` [s], white noise ``U(mocap_pos_noise)`` [m] and
+    ``U(mocap_rot_noise)`` [rad], calibration offset ``N(0, mocap_calib_pos)`` / ``N(0, mocap_calib_rot)``, short
+    occlusions (``mocap_drop_prob``, ``mocap_drop_steps``) holding the last pose. The velocity is the difference of
+    the measured positions, as a motion capture SDK gives it.
+    L2 (IMU/AHRS): attitude from the AHRS model (turn-on bias, Gauss-Markov drift, white noise; ``ahrs_model``),
+    delay ``U(imu_delay)``; yaw, position and velocity are unknown (0).
+    Both: angular velocity from the IMU gyro (``imu_model``, turn-on bias per episode), delay ``U(imu_delay)``.
+    The level is L2 with probability ``l2_prob`` (eval: 0 or 1).
+    """
+
+    def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        p = self.p
+        n, dev = env.num_envs, env.device
+        self.dt = env.step_dt
+        self._arm: TcpIncrementAction = env.action_manager.get_term(p["action_name"])
+        # rest pose: the managers are built after the first reset with the platform at rest
+        pos, q = self._arm.base_pose_w()
+        self.p_rest = pos.clone()
+        self.q_rest = math_utils.yaw_quat(q).clone()
+        self.ahrs = AhrsAttitudeNoise(n, dev, p["ahrs_model"])
+        self.gyro = GzImuNoise(n, dev, p["imu_model"])
+        max_delay = max(p["mocap_delay"][1], p["imu_delay"][1])
+        self.line = DelayLine(n, 10, max_delay / self.dt, dev)  # position 3 (rest frame), quat 4, gyro 3
+        self.drops = Dropouts(n, dev)
+        self.l2 = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.mocap_delay = torch.zeros(n, device=dev)
+        self.imu_delay = torch.zeros(n, device=dev)
+        self.pos_noise = torch.zeros(n, device=dev)
+        self.rot_noise = torch.zeros(n, device=dev)
+        self.calib_pos = torch.zeros(n, 3, device=dev)
+        self.calib_rot = torch.zeros(n, 3, device=dev)
+        self.drop_prob = torch.zeros(n, device=dev)
+        self.held = torch.zeros(n, 7, device=dev)  # L1 position 3 + quat 4
+        self.has_pose = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.prev_pos = torch.zeros(n, 3, device=dev)
+        self.vel = torch.zeros(n, 3, device=dev)
+        self.reset()
+
+    def reset(self, env_ids=None):
+        p = self.p
+        ids = self._ids(env_ids)
+        k, dev = len(ids), self.device
+        self.l2[ids] = torch.rand(k, device=dev) < p["l2_prob"]
+        self.mocap_delay[ids] = _uniform(*p["mocap_delay"], k, dev) / self.dt
+        self.imu_delay[ids] = _uniform(*p["imu_delay"], k, dev) / self.dt
+        self.pos_noise[ids] = _uniform(*p["mocap_pos_noise"], k, dev)
+        self.rot_noise[ids] = _uniform(*p["mocap_rot_noise"], k, dev)
+        self.calib_pos[ids] = p["mocap_calib_pos"] * torch.randn(k, 3, device=dev)
+        self.calib_rot[ids] = p["mocap_calib_rot"] * torch.randn(k, 3, device=dev)
+        self.drop_prob[ids] = _uniform(*p["mocap_drop_prob"], k, dev)
+        self.ahrs.reset_bias(ids)
+        self.gyro.reset_bias(ids)
+        self.line.reset(ids)
+        self.drops.reset(ids)
+        self.held[ids] = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], device=dev)  # rest pose
+        self.has_pose[ids] = False
+        self.prev_pos[ids] = 0.0
+        self.vel[ids] = 0.0
+        self._invalidate()
+
+    @staticmethod
+    def _gravity(q: torch.Tensor) -> torch.Tensor:
+        return math_utils.quat_apply_inverse(q, torch.tensor([0.0, 0.0, -1.0], device=q.device).expand(q.shape[0], 3))
+
+    def __call__(
+        self,
+        env: ManagerBasedEnv,
+        l2_prob: float = 0.5,
+        mocap_delay: tuple[float, float] = (0.005, 0.025),
+        mocap_pos_noise: tuple[float, float] = (0.0002, 0.001),
+        mocap_rot_noise: tuple[float, float] = (math.radians(0.02), math.radians(0.1)),
+        mocap_calib_pos: float = 0.002,
+        mocap_calib_rot: float = math.radians(0.2),
+        mocap_drop_prob: tuple[float, float] = (0.0, 0.01),
+        mocap_drop_steps: tuple[int, int] = (1, 6),
+        imu_delay: tuple[float, float] = (0.005, 0.020),
+        ahrs_model: str = "ahrs",
+        imu_model: str = "gazebo",
+        action_name: str = "arm_action",
+    ) -> torch.Tensor:
+        if not self._fresh(env):
+            return self.out
+        n, dev = env.num_envs, env.device
+        pos, q = self._arm.base_pose_w()
+        w = math_utils.quat_apply_inverse(q, self._arm._asset.data.body_link_ang_vel_w.torch[:, self._arm._base_body])
+        p_rest = math_utils.quat_apply_inverse(self.q_rest, pos - self.p_rest)
+        q_rest = math_utils.quat_mul(math_utils.quat_conjugate(self.q_rest), q)
+        self.line.push(torch.cat([p_rest, q_rest, w], dim=-1))
+
+        # L1: motion capture pose
+        x = self.line.read(self.mocap_delay)
+        q_m = math_utils.quat_mul(
+            torch.nn.functional.normalize(x[:, 3:7], dim=-1),
+            _small_rotation(self.calib_rot + self.rot_noise[:, None] * torch.randn(n, 3, device=dev)),
+        )
+        p_m = x[:, :3] + self.calib_pos + self.pos_noise[:, None] * torch.randn(n, 3, device=dev)
+        first = env.episode_length_buf == 0
+        seen = self.drops.step(self.drop_prob, mocap_drop_steps) & ~first
+        meas = torch.cat([p_m, q_m], dim=-1)
+        # first pose of the episode: no velocity yet (prev = current); before it the rest pose stands in
+        start = seen & ~self.has_pose
+        self.prev_pos = torch.where(start[:, None], p_m, self.prev_pos)
+        self.vel = torch.where(seen[:, None], (p_m - self.prev_pos) / self.dt, self.vel)
+        self.prev_pos = torch.where(seen[:, None], p_m, self.prev_pos)
+        self.held = torch.where(seen[:, None], meas, self.held)
+        self.has_pose |= seen
+        l1_q = self.held[:, 3:7]
+        l1_yaw = math_utils.wrap_to_pi(math_utils.euler_xyz_from_quat(l1_q)[2])
+
+        # L2: AHRS attitude (the noise processes advance for every env), gyro for both levels
+        y = self.line.read(self.imu_delay)
+        q_imu = torch.nn.functional.normalize(y[:, 3:7], dim=-1)
+        q_ahrs = self.ahrs(math_utils.quat_mul(self.q_rest, q_imu), self.dt)
+        q_ahrs = math_utils.quat_mul(math_utils.quat_conjugate(self.q_rest), q_ahrs)
+        gyro = self.gyro(torch.cat([y[:, 7:10], torch.zeros(n, 3, device=dev)], dim=-1), self.dt)[:, :3]
+
+        l2 = self.l2[:, None]
+        grav = torch.where(l2, self._gravity(q_ahrs), self._gravity(l1_q))
+        zeros3 = torch.zeros(n, 3, device=dev)
+        self.out = torch.cat(
+            [
+                grav,
+                torch.where(l2, 0.0, l1_yaw[:, None]),
+                torch.where(l2, zeros3, self.held[:, :3]),
+                torch.where(l2, zeros3, self.vel),
+                gyro,
+                self.l2.float()[:, None],
+            ],
+            dim=-1,
+        )
+        self.line.count.masked_fill_(first, 0)  # the reset step's sample may predate the reset
+        keep = torch.ones(BASE_MEASUREMENT_DIM, dtype=torch.bool, device=dev)
+        keep[-1] = False  # the mode flag stays on the first step
+        self.out = torch.where(first[:, None] & keep, 0.0, self.out)
+        return self.out
+
+
+def _sensor_term(env: ManagerBasedEnv, name: str, group: str = "policy"):
+    om = env.observation_manager
+    return om._group_obs_term_cfgs[group][om.active_terms[group].index(name)].func
+
+
+def measurement_params(
+    env: ManagerBasedEnv, drone_term: str = "drone", base_term: str = "base", group: str = "policy"
+) -> torch.Tensor:
+    """Critic: the episode's drawn measurement errors (design: "에피소드 랜덤화 값"), (N, 6): marker delay [s],
+    marker noise scale, marker loss probability, motion capture delay [s], IMU delay [s], level L2."""
+    if not hasattr(env, "observation_manager"):  # shape probe while the managers are built
+        return torch.zeros(env.num_envs, 6, device=env.device)
+    d: drone_estimate = _sensor_term(env, drone_term, group)
+    b: base_measurement = _sensor_term(env, base_term, group)
+    return torch.stack(
+        [
+            d.delay * d.dt,
+            d.scale,
+            d.drop_prob,
+            b.mocap_delay * b.dt,
+            b.imu_delay * b.dt,
+            b.l2.float(),
+        ],
+        dim=-1,
+    )

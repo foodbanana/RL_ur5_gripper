@@ -60,6 +60,14 @@ from .rewards import (  # noqa: F401
     near_relative_speed,
     safety_filter,
 )
+from .sensors import (  # noqa: F401
+    BASE_MEASUREMENT_DIM,
+    DRONE_ESTIMATE_DIM,
+    SENSOR_MODES,
+    base_measurement,
+    drone_estimate,
+    measurement_params,
+)
 from .terminations import (  # noqa: F401
     drone_collision,
     drone_lost,
