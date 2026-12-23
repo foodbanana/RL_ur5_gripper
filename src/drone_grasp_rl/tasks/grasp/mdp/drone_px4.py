@@ -88,6 +88,11 @@ PHASE_NAMES = ("held", "settling", "ready")
 REPO_ROOT = Path(__file__).resolve().parents[5]
 
 
+def _heading(R: np.ndarray) -> float:
+    """[rad] yaw of the body x axis (ENU, counterclockwise from east) of rotation matrix ``R``."""
+    return math.atan2(float(R[1, 0]), float(R[0, 0]))
+
+
 def _log_so3(R: np.ndarray) -> np.ndarray:
     """Rotation vector of a rotation matrix."""
     c = max(-1.0, min(1.0, (np.trace(R) - 1.0) / 2.0))
@@ -436,7 +441,8 @@ class DronePX4Controller(DroneHoverController):
                 hold = p if self._prev[i] is None else self._prev[i][0]
                 self._start_twin(i, hold)
                 if c.want_manual:
-                    c.takeback(hold.copy())
+                    self._yaw[i] = _heading(R)  # the pilot may have turned it: hold that yaw, not the reset one
+                    c.takeback(hold.copy(), self._yaw[i])
             if self._frozen[i]:
                 tw = self._twins[i]
                 omega = b.step(tw.p, tw.v, tw.R, tw.w)
@@ -462,9 +468,13 @@ class DronePX4Controller(DroneHoverController):
                     ref = p if hold is None else np.where(np.isfinite(hold), hold, p)
                     self._ref_pos[i] = torch.as_tensor(ref + self._origins[i], device=self.device)
                 elif was_manual and not self._frozen[i]:
-                    # taken back (signal lost): hold where the drone is, not back at the reset target
+                    # taken back (signal lost): hold where the drone is, not back at the reset target, and its yaw:
+                    # turning back to the reset yaw (25 deg in check_px4_rc.py) saturated the motors of the drones
+                    # with a small rotor reaction torque (SPRY+, Mavic 3) and lifted them 15 cm (drone_knocked)
                     here = torch.as_tensor(p + self._origins[i], dtype=torch.float32, device=self.device)
                     self._p0[i] = self._p0_goal[i] = here
+                    self._yaw[i] = _heading(R)
+                    c.goto(p.copy(), self._yaw[i])
 
         self._apply_wrench(rot, data)
 
@@ -550,7 +560,7 @@ class DronePX4Controller(DroneHoverController):
         teleport = []
         for j, i in enumerate(idx.tolist()):
             b, c = self._bridges[i], self._cmds[i]
-            yaw_old, self._yaw[i] = self._yaw[i], math.atan2(float(yaw_axis[j, 1]), float(yaw_axis[j, 0]))
+            self._yaw[i] = math.atan2(float(yaw_axis[j, 1]), float(yaw_axis[j, 0]))
             if self.phase[i] != HELD and (self._lost[i] or not (b.armed and c.mode in ("OFFBOARD", "POSCTL"))):
                 self.phase[i] = HELD  # PX4 disarmed or failsafe: take off again
                 self.retakeoffs += 1
@@ -564,7 +574,9 @@ class DronePX4Controller(DroneHoverController):
             if twin:
                 if not self._frozen[i]:
                     self._start_twin(i, self._prev[i][0])
-                self._settle_twin(i, yaw_old)
+                # settle at the new episode's yaw: the drone takes over without a yaw jump (a jump needs an EV frame
+                # reset; after the pilot had turned the drone 25 deg it then drifted 4-6 cm, check_px4_rc.py R5)
+                self._settle_twin(i, self._yaw[i])
                 tw = self._twins[i]
                 self._origins[i] = pos_w - tw.p
                 self._omega[i], self._omega_cmd[i] = tw.omega, self._omega_cmd_twin[i]
@@ -605,14 +617,16 @@ class DronePX4Controller(DroneHoverController):
         self._omega_cmd_twin[i] = self._omega_cmd[i]
 
     def _settle_twin(self, i, yaw):
-        """PX4 flies the twin alone (no physics step) until it hovers steadily at its hold point (at least / at most
-        ``reset_settle_time``), so the next episode starts from a quiet hover like a real drone brought to a stop."""
+        """PX4 flies the twin alone (no physics step) until it hovers steadily at its hold point with ``yaw`` (at
+        least / at most ``reset_settle_time``), so the next episode starts from a quiet hover like a real drone brought
+        to a stop."""
         cfg, b, c, tw = self.cfg, self._bridges[i], self._cmds[i], self._twins[i]
         need = round(cfg.reset_settle_time[0] / self._dt)
         pos_tol, vel_tol, tilt_tol, rate_tol = cfg.reset_settle_tol
         calm = 0
         for _ in range(round(cfg.reset_settle_time[1] / self._dt)):
-            calm = calm + 1 if tw.steady(self._twin_hold[i], pos_tol, vel_tol, tilt_tol, rate_tol) else 0
+            steady = tw.steady(self._twin_hold[i], pos_tol, vel_tol, tilt_tol, rate_tol)
+            calm = calm + 1 if steady and abs(math.remainder(tw.yaw - yaw, 2.0 * math.pi)) < 0.05 else 0
             if calm >= need:
                 break
             omega = b.step(tw.p, tw.v, tw.R, tw.w)

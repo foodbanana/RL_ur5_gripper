@@ -32,6 +32,7 @@ OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim --extra px4 python scripts/chec
 ```
 
 - [ ] `10/10 passed` (인계, 스틱 방향 4축, 신호 끊김, 재인계, Z/X, 리셋 후 재인계)
+- 다른 드론은 `--drone spry_plus` 또는 `--drone mavic3`를 붙인다 (3단계도 같음).
 
 <br>
 
@@ -61,6 +62,9 @@ Pico가 바뀌어 포트 이름이 다르면 이후 명령에 `--rc_port`를 붙
 OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim --extra px4 python scripts/rc_deploy.py \
     --checkpoint logs/rsl_rl/drone_grasp_ur5/<run>/model_<n>.pt --viz kit
 ```
+
+SPRY+ / Mavic 3로 하려면 `--drone spry_plus` 또는 `--drone mavic3`를 붙인다. 추력 값은 추정값이고
+(`src/drone_grasp_rl/tasks/grasp/drone_flight.py`), policy는 Iris로 학습한 것이라 잡기는 잘 안 될 수 있다.
 
 - [ ] 이륙 후 스틱 중앙에서 인계된다 (치우쳐 있으면 `sticks not centered (축 이름)` 출력)
 - [ ] 방향: 오른쪽 스틱 위 = 앞, 오른쪽 = 오른쪽, 왼쪽 스틱 위 = 상승, 오른쪽 = 시계 방향 yaw
@@ -99,3 +103,6 @@ OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim --extra px4 python scripts/rc_d
 - 스틱이 중앙에 있으면 리셋 직후 바로 다시 인계된다.
 - 기본은 CPU 실행이다 (1 env는 GPU에서 실제보다 약 3배 느림). GUI를 켜면 더 느려질 수 있다.
 - 시뮬레이션 안의 PX4 비행이지 실물 비행은 아니다. 실물 배포 전 단계의 관찰용이다.
+- vrx_ws Gazebo PX4와 같은 포트(4560, 14540/14580, 14600)를 쓴다. 둘을 동시에 켜면 `Address already in use`로
+  멈추므로 Gazebo를 끄고 실행한다.
+- SPRY+ / Mavic 3는 yaw가 느리다 (PX4 yaw 속도 30°/s 제한: 반토크가 작아 빠른 yaw에서 모터가 포화되고 드론이 떠오름).

@@ -64,6 +64,12 @@ class DroneFlight:
     and while the drone is held (``DronePX4ControllerCfg.takeoff_lift`` below the target) the velocity integrator
     winds down to 71 % of the hover thrust; the 5 cm setpoint above then lifts it by only 1 % a second, so the true
     hover thrust was reached after 30-40 s (the Iris needs 76 % of PX4's 0.5 and was released after 6 s)."""
+    px4_yawrate_max: float | None = 30.0
+    """[deg/s] PX4 yaw rate limit (``MC_YAWRATE_MAX``; ``None``: PX4's 200). A rotor reaction torque of about 1 % of
+    the thrust per meter (SPRY+, Mavic 3; the Pegasus Iris has 12 %) needs large motor differences to yaw: a 25 deg
+    yaw step (a reset after the pilot turned the drone) drove the motors to 0.1 / 0.98, and since thrust grows with
+    the square of the rotor speed the drone rose 15-20 cm (drone_knocked, check_px4_rc.py R5). 30 deg/s is also the
+    transmitter's yaw rate at half stick."""
 
     @property
     def max_rotor_thrust(self) -> float:
@@ -103,6 +109,7 @@ DRONE_FLIGHT: dict[str, DroneFlight] = {
         rolling_moment_coefficient=d.ROLLING_MOMENT_COEFFICIENT,
         max_rotor_velocity=d.MAX_ROTOR_VELOCITY,
         px4_hover_thrust=False,
+        px4_yawrate_max=None,
     ),
     # DALPROP 6045 (6 inch, 4.5 inch pitch; assets/spry_plus.py): C_T 0.11, C_P 0.045. Thrust-to-weight 2.5 assumed
     # (a sporty waterproof quad): 4.65 N per rotor at 1589 rad/s (15200 rpm), hover at 1005 rad/s
@@ -146,4 +153,6 @@ def use_drone(env_cfg, name: str) -> DroneFlight:
         ctrl.zero_position_armed = (f.idle_rotor_velocity,)
         if f.px4_hover_thrust:
             ctrl.params = {"MPC_THR_HOVER": round(f.hover_command, 3), "MPC_TKO_RAMP_T": 0.0, **ctrl.params}
+        if f.px4_yawrate_max is not None:
+            ctrl.params = {"MC_YAWRATE_MAX": f.px4_yawrate_max, **ctrl.params}
     return f

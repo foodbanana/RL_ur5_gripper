@@ -25,8 +25,12 @@ from isaaclab.app import add_launcher_args, launch_simulation
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--px4_dir", type=str, default=None)
 parser.add_argument("--warmup", type=float, default=120.0)
+parser.add_argument(
+    "--drone", default="iris", choices=["iris", "spry_plus", "mavic3"], help="Drone (tasks/grasp/drone_flight.py)."
+)
 add_launcher_args(parser)
 args_cli = parser.parse_args()
+sys.argv = sys.argv[:1]  # resolve_task_config parses the command line again (it failed on any option here)
 args_cli.headless = True
 
 
@@ -40,6 +44,7 @@ def main():
     from isaaclab_tasks.utils import resolve_task_config
 
     import drone_grasp_rl.tasks  # noqa: F401
+    from drone_grasp_rl.tasks.grasp.drone_flight import use_drone
     from drone_grasp_rl.tasks.grasp.mdp.drone_px4 import px4_controller_from
     from drone_grasp_rl.tasks.grasp.mdp.judge import FAIL_REASONS, get_judge
 
@@ -60,6 +65,7 @@ def main():
         px4_dir=args_cli.px4_dir,
         command_port=None,
     )
+    use_drone(env_cfg, args_cli.drone)
     results = []
 
     def check(name, ok, detail):

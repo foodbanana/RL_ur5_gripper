@@ -21,6 +21,7 @@ Usage (from the repository root):
     OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim --extra px4 python scripts/rc_deploy.py \\
         --checkpoint logs/rsl_rl/drone_grasp_ur5/<run>/model_<n>.pt --viz kit
     # without the transmitter (sticks stay centered; test the keys): --rc_port script
+    # another drone (estimated thrust values, tasks/grasp/drone_flight.py): --drone spry_plus | mavic3
 """
 
 import argparse
@@ -50,6 +51,9 @@ TASK = "DroneGraspRl-Grasp-UR5"
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--checkpoint", type=str, required=True)
+parser.add_argument(
+    "--drone", default="iris", choices=["iris", "spry_plus", "mavic3"], help="Drone (tasks/grasp/drone_flight.py)."
+)
 parser.add_argument("--task", type=str, default=TASK, help="Grasp task variant.")
 parser.add_argument("--agent", type=str, default="rsl_rl_cfg_entry_point", help="Agent config entry point.")
 parser.add_argument("--rc_port", type=str, default=None, help="Serial port of the Pico ('script': no transmitter).")
@@ -111,6 +115,7 @@ class Keys:
 
 
 def main():
+    from drone_grasp_rl.tasks.grasp.drone_flight import use_drone
     from drone_grasp_rl.tasks.grasp.mdp import frame_pos_b, tcp_in_grasp_frame
     from drone_grasp_rl.tasks.grasp.mdp.drone_control import drone_target_pos_b
     from drone_grasp_rl.tasks.grasp.mdp.drone_px4 import px4_controller_from
@@ -137,6 +142,7 @@ def main():
         px4_dir=args_cli.px4_dir,
         seed=args_cli.seed,
     )
+    use_drone(env_cfg, args_cli.drone)
     env_cfg.seed = args_cli.seed
     if args_cli.device is not None:
         env_cfg.sim.device = args_cli.device
