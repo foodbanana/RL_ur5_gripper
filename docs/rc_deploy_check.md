@@ -31,7 +31,7 @@ PX4 SITL 빌드와 `uv sync --extra px4`는 `INSTALL.md` 6장 참고.
 OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim --extra px4 python scripts/check_px4_rc.py
 ```
 
-- [ ] `10/10 passed` (인계, 스틱 방향 4축, 신호 끊김, 재인계, Z/X, 리셋 후 재인계)
+- [ ] `11/11 passed` (인계, 스틱 방향 4축, 스틱 끝까지 밀 때 기울기, 신호 끊김, 재인계, Z/X, 리셋 후 재인계)
 - 다른 드론은 `--drone spry_plus` 또는 `--drone mavic3`를 붙인다 (3단계도 같음).
 
 <br>
@@ -108,4 +108,6 @@ SPRY+ / Mavic 3로 하려면 `--drone spry_plus` 또는 `--drone mavic3`를 붙�
 - 프로펠러는 모터가 도는 동안 천천히 돌고, 이륙 전과 X 뒤에는 멈춘다 (화면 표시만, 물리 영향 없음). Iris(프로펠러 메시가 충돌체)와
   이 PC의 Mavic 3 메시 버전(프로펠러가 몸체 메시에 붙어 있음)은 돌지 않는다. Mavic 3를 조각 버전으로 보려면
   `--drone_usd src/drone_grasp_rl/assets/data/drones/mavic3/mavic3.usda`를 붙인다.
+- 조종기로 넘길 때 수평 가속 1 m/s², jerk 4 m/s³로 낮춘다 (`src/drone_grasp_rl/px4/rc.py`의 `handover_params`). 스틱 끝까지
+  좌우 전환해도 기울기 약 10° (PX4 기본값은 18°). 반응이 굼뜨다 싶으면 이 값을 올린다.
 - SPRY+ / Mavic 3는 yaw가 느리다 (PX4 yaw 속도 30°/s 제한: 반토크가 작아 빠른 yaw에서 모터가 포화되고 드론이 떠오름).

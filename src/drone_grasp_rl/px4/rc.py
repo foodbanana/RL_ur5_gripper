@@ -56,6 +56,9 @@ DEFAULT_RC = {
     "px4_params": {"MAN_ARM_GESTURE": 0},  # at PX4 start: no arming by stick gesture
     "handover_params": {  # set at run time just before handing over (at start they slowed the takeoff)
         "MPC_VEL_MANUAL": 0.5,  # m/s horizontal at full stick (PX4 default 10; the work area is about 1 m)
+        # m/s^2 at full stick (PX4 default 3: it tilted 19 deg to reach the 0.5 m/s in 0.17 s; now about 6 deg)
+        "MPC_ACC_HOR": 1.0,
+        "MPC_JERK_MAX": 4.0,  # m/s^3 (default 8): the stick reversal and the brake stepped the acceleration in 0.2 s
         "MPC_MAN_Y_MAX": 60.0,  # deg/s yaw at full stick
         "MPC_Z_VEL_MAX_UP": 0.5,  # m/s (also limits offboard)
         "MPC_Z_VEL_MAX_DN": 0.5,

@@ -5,6 +5,7 @@ Ported from the data collection repo's ``check_rc.py`` (R-tests), plus what the 
     R1 handover: centered sticks -> PX4 position mode; drift while holding
     R2 axes: each stick +0.5 for 2 s, then released: direction (drone yaw frame), the knock reference while moving
        (the drone itself) and after the release (where PX4 holds)
+    R2 full stick: right then left at full stick, released: the tilt stays below 12 deg (PX4 defaults: 17.6)
     R3 signal loss: back to offboard, holding where the drone is (not flying back to the reset position)
     R4 handover again once the signal is back and the sticks are centered
     R5 deploy (Z) and motor stop (X) with the gripper open: killed_open, reset; right after it taken back,
@@ -156,6 +157,21 @@ def main():
                 f"{left:.2f}, up {d[2]:.2f} m, yaw {dyaw:.0f} deg); knock distance while moving "
                 f"{1000 * moving_knock:.0f} mm, 3 s after release {1000 * held_knock:.0f} mm",
             )
+
+        # R2 full stick: right, left, released; the tilt stays gentle (MPC_ACC_HOR / MPC_JERK_MAX set at the handover;
+        # with PX4's defaults the drone tilted 17.6 deg here, now about 10 deg at the reversal)
+        def tilt_deg():
+            q = drone.data.body_link_pose_w.torch[0, body, 3:7]  # (x, y, z, w)
+            return math.degrees(2.0 * math.asin(min(1.0, float(q[:2].norm()))))
+
+        tilts = []
+        for sticks, seconds in (((0.0, 1.0, 0.0, 0.0), 1.0), ((0.0, -1.0, 0.0, 0.0), 1.0), ((0.0, 0.0, 0.0, 0.0), 2.5)):
+            rc.set(sticks)
+            for _ in range(round(seconds / dt)):
+                step(dt)
+                tilts.append(tilt_deg())
+        detail = f"max tilt {max(tilts):.1f} deg (full right 1 s, left 1 s, released)"
+        check("R2 full stick tilt", max(tilts) < 12.0, detail)
 
         # R3: signal loss -> offboard hold in place
         p_lost, _ = pose()
