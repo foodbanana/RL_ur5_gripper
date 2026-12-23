@@ -63,6 +63,16 @@ class TcpIncrementAction(ActionTerm):
 
     The filter's interventions are kept for the safety-filter penalty and monitoring: :attr:`cartesian_clip` [m] (step
     2) and :attr:`joint_lag` [rad] (goal minus command after the ramp).
+
+    Control-cycle gap, option (a) of the design (``stabilize``): the target is kept in a frame fixed at the base's rest
+    pose (the world as the base measurement sees it) instead of the base frame. Each policy step the increment is
+    applied to the target re-expressed in the current base frame (the policy's action stays a base-frame increment),
+    and each physics step the target position and orientation are re-expressed with the latest base pose and the IK
+    takes one more iteration from the last goal, so the TCP holds still in the world between policy steps instead of
+    moving with the base; the goal's change goes to the ramp as velocity feedforward. Base pose: the true pose,
+    ``stabilize_delay`` old (mocap / AHRS latency). Per env, as the base measurement's input level
+    (``stabilize_mode_term``): L1 (motion capture) uses the full pose, L2 (IMU / AHRS) only the tilt (roll, pitch from
+    gravity), so heave, sway, surge and yaw still carry the TCP. Without that term every env is L1.
     """
 
     cfg: TcpIncrementActionCfg
@@ -108,6 +118,18 @@ class TcpIncrementAction(ActionTerm):
             self._drone_body = self._drone.body_names.index(cfg.drone_body_name)
             self._hubs = torch.tensor(cfg.prop_hubs, device=dev)
         self._base_body = self._asset.body_names.index(cfg.base_link)
+        # control-cycle gap (a): rest pose (the managers are built after the first reset, platform at rest), delayed
+        # base poses, targets in the rest frame
+        if cfg.stabilize:
+            pos, q = self.base_pose_w()
+            self._p_rest = pos.clone()
+            self._q_rest = math_utils.yaw_quat(q).clone()
+            self._delay_steps = max(0, round(cfg.stabilize_delay / self._dt))
+            rest = torch.cat([pos, q], dim=-1)
+            self._pose_buf = rest[:, None].repeat(1, self._delay_steps + 1, 1)
+            self.pos_target_s = torch.zeros(n, 3, device=dev)
+            self.rot_target_s = torch.eye(3, device=dev).repeat(n, 1, 1)
+            self._l2_term = None
 
     def _per_joint(self, value) -> torch.Tensor:
         if isinstance(value, (int, float)):
@@ -165,12 +187,45 @@ class TcpIncrementAction(ActionTerm):
         rel = hubs_w - bpos[:, None]
         return math_utils.quat_apply_inverse(bquat[:, None].expand(-1, h, -1), rel)
 
+    # -- control-cycle gap (a) --
+    def _l2_flags(self) -> torch.Tensor | None:
+        """Per-env L2 flag of the base measurement term (None: no such term, every env L1)."""
+        if self._l2_term is None:
+            om = getattr(self._env, "observation_manager", None)
+            if om is None:
+                return None
+            names = om.active_terms.get("policy", [])
+            name = self.cfg.stabilize_mode_term
+            self._l2_term = om._group_obs_term_cfgs["policy"][names.index(name)].func if name in names else False
+        return self._l2_term.l2 if self._l2_term is not False else None
+
+    def _base_in_rest(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Delayed measured base pose in the rest frame: translation (N, 3) and rotation (N, 3, 3); L2 envs keep only
+        the tilt."""
+        pose = self._pose_buf[:, 0]
+        q_rel = math_utils.quat_mul(math_utils.quat_conjugate(self._q_rest), pose[:, 3:7])
+        t = math_utils.quat_apply_inverse(self._q_rest, pose[:, :3] - self._p_rest)
+        l2 = self._l2_flags()
+        if l2 is not None:
+            roll, pitch, _ = math_utils.euler_xyz_from_quat(q_rel)
+            q_tilt = math_utils.quat_from_euler_xyz(roll, pitch, torch.zeros_like(roll))
+            q_rel = torch.where(l2[:, None], q_tilt, q_rel)
+            t = torch.where(l2[:, None], 0.0, t)
+        return t, math_utils.matrix_from_quat(q_rel)
+
     # -- policy step --
     def process_actions(self, actions: torch.Tensor):
         cfg = self.cfg
         self._raw[:] = actions
         a = actions.clamp(-1.0, 1.0)
         self._processed[:] = a
+        if cfg.stabilize:  # the held target as the base sees it now
+            t, rot = self._base_in_rest()
+            rot_t = rot.transpose(1, 2)
+            self.pos_target = (rot_t @ (self.pos_target_s - t)[..., None])[..., 0]
+            rot_tgt = rot_t @ self.rot_target_s
+        else:
+            rot_tgt = self.rot_target
         req = self.pos_target + a * cfg.max_step
         p = torch.maximum(torch.minimum(req, self._ws_hi), self._ws_lo)
         if self._drone is not None:
@@ -188,10 +243,12 @@ class TcpIncrementAction(ActionTerm):
         self.prev_exec_action = self.exec_action
         self.exec_action = (p - self.pos_target) / cfg.max_step
         self.pos_target = p
+        if cfg.stabilize:
+            self.pos_target_s = (rot @ p[..., None])[..., 0] + t
         q, ep, _ = self.kin.ik(
             self.q_cmd,
             p,
-            self.rot_target,
+            rot_tgt,
             iterations=cfg.ik_iterations,
             damping=cfg.ik_damping,
             rot_weight=cfg.ik_rot_weight,
@@ -203,11 +260,34 @@ class TcpIncrementAction(ActionTerm):
 
     # -- physics step: joint ramp --
     def apply_actions(self):
+        cfg = self.cfg
+        v_ff = 0.0
+        if cfg.stabilize:  # re-express the held target with the latest (delayed) base pose
+            pose = self._asset.data.body_link_pose_w.torch[:, self._base_body]
+            self._pose_buf = torch.cat([self._pose_buf[:, 1:], pose[:, None]], dim=1)
+            t, rot = self._base_in_rest()
+            rot_t = rot.transpose(1, 2)
+            p = (rot_t @ (self.pos_target_s - t)[..., None])[..., 0]
+            self.pos_target = torch.maximum(torch.minimum(p, self._ws_hi), self._ws_lo)
+            q, _, _ = self.kin.ik(
+                self.q_goal,
+                self.pos_target,
+                rot_t @ self.rot_target_s,
+                iterations=cfg.stabilize_ik_iterations,
+                damping=cfg.ik_damping,
+                rot_weight=cfg.ik_rot_weight,
+                lower=self._lower,
+                upper=self._upper,
+            )
+            v_ff = (q - self.q_goal) / self._dt
+            self.q_goal = q
         dq = self.q_goal - self.q_cmd
         v_des = dq / self._step_dt
         v_stop = torch.sqrt(2.0 * self._a_max * dq.abs())  # still able to stop at the goal
         v_lim = torch.minimum(self._v_max.expand_as(dq), v_stop)
         v_des = torch.maximum(torch.minimum(v_des, v_lim), -v_lim)
+        if cfg.stabilize:
+            v_des = torch.maximum(torch.minimum(v_des + v_ff, self._v_max), -self._v_max)
         dv = v_des - self.qd_cmd
         dv = torch.maximum(torch.minimum(dv, self._a_max * self._dt), -self._a_max * self._dt)
         self.qd_cmd = self.qd_cmd + dv
@@ -231,6 +311,11 @@ class TcpIncrementAction(ActionTerm):
         self.qd_cmd[ids] = 0.0
         self.pos_target[ids] = pos
         self.rot_target[ids] = rot
+        if self.cfg.stabilize:  # the reset puts the platform at rest: the rest frame is the base frame
+            self.pos_target_s[ids] = pos
+            self.rot_target_s[ids] = rot
+            rest = torch.cat([self._p_rest[ids], self._q_rest[ids]], dim=-1)
+            self._pose_buf[ids] = rest[:, None].expand(-1, self._pose_buf.shape[1], -1)
         self._raw[ids] = 0.0
         self._processed[ids] = 0.0
         self.cartesian_clip[ids] = 0.0
@@ -276,6 +361,14 @@ class TcpIncrementActionCfg(ActionTermCfg):
     """Propeller hub positions in the drone body frame [m]."""
     drone_name: str = "drone"
     drone_body_name: str = "body"
+    stabilize: bool = False
+    """Control-cycle gap option (a): hold the target still in the rest frame between policy steps (class docstring)."""
+    stabilize_delay: float = 0.0167
+    """Age of the base pose the stabilization uses [s] (mocap 5-25 ms, IMU 5-20 ms in the measurement models)."""
+    stabilize_ik_iterations: int = 1
+    """IK iterations per physics step, from the last goal."""
+    stabilize_mode_term: str = "base"
+    """Policy observation term with the per-env L1/L2 flag (``mdp.base_measurement``)."""
 
 
 class StewartV2Motion(ActionTerm):

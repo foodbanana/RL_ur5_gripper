@@ -52,6 +52,7 @@ PARKED = (0.55, 1.3, 0.75)
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--num_envs", type=int, default=8)
+parser.add_argument("--task", default=TASK, help="v2 task variant (e.g. DroneGraspRl-V2-Grasp-RB10-Stab)")
 add_launcher_args(parser)
 args_cli, hydra_args = setup_preset_cli(parser, sys.argv[1:])
 sys.argv = [sys.argv[0]] + hydra_args
@@ -66,7 +67,7 @@ def main():
     from drone_grasp_rl.tasks.grasp_v2.kinematics import rotation_error
 
     torch.manual_seed(0)
-    env_cfg, _ = resolve_task_config(TASK, "")
+    env_cfg, _ = resolve_task_config(args_cli.task, "")
     env_cfg.scene.num_envs = args_cli.num_envs
     env_cfg.episode_length_s = 60.0  # no time-outs during the checks
     env_cfg.curriculum.level.params["fixed_level"] = 0  # platform still, hover without drift or gusts
@@ -79,7 +80,7 @@ def main():
     results = []
 
     with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
-        env = gym.make(TASK, cfg=env_cfg).unwrapped
+        env = gym.make(args_cli.task, cfg=env_cfg).unwrapped
         cleanup.callback(env.close)
         dev, n = env.device, env.num_envs
         robot = env.scene["robot"]
@@ -181,6 +182,11 @@ def main():
         base.set_level(all_ids, mdp.MAX_LEVEL)
         _, acc_bound = base.motion.peak()
         p0, _ = arm.tcp_pose_b()
+        p0_w, _ = judge.tcp_pose_w()
+        stab = arm.cfg.stabilize
+        l2 = arm._l2_flags() if stab else None
+        l2 = torch.zeros(n, dtype=torch.bool, device=dev) if l2 is None else l2.clone()
+        world = torch.zeros(n, device=dev)
         drift = 0.0
         plate = 0.0
         tilt = 0.0
@@ -188,14 +194,21 @@ def main():
         for _ in range(180):
             act()
             drift = max(drift, float((arm.tcp_pose_b()[0] - p0).norm(dim=-1).max()))
+            world = torch.maximum(world, (judge.tcp_pose_w()[0] - p0_w).norm(dim=-1))
             plate = max(plate, float(base.command[:, :3].norm(dim=-1).max()))
             tilt = max(tilt, math.degrees(float(base.command[:, 3:5].abs().max())))
             tr = torch.maximum(tr, torque_ratio())
+        w1 = float(world[~l2].max()) if bool((~l2).any()) else float("nan")
+        w2 = float(world[l2].max()) if bool(l2.any()) else float("nan")
+        # without (a) the TCP rides with the base (still in link0); with (a) the L1 envs hold it still in the world
+        held = w1 < 0.03 if stab else drift < 2e-3
         results.append(
             (
                 "base",
-                drift < 2e-3 and bool((tr < 0.95).all()),
-                f"C3: TCP drift in link0 {drift * 1000:.3f} mm, plate offset up to {plate * 100:.1f} cm, tilt up to "
+                held and bool((tr < 0.95).all()),
+                f"C3{' with (a)' if stab else ''}: TCP drift in link0 {drift * 1000:.3f} mm, largest TCP move in the "
+                f"world L1 {w1 * 100:.1f} cm / L2 {w2 * 100:.1f} cm ({int((~l2).sum())}/{int(l2.sum())} envs), "
+                f"plate offset up to {plate * 100:.1f} cm, tilt up to "
                 f"{tilt:.1f} deg, heave acceleration bound up to {float(acc_bound[:, 2].max()):.1f} m/s^2, "
                 f"torque/max {fmt_tr(tr)}",
             )

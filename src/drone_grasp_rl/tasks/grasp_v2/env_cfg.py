@@ -405,3 +405,13 @@ class GraspV2TrueObsEnvCfg(GraspV2EnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.curriculum.marker = None  # no drone estimate to log
+
+
+@configclass
+class GraspV2StabEnvCfg(GraspV2EnvCfg):
+    """The v2 env with the control-cycle gap option (a): the arm's target held still in the rest frame between policy
+    steps (``TcpIncrementActionCfg.stabilize``; L1 envs full pose, L2 envs tilt only)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.actions.arm_action.stabilize = True
