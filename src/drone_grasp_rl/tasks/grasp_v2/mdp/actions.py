@@ -1,0 +1,357 @@
+# Copyright (c) 2022-2026, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""v2 arm action (TCP position increment -> IK -> safety filter) and the v2 Stewart base motion.
+
+Design: ``docs/pipeline_block_diagram/v2/v2_structure_design.tex`` (teacher plan, "2. 행동과 닫기"): the policy gives a
+TCP position increment in the arm base frame; below it a fixed IK and a safety filter at the physics rate (the real
+robot runs it at 125 Hz) turn it into joint targets for the arm's position drives.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import MISSING
+from typing import TYPE_CHECKING
+
+import torch
+
+import isaaclab.utils.math as math_utils
+from isaaclab.managers import ActionTerm, ActionTermCfg
+from isaaclab.utils import configclass
+
+from drone_grasp_rl.assets import stewart as st
+from drone_grasp_rl.assets import stewart_v2 as sv
+
+from ..kinematics import SerialArmKinematics
+
+if TYPE_CHECKING:
+    from isaaclab.assets import Articulation
+    from isaaclab.envs import ManagerBasedEnv
+
+
+def _ids(env_ids, n: int, device) -> torch.Tensor:
+    if env_ids is None or isinstance(env_ids, slice):
+        return torch.arange(n, device=device)[env_ids if isinstance(env_ids, slice) else slice(None)]
+    return torch.as_tensor(env_ids, device=device, dtype=torch.long)
+
+
+class TcpIncrementAction(ActionTerm):
+    """TCP position increment in the arm base frame -> IK -> safety filter -> arm joint position + velocity targets.
+
+    Policy step (``process_actions``):
+
+    1. requested target ``p_req = p_tgt + clip(a, -1, 1) * max_step`` (``p_tgt`` accumulates; the orientation target
+       stays the reset TCP orientation, gripper up)
+    2. Cartesian safety: clip to the workspace box, push out of the propeller keep-out spheres (drone pose estimate),
+       keep within ``leash`` of the measured TCP (no wind-up when the arm is blocked)
+    3. IK (``kinematics.SerialArmKinematics``, damped least squares from the current joint command, so the arm stays on
+       its IK branch) -> joint goal, clipped to the soft joint limits
+
+    Physics step (``apply_actions``), the safety filter's joint part, like the real ``move_servo_j`` ramp: the joint
+    command moves toward the goal with a speed that would reach it within one policy step, limited per joint to
+    ``joint_vel_limit`` and to a speed it can still stop from (``joint_acc_limit``), and accelerates by at most
+    ``joint_acc_limit``. Position and velocity targets go to the drives (the velocity as feedforward: without it the
+    stiff drives lag by damping x speed / stiffness).
+
+    The filter's interventions are kept for the safety-filter penalty and monitoring: :attr:`cartesian_clip` [m] (step
+    2) and :attr:`joint_lag` [rad] (goal minus command after the ramp).
+    """
+
+    cfg: TcpIncrementActionCfg
+    _asset: Articulation
+
+    def __init__(self, cfg: TcpIncrementActionCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        n, dev = self.num_envs, self.device
+        self._joint_ids, _ = self._asset.find_joints(cfg.joint_names, preserve_order=True)
+        self._joint_ids_t = torch.tensor(self._joint_ids, device=dev, dtype=torch.long)
+        self.kin = SerialArmKinematics(cfg.urdf_path, cfg.base_link, cfg.tip_link, list(cfg.joint_names), device=dev)
+        j = self.kin.num_joints
+        lower = self.kin.lower + cfg.joint_limit_margin
+        upper = self.kin.upper - cfg.joint_limit_margin
+        for name, (lo, hi) in (cfg.joint_ranges or {}).items():
+            i = cfg.joint_names.index(name)
+            lower[i], upper[i] = max(float(lower[i]), lo), min(float(upper[i]), hi)
+        self._lower, self._upper = lower, upper
+        self._v_max = self._per_joint(cfg.joint_vel_limit)
+        self._a_max = self._per_joint(cfg.joint_acc_limit)
+        self._ws_lo = torch.tensor(cfg.workspace_lower, device=dev)
+        self._ws_hi = torch.tensor(cfg.workspace_upper, device=dev)
+        self._dt = env.physics_dt
+        self._step_dt = env.step_dt
+        self._raw = torch.zeros(n, self.action_dim, device=dev)
+        self._processed = torch.zeros(n, self.action_dim, device=dev)
+        self.pos_target = torch.zeros(n, 3, device=dev)
+        """TCP position target in the base frame after the Cartesian safety [m], (N, 3)."""
+        self.rot_target = torch.eye(3, device=dev).repeat(n, 1, 1)
+        self.q_goal = torch.zeros(n, j, device=dev)
+        self.q_cmd = torch.zeros(n, j, device=dev)
+        self.qd_cmd = torch.zeros(n, j, device=dev)
+        self.cartesian_clip = torch.zeros(n, device=dev)
+        self.joint_lag = torch.zeros(n, device=dev)
+        self.ik_error = torch.zeros(n, device=dev)
+        # propeller keep-out: hub positions in the drone body frame
+        self._drone = None
+        if cfg.prop_keepout_radius > 0.0:
+            self._drone = env.scene[cfg.drone_name]
+            self._drone_body = self._drone.body_names.index(cfg.drone_body_name)
+            self._hubs = torch.tensor(cfg.prop_hubs, device=dev)
+        self._base_body = self._asset.body_names.index(cfg.base_link)
+
+    def _per_joint(self, value) -> torch.Tensor:
+        if isinstance(value, (int, float)):
+            return torch.full((self.kin.num_joints,), float(value), device=self.device)
+        return torch.tensor([float(value[n]) for n in self.cfg.joint_names], device=self.device)
+
+    # -- action term interface --
+    @property
+    def action_dim(self) -> int:
+        return 3
+
+    @property
+    def raw_actions(self) -> torch.Tensor:
+        return self._raw
+
+    @property
+    def processed_actions(self) -> torch.Tensor:
+        return self._processed
+
+    # -- frames --
+    def joint_pos(self) -> torch.Tensor:
+        return self._asset.data.joint_pos.torch[:, self._joint_ids_t]
+
+    def drive_torque(self) -> torch.Tensor:
+        """Arm drive torque after the last physics step [N·m], (N, J): stiffness x (command - position) + damping x
+        (velocity command - velocity) with the state after the step, clipped to the effort limits.
+
+        The implicit drive acts on the end-of-step state; the asset's ``applied_torque`` compares the new target with
+        the state before the step and so counts one physics step of the commanded motion as error (with the RB10
+        gains and 0.8 rad/s, about 450 N·m at the elbow while the real tracking error is 0.03 deg).
+        """
+        ids = self._joint_ids_t
+        d = self._asset.data
+        tau = d.joint_stiffness.torch[:, ids] * (self.q_cmd - d.joint_pos.torch[:, ids]) + d.joint_damping.torch[
+            :, ids
+        ] * (self.qd_cmd - d.joint_vel.torch[:, ids])
+        lim = d.joint_effort_limits.torch[:, ids]
+        return torch.maximum(torch.minimum(tau, lim), -lim)
+
+    def tcp_pose_b(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Measured TCP position (N, 3) and rotation (N, 3, 3) in the base frame (FK of the measured joints)."""
+        return self.kin.fk(self.joint_pos())
+
+    def base_pose_w(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Arm base (``base_link``) position (N, 3) and orientation (N, 4, xyzw) in the world."""
+        pose = self._asset.data.body_link_pose_w.torch[:, self._base_body]
+        return pose[:, :3], pose[:, 3:7]
+
+    def _prop_hubs_b(self) -> torch.Tensor:
+        """Propeller hub positions (N, H, 3) in the base frame."""
+        dpose = self._drone.data.body_link_pose_w.torch[:, self._drone_body]
+        bpos, bquat = self.base_pose_w()
+        h = self._hubs.shape[0]
+        hubs_w = dpose[:, None, :3] + math_utils.quat_apply(dpose[:, None, 3:7].expand(-1, h, -1), self._hubs[None])
+        rel = hubs_w - bpos[:, None]
+        return math_utils.quat_apply_inverse(bquat[:, None].expand(-1, h, -1), rel)
+
+    # -- policy step --
+    def process_actions(self, actions: torch.Tensor):
+        cfg = self.cfg
+        self._raw[:] = actions
+        a = actions.clamp(-1.0, 1.0)
+        self._processed[:] = a
+        req = self.pos_target + a * cfg.max_step
+        p = torch.maximum(torch.minimum(req, self._ws_hi), self._ws_lo)
+        if self._drone is not None:
+            hubs = self._prop_hubs_b()  # (N, H, 3)
+            for k in range(hubs.shape[1]):
+                d = p - hubs[:, k]
+                dist = d.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+                inside = dist < cfg.prop_keepout_radius
+                p = torch.where(inside, hubs[:, k] + d / dist * cfg.prop_keepout_radius, p)
+        tcp, _ = self.tcp_pose_b()
+        off = p - tcp
+        dist = off.norm(dim=-1, keepdim=True).clamp(min=1e-9)
+        p = tcp + off * (cfg.leash / dist).clamp(max=1.0)
+        self.cartesian_clip = (req - p).norm(dim=-1)
+        self.pos_target = p
+        q, ep, _ = self.kin.ik(
+            self.q_cmd,
+            p,
+            self.rot_target,
+            iterations=cfg.ik_iterations,
+            damping=cfg.ik_damping,
+            rot_weight=cfg.ik_rot_weight,
+            lower=self._lower,
+            upper=self._upper,
+        )
+        self.q_goal = q
+        self.ik_error = ep
+
+    # -- physics step: joint ramp --
+    def apply_actions(self):
+        dq = self.q_goal - self.q_cmd
+        v_des = dq / self._step_dt
+        v_stop = torch.sqrt(2.0 * self._a_max * dq.abs())  # still able to stop at the goal
+        v_lim = torch.minimum(self._v_max.expand_as(dq), v_stop)
+        v_des = torch.maximum(torch.minimum(v_des, v_lim), -v_lim)
+        dv = v_des - self.qd_cmd
+        dv = torch.maximum(torch.minimum(dv, self._a_max * self._dt), -self._a_max * self._dt)
+        self.qd_cmd = self.qd_cmd + dv
+        q_new = self.q_cmd + self.qd_cmd * self._dt
+        q_cl = torch.maximum(torch.minimum(q_new, self._upper), self._lower)
+        self.qd_cmd = torch.where(q_cl != q_new, torch.zeros_like(self.qd_cmd), self.qd_cmd)
+        self.q_cmd = q_cl
+        self.joint_lag = (self.q_goal - self.q_cmd).abs().max(dim=-1).values
+        self._asset.set_joint_position_target_index(target=self.q_cmd, joint_ids=self._joint_ids)
+        self._asset.set_joint_velocity_target_index(target=self.qd_cmd, joint_ids=self._joint_ids)
+
+    def reset(self, env_ids: Sequence[int] | slice | None = None) -> None:
+        ids = _ids(env_ids, self.num_envs, self.device)
+        if ids.numel() == 0:
+            return
+        # the reset events wrote the joint state; start everything at the measured pose (the default start pose)
+        q = self._asset.data.default_joint_pos.torch[ids][:, self._joint_ids_t]
+        pos, rot = self.kin.fk(q)
+        self.q_cmd[ids] = q
+        self.q_goal[ids] = q
+        self.qd_cmd[ids] = 0.0
+        self.pos_target[ids] = pos
+        self.rot_target[ids] = rot
+        self._raw[ids] = 0.0
+        self._processed[ids] = 0.0
+        self.cartesian_clip[ids] = 0.0
+        self.joint_lag[ids] = 0.0
+        self.ik_error[ids] = 0.0
+
+
+@configclass
+class TcpIncrementActionCfg(ActionTermCfg):
+    """Configuration of :class:`TcpIncrementAction`."""
+
+    class_type: type = TcpIncrementAction
+
+    joint_names: list[str] = MISSING
+    """Arm joints in the IK's column order."""
+    urdf_path: str = MISSING
+    """URDF with the arm chain (the wrist assembly URDF: its tip link is the gripper TCP)."""
+    base_link: str = MISSING
+    tip_link: str = MISSING
+    max_step: float = 0.015
+    """Largest TCP move per policy step [m] (0.45 m/s at 30 Hz)."""
+    workspace_lower: tuple[float, float, float] = (0.30, -0.45, 0.40)
+    workspace_upper: tuple[float, float, float] = (0.90, 0.45, 1.00)
+    """TCP target box in the base frame [m]."""
+    leash: float = 0.05
+    """Largest distance of the TCP target from the measured TCP [m]."""
+    joint_vel_limit: float | dict[str, float] = 1.5
+    """Joint command speed limit [rad/s] (scalar or per joint). The RB10 allows 3.14 rad/s."""
+    joint_acc_limit: float | dict[str, float] = 6.0
+    """Joint command acceleration limit [rad/s^2] (scalar or per joint)."""
+    joint_limit_margin: float = 0.05
+    """Soft limit inside the URDF limits [rad]."""
+    joint_ranges: dict[str, tuple[float, float]] | None = None
+    """Extra per-joint soft ranges [rad] (intersected with the URDF limits)."""
+    ik_iterations: int = 3
+    ik_damping: float = 0.05
+    ik_rot_weight: float = 0.3
+    prop_keepout_radius: float = 0.0
+    """Radius of the keep-out sphere around each propeller hub [m]; 0 turns it off."""
+    prop_hubs: list[tuple[float, float, float]] = ()
+    """Propeller hub positions in the drone body frame [m]."""
+    drone_name: str = "drone"
+    drone_body_name: str = "body"
+
+
+class StewartV2Motion(ActionTerm):
+    """v2 Stewart platform motion, no policy input: a pose command per physics step -> platform drives.
+
+    Versions: ``sim`` (six servo joints, position + velocity targets, ``stewart_v2.sim_joint_targets``), ``stable``
+    (the sim platform held at zero) and ``real`` (leg actuators, ``stewart_v2.real_leg_targets``). The pose comes
+    from the v1 motion generators (``assets/stewart.py``: per-axis sines with random frequency scale and phase per
+    reset, presets ``static`` / ``small`` / ``mid`` / ``big``); ``amplitude_scale`` (curriculum) multiplies it.
+    :meth:`command_at` gives the command ``h`` s ahead (the predictor's oracle future).
+    """
+
+    cfg: StewartV2MotionCfg
+    _asset: Articulation
+
+    def __init__(self, cfg: StewartV2MotionCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        n, dev = self.num_envs, self.device
+        self._dt = env.physics_dt
+        names = sv.SIM_JOINTS if cfg.version != "real" else [f"leg_{i}" for i in range(6)]
+        self._drive_ids, _ = self._asset.find_joints(names, preserve_order=True)
+        self.preset_names = list(cfg.preset_weights)
+        w = torch.tensor([cfg.preset_weights[k] for k in self.preset_names], device=dev, dtype=torch.float32)
+        self._preset_probs = w / w.sum()
+        self._preset_scale = torch.tensor([st.MOTION_PRESETS[k] for k in self.preset_names], device=dev)
+        self.preset_index = torch.zeros(n, dtype=torch.long, device=dev)
+        self.motion = st.SineMotion(n, dev, ramp_time=cfg.ramp_time)
+        self.amplitude_scale = cfg.amplitude_scale
+        self.time = torch.zeros(n, device=dev)
+        self.command = torch.zeros(n, 6, device=dev)
+        self.command_vel = torch.zeros(n, 6, device=dev)
+        self._raw = torch.zeros(n, 0, device=dev)
+
+    @property
+    def action_dim(self) -> int:
+        return 0
+
+    @property
+    def raw_actions(self) -> torch.Tensor:
+        return self._raw
+
+    @property
+    def processed_actions(self) -> torch.Tensor:
+        return self._raw
+
+    def process_actions(self, actions: torch.Tensor):
+        pass
+
+    def command_at(self, h: float | torch.Tensor = 0.0) -> torch.Tensor:
+        """Pose command (N, 6) = x, y, z [m], roll, pitch, yaw [rad] ``h`` s after now."""
+        if self.cfg.version == "stable":
+            return torch.zeros(self.num_envs, 6, device=self.device)
+        return self.motion.pose(self.time + h) * self.amplitude_scale
+
+    def apply_actions(self):
+        self.time += self._dt
+        self.command = self.command_at()
+        if self.cfg.version == "stable":
+            self.command_vel = torch.zeros_like(self.command)
+        else:
+            self.command_vel = self.motion.velocity(self.time) * self.amplitude_scale
+        if self.cfg.version == "real":
+            pos = sv.real_leg_targets(self.command)
+            vel = sv.real_leg_velocity_targets(self.command, self.command_vel)
+        else:
+            pos, vel = sv.sim_joint_targets(self.command, self.command_vel)
+        self._asset.set_joint_position_target_index(target=pos, joint_ids=self._drive_ids)
+        self._asset.set_joint_velocity_target_index(target=vel, joint_ids=self._drive_ids)
+
+    def reset(self, env_ids: Sequence[int] | slice | None = None) -> None:
+        ids = _ids(env_ids, self.num_envs, self.device)
+        if ids.numel() == 0:
+            return
+        preset = torch.multinomial(self._preset_probs, ids.numel(), replacement=True)
+        self.preset_index[ids] = preset
+        self.motion.reset(ids, self._preset_scale[preset])
+        self.time[ids] = 0.0
+
+
+@configclass
+class StewartV2MotionCfg(ActionTermCfg):
+    """Configuration of :class:`StewartV2Motion`."""
+
+    class_type: type = StewartV2Motion
+
+    version: str = "sim"
+    """``stable``, ``sim`` or ``real`` (must match the robot cfg's Stewart version)."""
+    preset_weights: dict[str, float] = {"mid": 1.0}
+    amplitude_scale: float = 1.0
+    ramp_time: float = st.RAMP_TIME
+    """[s] the motion ramps in from zero after each reset."""

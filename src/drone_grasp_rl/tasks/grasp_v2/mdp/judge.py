@@ -1,0 +1,215 @@
+# Copyright (c) 2022-2026, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""v2 grasp judge from the gripper angle (no force or contact sensor), the same signal as on the real gripper.
+
+Design (v2 tex, "한 에피소드의 흐름" steps 5-7 and the teacher plan's success definition):
+
+- grasp confirmed: after the close command the fingers stop (angle speed below ``stall_speed``) inside the angle range
+  of a grip on the drone's grasp section and stay so for ``confirm_time`` (N) s; fully closed means it missed. The
+  stop matters: the closing fingers pass through the whole range at the profile speed (0.52 rad/s) on an empty close
+- then the drone's motors stop (sim: thrust cut; ``was_killed`` is read by the drone controller) and the grasp is held:
+  for ``hold_time`` (T_hold) s the drone's grasp point may move at most ``slip_limit`` (delta) in the gripper frame
+- success at the end of the hold; failure on a miss, a closing timeout, a slip or the angle leaving the range
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import torch
+
+import isaaclab.utils.math as math_utils
+from isaaclab.managers import ManagerTermBase, SceneEntityCfg
+
+if TYPE_CHECKING:
+    from isaaclab.assets import Articulation
+    from isaaclab.envs import ManagerBasedRLEnv
+    from isaaclab.managers import TerminationTermCfg
+
+APPROACH, CLOSING, HOLDING, SUCCESS, FAILED = 0, 1, 2, 3, 4
+"""Judge phases."""
+FAIL_NONE, FAIL_MISSED, FAIL_TIMEOUT, FAIL_SLIP, FAIL_OPENED = 0, 1, 2, 3, 4
+"""Failure reasons: fully closed (missed), no grip within the closing timeout, slipped during the hold, angle left the
+grip range during the hold."""
+
+
+def get_judge(env: ManagerBasedRLEnv, term_name: str = "grasp_success") -> grasp_judge:
+    return env.termination_manager.get_term_cfg(term_name).func
+
+
+class grasp_judge(ManagerTermBase):
+    """Termination term (success) holding the grasp state machine; the failure term and the rewards read its state.
+
+    It must be the first termination term: the others and the rewards of the same step read what it computed.
+
+    Params:
+        gripper_joint: Leader joint of the gripper.
+        angle_range: (low, high) gripper angle of a grip on the drone [rad].
+        empty_angle: At or above this angle the gripper closed on nothing [rad].
+        confirm_time: N [s] the fingers must stay stopped in range.
+        stall_speed: Below this angle speed the fingers count as stopped [rad/s].
+        hold_time: T_hold [s] after the confirmation.
+        slip_limit: delta [m], largest grasp-point motion in the gripper frame during the hold.
+        close_timeout: [s] from the close command to the confirmation.
+        gripper_body: Body the TCP offset is given in.
+        tcp_offset: TCP position in ``gripper_body`` [m].
+        grasp_offset: Grasp point in the drone body frame [m].
+        gripper_action: Name of the gripper action term (its ``closing`` flag is the close command).
+    """
+
+    def __init__(self, cfg: TerminationTermCfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        n, dev = env.num_envs, env.device
+        p = cfg.params
+        robot: Articulation = env.scene[p.get("robot_cfg", SceneEntityCfg("robot")).name]
+        drone: Articulation = env.scene[p.get("drone_cfg", SceneEntityCfg("drone")).name]
+        self._robot, self._drone = robot, drone
+        self._grip = robot.joint_names.index(p["gripper_joint"])
+        self._gbody = robot.body_names.index(p["gripper_body"])
+        self._dbody = drone.body_names.index(p.get("drone_body", "body"))
+        self._tcp_off = torch.tensor(p["tcp_offset"], device=dev)
+        self._grasp_off = torch.tensor(p.get("grasp_offset", (0.0, 0.0, 0.0)), device=dev)
+        self.phase = torch.full((n,), APPROACH, dtype=torch.long, device=dev)
+        self.fail_reason = torch.zeros(n, dtype=torch.long, device=dev)
+        self.t_close = torch.zeros(n, device=dev)
+        self.in_range_time = torch.zeros(n, device=dev)
+        self.t_confirm = torch.zeros(n, device=dev)
+        self.grasp_rel0 = torch.zeros(n, 3, device=dev)
+        self.slip = torch.zeros(n, device=dev)
+        self.close_error = torch.zeros(n, device=dev)
+        """Grasp-point distance from the TCP when the closing ended (confirmation or failure) [m]."""
+        self.closing_ended = torch.zeros(n, dtype=torch.bool, device=dev)
+        """The closing ended at this step (confirmed or failed): the one-time grasp-quality reward reads it."""
+        self.success_now = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.failed_now = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.time = torch.zeros(n, device=dev)
+        self.prev_angle = torch.zeros(n, device=dev)
+        self.confirm_angle = torch.zeros(n, device=dev)
+        """Gripper angle at the confirmation [rad]."""
+        # outcome of each env's last finished episode, kept through the reset (checks, logging)
+        self.last_phase = torch.zeros(n, dtype=torch.long, device=dev)
+        self.last_fail_reason = torch.zeros(n, dtype=torch.long, device=dev)
+        self.last_confirm_angle = torch.zeros(n, device=dev)
+        self.last_slip = torch.zeros(n, device=dev)
+        self.episodes_done = torch.zeros(n, dtype=torch.long, device=dev)
+
+    # -- state read by other terms --
+    @property
+    def was_killed(self) -> torch.Tensor:
+        """The drone's motors are stopped (grasp confirmed): read by the drone controller."""
+        return self.phase >= HOLDING
+
+    def gripper_angle(self) -> torch.Tensor:
+        return self._robot.data.joint_pos.torch[:, self._grip]
+
+    def tcp_pose_w(self) -> tuple[torch.Tensor, torch.Tensor]:
+        pose = self._robot.data.body_link_pose_w.torch[:, self._gbody]
+        q = pose[:, 3:7]
+        return pose[:, :3] + math_utils.quat_apply(q, self._tcp_off.expand(q.shape[0], 3)), q
+
+    def grasp_point_w(self) -> torch.Tensor:
+        pose = self._drone.data.body_link_pose_w.torch[:, self._dbody]
+        q = pose[:, 3:7]
+        return pose[:, :3] + math_utils.quat_apply(q, self._grasp_off.expand(q.shape[0], 3))
+
+    def grasp_in_tcp(self) -> torch.Tensor:
+        """Grasp point in the TCP frame (gripper base orientation) [m], (N, 3)."""
+        tcp, q = self.tcp_pose_w()
+        return math_utils.quat_apply_inverse(q, self.grasp_point_w() - tcp)
+
+    def reset(self, env_ids=None):
+        if env_ids is None:
+            env_ids = slice(None)
+        self.last_phase[env_ids] = self.phase[env_ids]
+        self.last_fail_reason[env_ids] = self.fail_reason[env_ids]
+        self.last_confirm_angle[env_ids] = self.confirm_angle[env_ids]
+        self.last_slip[env_ids] = self.slip[env_ids]
+        self.episodes_done[env_ids] += 1
+        self.confirm_angle[env_ids] = 0.0
+        self.prev_angle[env_ids] = self.gripper_angle()[env_ids]
+        self.phase[env_ids] = APPROACH
+        self.fail_reason[env_ids] = FAIL_NONE
+        self.t_close[env_ids] = 0.0
+        self.in_range_time[env_ids] = 0.0
+        self.t_confirm[env_ids] = 0.0
+        self.grasp_rel0[env_ids] = 0.0
+        self.slip[env_ids] = 0.0
+        self.close_error[env_ids] = 0.0
+        self.closing_ended[env_ids] = False
+        self.success_now[env_ids] = False
+        self.failed_now[env_ids] = False
+        self.time[env_ids] = 0.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRLEnv,
+        gripper_joint: str,
+        angle_range: tuple[float, float],
+        empty_angle: float,
+        confirm_time: float,
+        stall_speed: float,
+        hold_time: float,
+        slip_limit: float,
+        close_timeout: float,
+        gripper_body: str,
+        tcp_offset: tuple[float, float, float],
+        grasp_offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        gripper_action: str = "gripper_action",
+        drone_body: str = "body",
+        robot_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+        drone_cfg: SceneEntityCfg = SceneEntityCfg("drone"),
+    ) -> torch.Tensor:
+        dt = env.step_dt
+        self.time += dt
+        closing = env.action_manager.get_term(gripper_action).closing
+        angle = self.gripper_angle()
+        speed = (angle - self.prev_angle).abs() / dt
+        self.prev_angle = angle.clone()
+        rel = self.grasp_in_tcp()
+
+        start = (self.phase == APPROACH) & closing
+        self.phase[start] = CLOSING
+        self.t_close[start] = self.time[start]
+        self.in_range_time[start] = 0.0
+
+        in_range = (angle >= angle_range[0]) & (angle <= angle_range[1])
+        is_closing = self.phase == CLOSING
+        stopped_in_range = in_range & (speed < stall_speed)
+        self.in_range_time = torch.where(
+            is_closing & stopped_in_range, self.in_range_time + dt, torch.zeros_like(angle)
+        )
+        confirmed = is_closing & (self.in_range_time >= confirm_time)
+        missed = is_closing & (angle >= empty_angle)
+        timeout = is_closing & ~confirmed & ~missed & (self.time - self.t_close > close_timeout)
+        failed_close = (missed | timeout) & ~confirmed
+        self.closing_ended = confirmed | failed_close
+        self.close_error = torch.where(self.closing_ended, rel.norm(dim=-1), self.close_error)
+
+        self.phase[confirmed] = HOLDING
+        self.t_confirm[confirmed] = self.time[confirmed]
+        self.grasp_rel0[confirmed] = rel[confirmed]
+        self.confirm_angle[confirmed] = angle[confirmed]
+        self.fail_reason[missed] = FAIL_MISSED
+        self.fail_reason[timeout] = FAIL_TIMEOUT
+
+        holding = (self.phase == HOLDING) & ~confirmed
+        self.slip = torch.where(self.phase == HOLDING, (rel - self.grasp_rel0).norm(dim=-1), self.slip)
+        slipped = holding & (self.slip > slip_limit)
+        opened = holding & ~slipped & ~in_range
+        self.fail_reason[slipped] = FAIL_SLIP
+        self.fail_reason[opened] = FAIL_OPENED
+        held = holding & ~slipped & ~opened & (self.time - self.t_confirm >= hold_time)
+
+        self.failed_now = failed_close | slipped | opened
+        self.success_now = held
+        self.phase[self.failed_now] = FAILED
+        self.phase[held] = SUCCESS
+        return held
+
+
+def grasp_failed(env: ManagerBasedRLEnv, judge_term: str = "grasp_success") -> torch.Tensor:
+    """Termination: the judge failed the grasp at this step (missed, timeout, slip, opened)."""
+    return get_judge(env, judge_term).failed_now

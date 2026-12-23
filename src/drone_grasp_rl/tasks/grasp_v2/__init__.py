@@ -1,0 +1,15 @@
+# Copyright (c) 2022-2026, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""v2 drone grasp task: RB10-1300E on the v2 Stewart platform grasps a hovering SPRY+ from below."""
+
+import gymnasium as gym
+
+gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={"env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2EnvCfg"},
+)

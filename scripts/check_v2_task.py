@@ -1,0 +1,263 @@
+"""Check the v2 grasp task (``DroneGraspRl-V2-Grasp-RB10``) with scripted actions before any training.
+
+Prints PASS/FAIL per check (INFO lines are not graded). Checks 1-4 park the drone 1.3 m to the side of the arm.
+
+1. kin      the IK's URDF kinematics matches the simulated arm: TCP from FK of the measured joints vs the gripper
+            body + TCP offset in ``link0`` (< 1 mm, < 0.1 deg)
+2. hold     zero actions, platform still, 2 s: TCP drift < 1 mm, arm drive torque below 95 % of the official maximum
+3. step     full-scale TCP increments along +-x, +-y, +-z (0.5 s each, then 0.5 s zero): the TCP follows the target
+            (largest lag < 3 cm, settles < 2 mm), joint speed within the filter limit, arm drive torque below 95 % of
+            the maximum
+4. base     platform ``mid`` motion at half amplitude, zero actions, 6 s: TCP drift in ``link0`` < 2 mm, arm torque
+            within the maximum
+5. grasp    scripted expert (drone hovering still in the grasp region, platform still): TCP 8 cm below the grasp
+            point, up to it, close, keep tracking. The judge must confirm and hold in every env; prints the gripper
+            angle at the confirmation (the range the judge needs) and the slip
+6. empty    closing with no drone between the fingers: the judge fails the grasp as missed (and does not confirm
+            while the fingers pass through the grip range)
+
+Usage (from the repository root):
+
+    uv run --extra isaacsim python scripts/check_v2_task.py physics=isaacsim_physx
+"""
+
+import argparse
+import contextlib
+import math
+import sys
+
+import gymnasium as gym
+import torch
+
+from isaaclab.app import add_launcher_args, launch_simulation
+
+import isaaclab_tasks  # noqa: F401
+from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
+
+import drone_grasp_rl.tasks  # noqa: F401
+
+TASK = "DroneGraspRl-V2-Grasp-RB10"
+PARKED = (0.55, 1.3, 0.75)
+"""Drone grasp point in ``link0`` during checks 1-4 [m]: beside the arm, out of its moves."""
+
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("--num_envs", type=int, default=8)
+add_launcher_args(parser)
+args_cli, hydra_args = setup_preset_cli(parser, sys.argv[1:])
+sys.argv = [sys.argv[0]] + hydra_args
+
+
+def main():
+    import isaaclab.utils.math as math_utils
+
+    from drone_grasp_rl.assets.arms import RB10_1300E_JOINT_NAMES, RB10_1300E_MAX_TORQUE
+    from drone_grasp_rl.tasks.grasp_v2 import mdp
+    from drone_grasp_rl.tasks.grasp_v2.env_cfg import GRASP_REGION
+    from drone_grasp_rl.tasks.grasp_v2.kinematics import rotation_error
+
+    torch.manual_seed(0)
+    env_cfg, _ = resolve_task_config(TASK, "")
+    env_cfg.scene.num_envs = args_cli.num_envs
+    env_cfg.episode_length_s = 60.0  # no time-outs during the checks
+    env_cfg.actions.base_motion.preset_weights = {"static": 1.0}
+    env_cfg.actions.drone_hover.preset_weights = {"static": 1.0}
+    env_cfg.actions.drone_hover.disturbance_std = 0.0
+    env_cfg.events.drone_mass = None
+    env_cfg.events.drone_com = None
+    env_cfg.events.reset_drone.params["lower"] = PARKED
+    env_cfg.events.reset_drone.params["upper"] = PARKED
+    results = []
+
+    with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
+        env = gym.make(TASK, cfg=env_cfg).unwrapped
+        cleanup.callback(env.close)
+        dev, n = env.device, env.num_envs
+        robot = env.scene["robot"]
+        arm = env.action_manager.get_term("arm_action")
+        base = env.action_manager.get_term("base_motion")
+        judge = mdp.get_judge(env)
+        a_ids = [robot.joint_names.index(j) for j in RB10_1300E_JOINT_NAMES]
+        tau_max = torch.tensor([RB10_1300E_MAX_TORQUE[j] for j in RB10_1300E_JOINT_NAMES], device=dev)
+        env.reset()
+
+        def act(arm_a=None, close=False):
+            a = torch.zeros(n, 4, device=dev)
+            if arm_a is not None:
+                a[:, :3] = arm_a
+            a[:, 3] = -1.0 if close else 1.0
+            env.step(a)
+
+        def torque_ratio():
+            """Largest |drive torque| / maximum per arm joint over the envs, (6,) (end-of-step estimate, see
+            ``TcpIncrementAction.drive_torque``)."""
+            return (arm.drive_torque().abs() / tau_max).max(dim=0).values
+
+        def fmt_tr(tr):
+            return " ".join(f"{j} {float(x):.2f}" for j, x in zip(RB10_1300E_JOINT_NAMES, tr, strict=True))
+
+        def to_tcp(points_w):
+            """(N, K, 3) world points -> TCP frame."""
+            tcp_w, q_w = judge.tcp_pose_w()
+            k = points_w.shape[1]
+            return math_utils.quat_apply_inverse(q_w[:, None].expand(-1, k, -1), points_w - tcp_w[:, None])
+
+        # 1. kin
+        for _ in range(30):
+            act()
+        p_fk, r_fk = arm.tcp_pose_b()
+        tcp_w, q_w = judge.tcp_pose_w()
+        bpos, bquat = arm.base_pose_w()
+        p_sim = math_utils.quat_apply_inverse(bquat, tcp_w - bpos)
+        r_sim = math_utils.matrix_from_quat(math_utils.quat_mul(math_utils.quat_conjugate(bquat), q_w))
+        ep = float((p_fk - p_sim).norm(dim=-1).max())
+        er = math.degrees(float(rotation_error(r_fk, r_sim).norm(dim=-1).max()))
+        results.append(("kin", ep < 1e-3 and er < 0.1, f"FK vs sim TCP {ep * 1000:.3f} mm {er:.3f} deg"))
+        fingers = [robot.body_names.index(b) for b in ("rh_p12_rn_l2", "rh_p12_rn_r2")]
+        fpos = to_tcp(robot.data.body_link_pose_w.torch[:, fingers, :3])[0]
+        results.append(
+            (
+                "INFO",
+                None,
+                f"TCP in link0 {[round(x, 4) for x in p_fk[0].tolist()]}; fingertip bodies in the TCP frame "
+                f"l2 {[round(x, 3) for x in fpos[0].tolist()]} r2 {[round(x, 3) for x in fpos[1].tolist()]}",
+            )
+        )
+
+        # 2. hold
+        p0, _ = arm.tcp_pose_b()
+        tr = torch.zeros(6, device=dev)
+        for _ in range(60):
+            act()
+            tr = torch.maximum(tr, torque_ratio())
+        drift = float((arm.tcp_pose_b()[0] - p0).norm(dim=-1).max())
+        results.append(
+            ("hold", drift < 1e-3 and bool((tr < 0.95).all()), f"drift {drift * 1000:.3f} mm, torque/max {fmt_tr(tr)}")
+        )
+
+        # 3. step
+        lag = settle = vmax = 0.0
+        tr = torch.zeros(6, device=dev)
+        for axis in range(3):
+            for sign in (1.0, -1.0):
+                a = torch.zeros(n, 3, device=dev)
+                a[:, axis] = sign
+                for _ in range(15):
+                    act(a)
+                    lag = max(lag, float((arm.pos_target - arm.tcp_pose_b()[0]).norm(dim=-1).max()))
+                    vmax = max(vmax, float(robot.data.joint_vel.torch[:, a_ids].abs().max()))
+                    tr = torch.maximum(tr, torque_ratio())
+                for _ in range(15):
+                    act()
+                    tr = torch.maximum(tr, torque_ratio())
+                settle = max(settle, float((arm.pos_target - arm.tcp_pose_b()[0]).norm(dim=-1).max()))
+        vlim = float(arm._v_max.max())
+        results.append(
+            (
+                "step",
+                lag < 0.03 and settle < 2e-3 and vmax <= vlim * 1.1 and bool((tr < 0.95).all()),
+                f"lag {lag * 1000:.1f} mm, settle {settle * 1000:.2f} mm, joint speed {vmax:.2f} rad/s (limit {vlim}), "
+                f"torque/max {fmt_tr(tr)}",
+            )
+        )
+
+        # 4. base motion (mid, half amplitude)
+        all_ids = torch.arange(n, device=dev)
+        base._preset_scale = torch.full_like(base._preset_scale, 0.5)
+        base.reset(all_ids)
+        p0, _ = arm.tcp_pose_b()
+        drift = 0.0
+        plate = 0.0
+        tr = torch.zeros(6, device=dev)
+        for _ in range(180):
+            act()
+            drift = max(drift, float((arm.tcp_pose_b()[0] - p0).norm(dim=-1).max()))
+            plate = max(plate, float(base.command[:, :3].norm(dim=-1).max()))
+            tr = torch.maximum(tr, torque_ratio())
+        results.append(
+            (
+                "base",
+                drift < 2e-3 and bool((tr < 0.95).all()),
+                f"TCP drift in link0 {drift * 1000:.3f} mm, plate offset up to {plate * 100:.1f} cm, "
+                f"torque/max {fmt_tr(tr)}",
+            )
+        )
+        base._preset_scale = torch.zeros_like(base._preset_scale)
+        base.reset(all_ids)
+
+        # 5. grasp (scripted expert)
+        ev = env.event_manager.get_term_cfg("reset_drone")
+        ev.params["lower"], ev.params["upper"] = GRASP_REGION
+        env.reset()
+        for _ in range(15):
+            act()
+
+        def grasp_b():
+            bpos, bquat = arm.base_pose_w()
+            return math_utils.quat_apply_inverse(bquat, judge.grasp_point_w() - bpos)
+
+        def track(goal, close=False):
+            act(((goal() - arm.pos_target) / arm.cfg.max_step).clamp(-1.0, 1.0), close)
+
+        below = torch.tensor([0.0, 0.0, -0.08], device=dev)
+        for _ in range(60):
+            track(lambda: grasp_b() + below)
+        e_below = float((arm.tcp_pose_b()[0] - (grasp_b() + below)).norm(dim=-1).max())
+        for _ in range(45):
+            track(grasp_b)
+        e_at = float((arm.tcp_pose_b()[0] - grasp_b()).norm(dim=-1).max())
+        done0 = judge.episodes_done.clone()
+        tr = torch.zeros(6, device=dev)
+        for _ in range(180):
+            track(grasp_b, close=True)
+            tr = torch.maximum(tr, torque_ratio())
+            if bool((judge.episodes_done > done0).all()):
+                break
+        finished = judge.episodes_done > done0
+        succ = finished & (judge.last_phase == mdp.SUCCESS)
+        ang = judge.last_confirm_angle[succ] if succ.any() else torch.zeros(1, device=dev)
+        results.append(
+            (
+                "grasp",
+                bool(succ.all()) and bool((tr < 0.95).all()),
+                f"success {int(succ.sum())}/{n}, finished {int(finished.sum())}, fail reasons "
+                f"{judge.last_fail_reason.tolist()}; TCP error 8 cm below {e_below * 1000:.1f} mm, at the grasp point "
+                f"{e_at * 1000:.1f} mm; grip angle {math.degrees(float(ang.min())):.1f}-"
+                f"{math.degrees(float(ang.max())):.1f} deg, slip at the end up to "
+                f"{float(judge.last_slip[succ].max() if succ.any() else 0) * 1000:.2f} mm, torque/max {fmt_tr(tr)}",
+            )
+        )
+
+        # 6. empty close (drone parked)
+        ev.params["lower"] = ev.params["upper"] = PARKED
+        env.reset()
+        for _ in range(15):
+            act()
+        done0 = judge.episodes_done.clone()
+        peak = torch.zeros(n, device=dev)
+        for _ in range(150):
+            act(close=True)
+            live = judge.episodes_done == done0
+            peak = torch.where(live, torch.maximum(peak, judge.gripper_angle()), peak)
+            if not bool(live.any()):
+                break
+        finished = judge.episodes_done > done0
+        missed = finished & (judge.last_phase == mdp.FAILED) & (judge.last_fail_reason == 1)
+        results.append(
+            (
+                "empty",
+                bool(missed.all()),
+                f"missed {int(missed.sum())}/{n} (last phases {judge.last_phase.tolist()}, reasons "
+                f"{judge.last_fail_reason.tolist()}), largest angle before the end "
+                f"{math.degrees(float(peak.min())):.2f}-{math.degrees(float(peak.max())):.2f} deg",
+            )
+        )
+
+        # print before leaving the launch context: closing the app ends the process
+        print("\n==== check_v2_task ====")
+        for name, ok, msg in results:
+            tag = "INFO" if ok is None else ("PASS" if ok else "FAIL")
+            print(f"{tag}  {name:6s} {msg}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

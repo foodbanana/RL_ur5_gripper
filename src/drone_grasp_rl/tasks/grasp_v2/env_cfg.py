@@ -1,0 +1,265 @@
+# Copyright (c) 2022-2026, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""v2 drone grasp environment: RB10-1300E wrist assembly on the v2 Stewart platform grasps a hovering SPRY+ from below.
+
+Design: ``docs/pipeline_block_diagram/v2/v2_structure_design.tex`` (authoritative), work plan ``v2_plan.md`` Step 0.
+v1 (``tasks/grasp``, UR5 + Iris) stays as it is; this task reuses only its gripper action and drone controller.
+
+- Scene: one articulation (``assets/mounted.py`` ``rb10_on_stewart_v2_cfg``), arm base ``link0`` on the top plate
+  1.0 m above the floor; the SPRY+ (``assets/drones.py``) with the flight values of ``drone_flight.py``.
+- Arm start pose [16.5, 5.42, 136.44, -51.76, -90, -163.5] deg: gripper up, TCP (0.55, 0, 0.60) in ``link0``. The
+  earlier example [16.5, 23.1, 111.8, -224.8, 90, 16.5] deg puts the D456 13 mm into the forearm (self collisions are
+  on since ``f0e4d1b``); this is the other IK solution of the same TCP pose (vrx_ws ``docs/rb10.md``). Still
+  provisional until the reach map.
+- Actions: TCP increment (3) -> IK -> safety filter; gripper close (1, latched); base motion and drone hover (no
+  policy input).
+- Judge: gripper angle in the grip range for N s -> motors off -> hold T_hold (``mdp/judge.py``).
+- Rewards, the teacher's full observation set, curriculum and randomization levels come next (Step 0 list).
+"""
+
+from __future__ import annotations
+
+import math
+
+import isaaclab.sim as sim_utils
+from isaaclab.assets import ArticulationCfg, AssetBaseCfg
+from isaaclab.envs import ManagerBasedRLEnvCfg
+from isaaclab.managers import EventTermCfg as EventTerm
+from isaaclab.managers import ObservationGroupCfg as ObsGroup
+from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import SceneEntityCfg
+from isaaclab.managers import TerminationTermCfg as DoneTerm
+from isaaclab.scene import InteractiveSceneCfg
+from isaaclab.utils import configclass
+from isaaclab.visualizers import VisualizerCfg
+
+from isaaclab_tasks.utils import preset
+
+from drone_grasp_rl.assets import spry_plus
+from drone_grasp_rl.assets import stewart as st
+from drone_grasp_rl.assets.arms import (
+    RB10_1300E_JOINT_NAMES,
+    RB10_1300E_RH_P12_D456_URDF_PATH,
+)
+from drone_grasp_rl.assets.drones import DRONE_BODY_NAME, SPRY_PLUS_CFG
+from drone_grasp_rl.assets.grippers import (
+    GRIPPER_BASE_BODY_NAME,
+    GRIPPER_CLOSED_POS,
+    GRIPPER_JOINT_NAME,
+    GRIPPER_PROFILE_VELOCITY,
+    TCP_OFFSET_POS,
+)
+from drone_grasp_rl.assets.mounted import rb10_on_stewart_v2_cfg
+from drone_grasp_rl.physics import PHYSICS_VARIANT, SIM_DT, DroneGraspPhysicsCfg
+from drone_grasp_rl.tasks.grasp.drone_flight import DRONE_FLIGHT
+
+from . import mdp
+
+STEWART_VERSION = "sim"
+"""v2 Stewart version of the training scene (``stable`` / ``sim`` / ``real``)."""
+
+START_JOINT_POS_DEG = {
+    "base": 16.5,
+    "shoulder": 5.42,
+    "elbow": 136.44,
+    "wrist1": -51.76,
+    "wrist2": -90.0,
+    "wrist3": -163.5,
+}
+"""Arm start pose [deg]: gripper up under the drone, TCP (0.5502, 0, 0.5996) in ``link0``, tool z up."""
+START_JOINT_POS = {k: math.radians(v) for k, v in START_JOINT_POS_DEG.items()}
+
+BASE_POS_DEFAULT = (0.0, 0.0, st.HEIGHT)
+"""Arm base (``link0``) above the env origin at the platform's zero pose [m]."""
+
+GRASP_REGION = ((0.45, -0.20, 0.70), (0.65, 0.20, 0.80))
+"""Box of the drone grasp point at reset, in ``link0`` [m]: x 0.45-0.65, z 0.70-0.80 (the RB10 asset notes) and the v1
+lateral +-0.20. Revisit with the RB10 reach map."""
+
+SPRY_GRASP_OFFSET = (sum(spry_plus.GRASP_X) / 2000.0, 0.0, sum(spry_plus.GRASP_Z) / 2000.0)
+"""SPRY+ grasp point in its body frame [m]: middle of the straight waist section (x -20..12 mm, z -10..9 mm)."""
+SPRY_PROP_HUBS = [(x / 1000.0, y / 1000.0, z / 1000.0) for x, y, z in spry_plus.PROP_HUBS.values()]
+"""SPRY+ propeller hubs in its body frame [m]."""
+PROP_KEEPOUT_RADIUS = spry_plus.PROP_RADIUS / 1000.0 + 0.03
+"""Keep-out sphere of the TCP target around each hub [m]: propeller radius + 3 cm. The grasp point is 0.137 m from
+each hub, outside it."""
+
+FLIGHT = DRONE_FLIGHT["spry_plus"]
+
+
+@configclass
+class GraspV2SceneCfg(InteractiveSceneCfg):
+    robot: ArticulationCfg = rb10_on_stewart_v2_cfg(STEWART_VERSION).replace(prim_path="{ENV_REGEX_NS}/Robot")
+    drone: ArticulationCfg = SPRY_PLUS_CFG.replace(
+        prim_path="{ENV_REGEX_NS}/Drone",
+        init_state=ArticulationCfg.InitialStateCfg(pos=(GRASP_REGION[0][0] + 0.1, 0.0, BASE_POS_DEFAULT[2] + 0.75)),
+    )
+    ground = AssetBaseCfg(prim_path="/World/ground", spawn=sim_utils.GroundPlaneCfg())
+    dome_light = AssetBaseCfg(prim_path="/World/DomeLight", spawn=sim_utils.DomeLightCfg(intensity=1000.0))
+
+    def __post_init__(self):
+        self.robot.spawn.variants = {"Physics": preset(default=PHYSICS_VARIANT["isaacsim_physx"], **PHYSICS_VARIANT)}
+        self.robot.init_state = self.robot.init_state.replace(
+            joint_pos={**self.robot.init_state.joint_pos, **START_JOINT_POS}
+        )
+
+
+@configclass
+class ActionsCfg:
+    arm_action = mdp.TcpIncrementActionCfg(
+        asset_name="robot",
+        joint_names=RB10_1300E_JOINT_NAMES,
+        urdf_path=str(RB10_1300E_RH_P12_D456_URDF_PATH),
+        base_link="link0",
+        tip_link="rh_p12_rn_tcp",
+        prop_keepout_radius=PROP_KEEPOUT_RADIUS,
+        prop_hubs=SPRY_PROP_HUBS,
+        drone_body_name=DRONE_BODY_NAME,
+    )
+    # one grasp attempt per episode: the first close command (action < 0) holds; the fingers close at the real
+    # gripper's profile speed (fully closed in about 2.2 s)
+    gripper_action = mdp.ProfiledBinaryJointPositionActionCfg(
+        asset_name="robot",
+        joint_names=[GRIPPER_JOINT_NAME],
+        open_command_expr={GRIPPER_JOINT_NAME: 0.0},
+        close_command_expr={GRIPPER_JOINT_NAME: GRIPPER_CLOSED_POS},
+        profile_velocity=GRIPPER_PROFILE_VELOCITY,
+        latch_close=True,
+    )
+    base_motion = mdp.StewartV2MotionCfg(
+        asset_name="robot",
+        version=STEWART_VERSION,
+        preset_weights={"static": 1.0, "small": 1.0, "mid": 1.0},
+        ramp_time=1.0,
+    )
+    drone_hover = mdp.DroneHoverControllerV2Cfg(
+        asset_name="drone",
+        body_name=DRONE_BODY_NAME,
+        preset_weights={"static": 1.0, "small": 1.0, "mid": 1.0},
+        disturbance_std=0.1,
+        max_thrust=FLIGHT.max_thrust,
+        linear_drag=FLIGHT.linear_drag,
+        follow_asset="robot",
+        follow_body="link0",
+        follow_base_default=BASE_POS_DEFAULT,
+    )
+
+
+@configclass
+class ObservationsCfg:
+    @configclass
+    class PolicyCfg(ObsGroup):
+        arm_joint_pos = ObsTerm(
+            func=mdp.joint_pos,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=RB10_1300E_JOINT_NAMES, preserve_order=True)},
+        )
+        arm_joint_vel = ObsTerm(
+            func=mdp.joint_vel,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=RB10_1300E_JOINT_NAMES, preserve_order=True)},
+        )
+        gripper_pos = ObsTerm(
+            func=mdp.joint_pos, params={"asset_cfg": SceneEntityCfg("robot", joint_names=[GRIPPER_JOINT_NAME])}
+        )
+        tcp_pos = ObsTerm(func=mdp.tcp_pos_b)
+        drone_pos = ObsTerm(func=mdp.drone_pos_b)
+        drone_vel = ObsTerm(func=mdp.drone_lin_vel_b)
+        base_rpy = ObsTerm(func=mdp.base_rpy)
+        actions = ObsTerm(func=mdp.last_action)
+        phase = ObsTerm(func=mdp.judge_phase)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    policy: PolicyCfg = PolicyCfg()
+
+
+@configclass
+class EventCfg:
+    # domain randomization: SPRY+ mass and COM (spec 0.758 kg, COM an estimate; +-15 % / +-1 cm until measured, then
+    # about +-5 %)
+    drone_mass = EventTerm(
+        func=mdp.randomize_rigid_body_mass,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("drone", body_names=[DRONE_BODY_NAME]),
+            "mass_distribution_params": (0.85, 1.15),
+            "operation": "scale",
+        },
+    )
+    drone_com = EventTerm(
+        func=mdp.randomize_rigid_body_com,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("drone", body_names=[DRONE_BODY_NAME]),
+            "com_range": {"x": (-0.01, 0.01), "y": (-0.01, 0.01), "z": (-0.01, 0.01)},
+        },
+    )
+    reset_scene = EventTerm(func=mdp.reset_scene_to_default, mode="reset", params={"reset_joint_targets": True})
+    reset_drone = EventTerm(
+        func=mdp.reset_drone_in_region,
+        mode="reset",
+        params={
+            "lower": GRASP_REGION[0],
+            "upper": GRASP_REGION[1],
+            "base_pos_default": BASE_POS_DEFAULT,
+            "grasp_offset": SPRY_GRASP_OFFSET,
+        },
+    )
+
+
+@configclass
+class RewardsCfg:
+    """The seven rewards of the teacher plan come with the next step."""
+
+
+@configclass
+class TerminationsCfg:
+    """The judge must stay first: the failure term and the rewards of the same step read its state."""
+
+    grasp_success = DoneTerm(
+        func=mdp.grasp_judge,
+        params={
+            "gripper_joint": GRIPPER_JOINT_NAME,
+            # grip on the SPRY+ waist (58 mm): the fingers stop at 33.7-33.8 deg (check_v2_task grasp, 8 envs); the
+            # range keeps about +-6 deg for off-centre grips and the drone size randomization. Empty close: the
+            # fingers stop at 64.1-64.3 deg (self collisions), so 62.5 deg = missed
+            "angle_range": (0.50, 0.70),
+            "empty_angle": 1.09,
+            "confirm_time": 0.5,
+            "stall_speed": 0.05,
+            "hold_time": 1.0,
+            "slip_limit": 0.01,
+            "close_timeout": 3.5,
+            "gripper_body": GRIPPER_BASE_BODY_NAME,
+            "tcp_offset": TCP_OFFSET_POS,
+            "grasp_offset": SPRY_GRASP_OFFSET,
+            "drone_body": DRONE_BODY_NAME,
+        },
+    )
+    grasp_failed = DoneTerm(func=mdp.grasp_failed)
+    time_out = DoneTerm(func=mdp.time_out, time_out=True)
+
+
+@configclass
+class GraspV2EnvCfg(ManagerBasedRLEnvCfg):
+    """v2 grasp env: physics 120 Hz, policy 30 Hz (decimation 4), 10 s episodes."""
+
+    scene: GraspV2SceneCfg = GraspV2SceneCfg(num_envs=1024, env_spacing=3.0, replicate_physics=True)
+    observations: ObservationsCfg = ObservationsCfg()
+    actions: ActionsCfg = ActionsCfg()
+    events: EventCfg = EventCfg()
+    rewards: RewardsCfg = RewardsCfg()
+    terminations: TerminationsCfg = TerminationsCfg()
+
+    def __post_init__(self):
+        self.decimation = 4
+        self.episode_length_s = 10.0
+        self.sim.dt = SIM_DT
+        self.sim.render_interval = self.decimation
+        self.sim.physics = DroneGraspPhysicsCfg()
+        self.sim.default_visualizer_cfg = VisualizerCfg(eye=(2.2, -2.0, 2.2), lookat=(0.5, 0.0, 1.5))
+        self.actions.drone_hover.judge_term = "grasp_success"
