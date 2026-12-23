@@ -10,6 +10,12 @@
 # Example:
 #   bash scripts/server/train.sh start v2_teacher_a DroneGraspRl-V2-Grasp-RB10 --num_envs 4096 --max_iterations 3000
 #
+# Weights & Biases: add `--logger wandb --log_project_name drone_grasp_v2` (needs `setup.sh` with the wandb extra).
+# Give the API key to this shell only, typed without echo, before `start` (not `wandb login`, which writes it to a
+# file; the server account is shared, so prefer a key you can revoke):
+#   read -rs WANDB_API_KEY && export WANDB_API_KEY
+# Run files go to outputs/wandb/; the checkpoints are uploaded to the W&B run as well.
+#
 # Watch the run:  tail -f outputs/server_runs/<name>.log     (Ctrl+C stops only the watching, not the run)
 # Files: outputs/server_runs/<name>.log (all output), <name>.pid (our process group), <name>.txt (GPU use summary
 # at the end, written by measure.py), checkpoints under logs/rsl_rl/<experiment>/<date>_<name>/.
@@ -38,6 +44,20 @@ case "$cmd" in
   start)
     task="${3:?task name needed}"; shift 3
     if running; then echo "$name is already running (process group $(cat "$pidfile"))" >&2; exit 1; fi
+    if [[ " $* " == *" --logger wandb "* ]]; then
+      # in the background nobody could answer wandb's key prompt: refuse instead of hanging
+      if [[ -z "${WANDB_API_KEY:-}" && "${WANDB_MODE:-}" != offline ]]; then
+        echo "--logger wandb needs the API key in this shell: read -rs WANDB_API_KEY && export WANDB_API_KEY" >&2
+        exit 1
+      fi
+      .venv/bin/python -c "import wandb" 2> /dev/null \
+        || { echo "wandb is not installed: bash scripts/server/setup.sh (adds the wandb extra)" >&2; exit 1; }
+      export WANDB_DIR="$DGR_REPO/outputs"
+      mkdir -p "$WANDB_DIR"
+      # Isaac Lab 3.0 makes the run id with wandb.util.generate_id(), which the locked wandb 0.31 no longer has
+      # (moved to wandb.sdk.lib.runid); it skips that when the id is given
+      export WANDB_RUN_ID="${WANDB_RUN_ID:-${name}-$(date +%Y%m%d-%H%M%S)}"
+    fi
     [[ "${DGR_KEEP_DISPLAY:-0}" == 1 ]] || unset DISPLAY   # headless (see env.sh)
     # OPENBLAS_NUM_THREADS=1: scipy's OpenBLAS thread pool can crash or hang Kit's startup fork (seen on the desktop)
     OPENBLAS_NUM_THREADS=1 OMNI_KIT_ACCEPT_EULA=YES setsid nohup .venv/bin/python -I scripts/server/measure.py --name "$name" \

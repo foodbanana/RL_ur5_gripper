@@ -7,7 +7,7 @@
 # Run once after cloning, and again after a `git pull` that changed uv.lock. Steps:
 #   1. uv binary (pinned version, checksum checked) into <ws>/bin; the shared ~/.local/bin/uv is not used
 #   2. Git LFS for this repo only (`--local`; plain `git lfs install` would edit the shared ~/.gitconfig)
-#   3. `uv sync --locked --extra isaacsim` (exact versions from uv.lock)
+#   3. `uv sync --locked --extra isaacsim --extra wandb` (exact versions from uv.lock; wandb for train.sh --logger wandb)
 #   4. the Isaac Sim FastFinder patch (INSTALL.md section 4)
 set -euo pipefail
 
@@ -50,8 +50,8 @@ if [[ ! -d "$DGR_REPO/.venv" && "$free_gb" -lt "$MIN_FREE_GB" ]]; then
   exit 1
 fi
 
-echo "== 3/4 uv sync --locked --extra isaacsim (first time: about 25 GB download, ${free_gb} GB free)"
-uv sync --locked --extra isaacsim
+echo "== 3/4 uv sync --locked --extra isaacsim --extra wandb (first time: about 25 GB download, ${free_gb} GB free)"
+uv sync --locked --extra isaacsim --extra wandb
 
 echo "== 4/4 Isaac Sim patch"
 bash scripts/fix_isaacsim_fastfinder.sh
