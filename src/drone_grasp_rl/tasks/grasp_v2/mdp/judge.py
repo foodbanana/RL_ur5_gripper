@@ -93,6 +93,9 @@ class grasp_judge(ManagerTermBase):
         self.contact_speed = torch.zeros(n, device=dev)
         """Relative speed when the fingers first stopped on something during the closing (or at its end) [m/s]."""
         self._contact_set = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.gripped = torch.zeros(n, dtype=torch.bool, device=dev)
+        """During the closing the fingers have stopped inside the grip range (waiting for the confirmation), sticky
+        until the reset: splits pushes before and after the grip (``drone_pushed``)."""
         self.closing_ended = torch.zeros(n, dtype=torch.bool, device=dev)
         """The closing ended at this step (confirmed or failed): the one-time grasp-quality reward reads it."""
         self.success_now = torch.zeros(n, dtype=torch.bool, device=dev)
@@ -197,6 +200,7 @@ class grasp_judge(ManagerTermBase):
         self.dist_close[env_ids] = 0.0
         self.contact_speed[env_ids] = 0.0
         self._contact_set[env_ids] = False
+        self.gripped[env_ids] = False
         self.closing_ended[env_ids] = False
         self.success_now[env_ids] = False
         self.failed_now[env_ids] = False
@@ -245,6 +249,7 @@ class grasp_judge(ManagerTermBase):
         self.in_range_time = torch.where(
             is_closing & stopped_in_range, self.in_range_time + dt, torch.zeros_like(angle)
         )
+        self.gripped |= is_closing & stopped_in_range
         confirmed = is_closing & (self.in_range_time >= confirm_time)
         missed = is_closing & (angle >= empty_angle)
         timeout = is_closing & ~confirmed & ~missed & (self.time - self.t_close > close_timeout)

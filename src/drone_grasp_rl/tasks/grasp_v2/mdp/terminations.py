@@ -105,6 +105,7 @@ def drone_pushed(
     env: ManagerBasedRLEnv,
     max_offset: float = 0.08,
     threshold: float = 0.5,
+    stage: str = "any",
     action_name: str = "drone_hover",
     sensor_name: str = "drone_contact",
     judge_term: str = "grasp_success",
@@ -114,11 +115,23 @@ def drone_pushed(
     than ``max_offset`` [m] from its hover target: the arm shoves the flying drone (the contact check covers only the
     time before the close). Without contact the hover tracking error is 16 mm on average, 42 mm at the 99th
     percentile, and a gust adds up to about 5 cm (no contact: not a push); the closing fingers center the waist by up
-    to the capture radius (2 cm)."""
+    to the capture radius (2 cm).
+
+    ``stage`` splits the closing for the logs (two terms, the same end): ``"closing"`` before the fingers stop inside
+    the grip range (an off-centre or mistimed close: a finger shoves the drone), ``"gripped"`` after it, while the
+    judge waits for the confirmation (the hover controller still fights the arm as the base drags it), ``"any"``
+    both."""
     ref = env.action_manager.get_term(action_name).reference_pos_w
     off = (env.scene[drone_cfg.name].data.root_pos_w.torch - ref).norm(dim=-1)
     force = env.scene.sensors[sensor_name].data.net_forces_w.torch.norm(dim=-1).amax(dim=-1)
-    return (get_judge(env, judge_term).phase == CLOSING) & (off > max_offset) & (force > threshold)
+    j = get_judge(env, judge_term)
+    pushed = (j.phase == CLOSING) & (off > max_offset) & (force > threshold)
+    if stage == "closing":
+        return pushed & ~j.gripped
+    if stage == "gripped":
+        return pushed & j.gripped
+    assert stage == "any", stage
+    return pushed
 
 
 def workspace_exit(env: ManagerBasedRLEnv, margin: float = 0.05, action_name: str = "arm_action") -> torch.Tensor:

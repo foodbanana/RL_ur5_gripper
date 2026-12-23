@@ -347,7 +347,9 @@ class TerminationsCfg:
     )
     grasp_failed = DoneTerm(func=mdp.grasp_failed)
     drone_collision = DoneTerm(func=mdp.drone_collision)
-    drone_pushed = DoneTerm(func=mdp.drone_pushed)
+    # one end, logged in two parts: before the fingers stop inside the grip range / after it (waiting to confirm)
+    drone_pushed_closing = DoneTerm(func=mdp.drone_pushed, params={"stage": "closing"})
+    drone_pushed_gripped = DoneTerm(func=mdp.drone_pushed, params={"stage": "gripped"})
     propeller_strike = DoneTerm(
         func=mdp.propeller_strike,
         params={
