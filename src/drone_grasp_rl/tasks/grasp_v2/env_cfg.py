@@ -18,8 +18,10 @@ v1 (``tasks/grasp``, UR5 + Iris) stays as it is; this task reuses only its gripp
   policy input).
 - Judge: gripper angle in the grip range for N s -> motors off -> hold T_hold (``mdp/judge.py``).
 - Rewards and terminations: the teacher plan's tables (``mdp/rewards.py``, ``mdp/terminations.py``).
+- Curriculum: per-env levels C0-C3 set the base motion band and amplitude, the hover drift, gusts and T_hold
+  (``mdp/curriculum.py``); the drone's hover target is fixed in the world.
 - Still to come (Step 0 list): the teacher's full actor input (L1/L2 noise, sensor mode flag, predictor outputs,
-  grasp candidate tokens, history), the per-env curriculum C0-C4, motion generators beyond the sine presets.
+  grasp candidate tokens, history), level C4 (recorded replay, base shocks).
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ import math
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
 from isaaclab.envs import ManagerBasedRLEnvCfg
+from isaaclab.managers import CurriculumTermCfg as CurrTerm
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
@@ -150,22 +153,16 @@ class ActionsCfg:
         latch_close=True,
         close_threshold=-1.16,
     )
-    base_motion = mdp.StewartV2MotionCfg(
-        asset_name="robot",
-        version=STEWART_VERSION,
-        preset_weights={"static": 1.0, "small": 1.0, "mid": 1.0},
-        ramp_time=1.0,
-    )
+    # base motion and hover drift per curriculum level (mdp/curriculum.py); the fallback levels apply only without
+    # the curriculum term
+    base_motion = mdp.StewartV2MotionCfg(asset_name="robot", version=STEWART_VERSION, ramp_time=1.0)
+    # hover target fixed in the world + slow drift + gusts (design tex: training drone), no base following
     drone_hover = mdp.DroneHoverControllerV2Cfg(
         asset_name="drone",
         body_name=DRONE_BODY_NAME,
-        preset_weights={"static": 1.0, "small": 1.0, "mid": 1.0},
         disturbance_std=0.1,
         max_thrust=FLIGHT.max_thrust,
         linear_drag=FLIGHT.linear_drag,
-        follow_asset="robot",
-        follow_body="link0",
-        follow_base_default=BASE_POS_DEFAULT,
         cache_masses=True,  # the mass randomization is a startup event
     )
 
@@ -203,7 +200,7 @@ class ObservationsCfg:
 
     @configclass
     class CriticCfg(ObsGroup):
-        """Critic extras (with the actor input): true drone and base state, contact force, time left."""
+        """Critic extras (with the actor input): true drone and base state, contact force, time left, level."""
 
         drone_quat = ObsTerm(func=mdp.drone_quat_b)
         drone_ang_vel = ObsTerm(func=mdp.drone_ang_vel_b)
@@ -211,6 +208,7 @@ class ObservationsCfg:
         base_motion = ObsTerm(func=mdp.base_motion_state)
         drone_contact = ObsTerm(func=mdp.drone_contact_force, scale=0.1)
         time_left = ObsTerm(func=mdp.time_left)
+        level = ObsTerm(func=mdp.curriculum_level)
 
         def __post_init__(self):
             self.enable_corruption = False
@@ -257,11 +255,12 @@ class EventCfg:
 @configclass
 class RewardsCfg:
     """Teacher plan rewards. Weights: per second for the per-step terms, the reward itself for the potential and
-    one-time terms (see ``mdp/rewards.py``). Sizes: success <= 100 > grasp quality <= 30 > fine alignment sum <= 20 >
+    one-time terms (see ``mdp/rewards.py``). Sizes: success <= 100 > grasp quality <= 30 > fine alignment <= 10 >
     approach sum ~10 >> penalties ~5."""
 
     approach = RewTerm(func=mdp.approach_potential, weight=50.0, params={"gamma": 0.995, "d_max": 0.5})
-    fine_alignment = RewTerm(func=mdp.fine_alignment, weight=1.0)
+    # potential (the per-step form was farmed, see mdp/rewards.py): from far to d = 0 pays 2 x 5 = 10, as the approach
+    fine_alignment = RewTerm(func=mdp.fine_alignment, weight=5.0, params={"gamma": 0.995})
     grasp_quality = RewTerm(func=mdp.grasp_quality, weight=30.0, params={"sigma_c": CAPTURE_RADIUS / 2.0})
     grasp_success = RewTerm(func=mdp.grasp_success, weight=100.0)
     action_change = RewTerm(func=mdp.action_change, weight=-0.15)
@@ -313,6 +312,12 @@ class TerminationsCfg:
 
 
 @configclass
+class CurriculumCfg:
+    # per-env levels C0-C3 (C4 after the replay and shock generators), mdp/curriculum.py
+    level = CurrTerm(func=mdp.grasp_curriculum, params={"init_level": 0, "max_level": mdp.MAX_LEVEL})
+
+
+@configclass
 class GraspV2EnvCfg(ManagerBasedRLEnvCfg):
     """v2 grasp env: physics 120 Hz, policy 30 Hz (decimation 4), 10 s episodes."""
 
@@ -322,6 +327,7 @@ class GraspV2EnvCfg(ManagerBasedRLEnvCfg):
     events: EventCfg = EventCfg()
     rewards: RewardsCfg = RewardsCfg()
     terminations: TerminationsCfg = TerminationsCfg()
+    curriculum: CurriculumCfg = CurriculumCfg()
 
     def __post_init__(self):
         self.decimation = 4

@@ -1,6 +1,7 @@
 """Check the v2 grasp task (``DroneGraspRl-V2-Grasp-RB10``) with scripted actions before any training.
 
-Prints PASS/FAIL per check (INFO lines are not graded). Checks 1-4 park the drone 1.3 m to the side of the arm.
+Prints PASS/FAIL per check (INFO lines are not graded). Checks 1-4 park the drone 1.3 m to the side of the arm. The
+curriculum term stays on, fixed at C0 (platform still, hover without drift); check 4 sets its level directly.
 
 1. kin      the IK's URDF kinematics matches the simulated arm: TCP from FK of the measured joints vs the gripper
             body + TCP offset in ``link0`` (< 1 mm, < 0.1 deg)
@@ -8,8 +9,10 @@ Prints PASS/FAIL per check (INFO lines are not graded). Checks 1-4 park the dron
 3. step     full-scale TCP increments along +-x, +-y, +-z (0.5 s each, then 0.5 s zero): the TCP follows the target
             (largest lag < 3 cm, settles < 2 mm), joint speed within the filter limit, arm drive torque below 95 % of
             the maximum
-4. base     platform ``mid`` motion at half amplitude, zero actions, 6 s: TCP drift in ``link0`` < 2 mm, arm torque
-            within the maximum
+4. base     platform motion at the hardest curriculum level (C3: 0.2-1.5 Hz, heave up to 10 cm, roll / pitch 6 deg),
+            zero actions, 6 s: TCP drift in ``link0`` < 2 mm, arm torque below 95 % of the maximum
+4b. gust    hovering drone (parked), the largest gust (``gust_force``, horizontal): largest offset from the hover
+            target < 6 cm (the curriculum's big drift is about 4 cm; ``drone_pushed`` also needs contact)
 5. grasp    scripted expert (drone hovering still in the grasp region, platform still): TCP 8 cm below the grasp
             point, up to it, close, keep tracking. The judge must confirm and hold in every env; prints the gripper
             angle at the confirmation (the range the judge needs) and the slip
@@ -60,8 +63,7 @@ def main():
     env_cfg, _ = resolve_task_config(TASK, "")
     env_cfg.scene.num_envs = args_cli.num_envs
     env_cfg.episode_length_s = 60.0  # no time-outs during the checks
-    env_cfg.actions.base_motion.preset_weights = {"static": 1.0}
-    env_cfg.actions.drone_hover.preset_weights = {"static": 1.0}
+    env_cfg.curriculum.level.params["fixed_level"] = 0  # platform still, hover without drift or gusts
     env_cfg.actions.drone_hover.disturbance_std = 0.0
     env_cfg.events.drone_mass = None
     env_cfg.events.drone_com = None
@@ -168,29 +170,52 @@ def main():
             )
         )
 
-        # 4. base motion (mid, half amplitude)
+        # 4. base motion at the hardest level (C3)
         all_ids = torch.arange(n, device=dev)
-        base._preset_scale = torch.full_like(base._preset_scale, 0.5)
-        base.reset(all_ids)
+        base.set_level(all_ids, mdp.MAX_LEVEL)
+        _, acc_bound = base.motion.peak()
         p0, _ = arm.tcp_pose_b()
         drift = 0.0
         plate = 0.0
+        tilt = 0.0
         tr = torch.zeros(6, device=dev)
         for _ in range(180):
             act()
             drift = max(drift, float((arm.tcp_pose_b()[0] - p0).norm(dim=-1).max()))
             plate = max(plate, float(base.command[:, :3].norm(dim=-1).max()))
+            tilt = max(tilt, math.degrees(float(base.command[:, 3:5].abs().max())))
             tr = torch.maximum(tr, torque_ratio())
         results.append(
             (
                 "base",
                 drift < 2e-3 and bool((tr < 0.95).all()),
-                f"TCP drift in link0 {drift * 1000:.3f} mm, plate offset up to {plate * 100:.1f} cm, "
+                f"C3: TCP drift in link0 {drift * 1000:.3f} mm, plate offset up to {plate * 100:.1f} cm, tilt up to "
+                f"{tilt:.1f} deg, heave acceleration bound up to {float(acc_bound[:, 2].max()):.1f} m/s^2, "
                 f"torque/max {fmt_tr(tr)}",
             )
         )
-        base._preset_scale = torch.zeros_like(base._preset_scale)
-        base.reset(all_ids)
+        base.set_level(all_ids, 0)
+        for _ in range(30):  # the platform jumps back to zero: let the arm settle
+            act()
+
+        # 4b. gust on the hovering (parked) drone
+        hover = env.action_manager.get_term("drone_hover")
+        hover._gust_t[:, 0] = hover._time + 0.2
+        kick = torch.zeros(n, 3, device=dev)
+        kick[:, 0] = hover.cfg.gust_force[1]  # the largest gust, horizontal
+        hover._gust_kick[:, 0] = kick
+        gust_off = 0.0
+        for _ in range(90):
+            act()
+            pos = env.scene["drone"].data.body_link_pose_w.torch[:, hover._body, :3]
+            gust_off = max(gust_off, float((pos - hover.reference_pos_w).norm(dim=-1).max()))
+        results.append(
+            (
+                "gust",
+                gust_off < 0.06,
+                f"{hover.cfg.gust_force[1]} N gust: largest offset from the hover target {gust_off * 100:.1f} cm",
+            )
+        )
 
         results.append(("ends", not ended, f"terminations during checks 1-4: {dict(ended) or 'none'}"))
 

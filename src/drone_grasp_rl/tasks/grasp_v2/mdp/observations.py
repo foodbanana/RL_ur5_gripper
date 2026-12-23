@@ -18,6 +18,7 @@ import torch
 import isaaclab.utils.math as math_utils
 from isaaclab.managers import SceneEntityCfg
 
+from .curriculum import LEVEL_NAMES
 from .judge import get_judge
 
 if TYPE_CHECKING:
@@ -142,3 +143,9 @@ def time_left(env: ManagerBasedEnv) -> torch.Tensor:
     if not hasattr(env, "episode_length_buf"):
         return torch.ones(env.num_envs, 1, device=env.device)
     return (1.0 - env.episode_length_buf.float() / env.max_episode_length).unsqueeze(-1)
+
+
+def curriculum_level(env: ManagerBasedEnv, base_term: str = "base_motion") -> torch.Tensor:
+    """Curriculum level the episode plays at (critic only), 0 (C0) .. 1 (C4), (N, 1)."""
+    level = env.action_manager.get_term(base_term).level
+    return (level.float() / (len(LEVEL_NAMES) - 1)).unsqueeze(-1)

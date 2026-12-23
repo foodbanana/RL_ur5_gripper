@@ -51,7 +51,7 @@ class grasp_judge(ManagerTermBase):
         empty_angle: At or above this angle the gripper closed on nothing [rad].
         confirm_time: N [s] the fingers must stay stopped in range.
         stall_speed: Below this angle speed the fingers count as stopped [rad/s].
-        hold_time: T_hold [s] after the confirmation.
+        hold_time: T_hold [s] after the confirmation (a curriculum term overrides it per env).
         slip_limit: delta [m], largest grasp-point motion in the gripper frame during the hold.
         close_timeout: [s] from the close command to the confirmation.
         gripper_body: Body the TCP offset is given in.
@@ -102,6 +102,8 @@ class grasp_judge(ManagerTermBase):
         self.last_confirm_angle = torch.zeros(n, device=dev)
         self.last_slip = torch.zeros(n, device=dev)
         self.episodes_done = torch.zeros(n, dtype=torch.long, device=dev)
+        self.hold_time_env: torch.Tensor | None = None
+        """Per-env T_hold [s] set by the curriculum (``curriculum.HOLD_TIME``); None: the ``hold_time`` param."""
 
     # -- state read by other terms --
     @property
@@ -235,7 +237,8 @@ class grasp_judge(ManagerTermBase):
         opened = holding & ~slipped & ~in_range
         self.fail_reason.masked_fill_(slipped, FAIL_SLIP)
         self.fail_reason.masked_fill_(opened, FAIL_OPENED)
-        held = holding & ~slipped & ~opened & (self.time - self.t_confirm >= hold_time)
+        t_hold = hold_time if self.hold_time_env is None else self.hold_time_env
+        held = holding & ~slipped & ~opened & (self.time - self.t_confirm >= t_hold)
 
         self.failed_now = failed_close | slipped | opened
         self.success_now = held

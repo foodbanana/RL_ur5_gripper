@@ -22,7 +22,6 @@ import isaaclab.utils.math as math_utils
 from isaaclab.managers import ActionTerm, ActionTermCfg
 from isaaclab.utils import configclass
 
-from drone_grasp_rl.assets import stewart as st
 from drone_grasp_rl.assets import stewart_v2 as sv
 from drone_grasp_rl.tasks.grasp.mdp.actions import (
     ProfiledBinaryJointPositionAction,
@@ -30,6 +29,8 @@ from drone_grasp_rl.tasks.grasp.mdp.actions import (
 )
 
 from ..kinematics import SerialArmKinematics
+from .base_motion import LevelSineMotion
+from .curriculum import played_level
 
 if TYPE_CHECKING:
     from isaaclab.assets import Articulation
@@ -282,9 +283,9 @@ class StewartV2Motion(ActionTerm):
 
     Versions: ``sim`` (six servo joints, position + velocity targets, ``stewart_v2.sim_joint_targets``), ``stable``
     (the sim platform held at zero) and ``real`` (leg actuators, ``stewart_v2.real_leg_targets``). The pose comes
-    from the v1 motion generators (``assets/stewart.py``: per-axis sines with random frequency scale and phase per
-    reset, presets ``static`` / ``small`` / ``mid`` / ``big``); ``amplitude_scale`` (curriculum) multiplies it.
-    :meth:`command_at` gives the command ``h`` s ahead (the predictor's oracle future).
+    from :class:`~.base_motion.LevelSineMotion` (sum of sines per axis) at the episode's curriculum level
+    (``curriculum.played_level``; without a curriculum a level drawn from ``fallback_levels``); ``amplitude_scale``
+    multiplies it. :meth:`command_at` gives the command ``h`` s ahead (the predictor's oracle future).
     """
 
     cfg: StewartV2MotionCfg
@@ -299,12 +300,8 @@ class StewartV2Motion(ActionTerm):
         # pose (x, y, z, roll, pitch, yaw) -> sim joint order, taken once from stewart_v2 (its list index would be
         # copied to the GPU on every call)
         self._sim_perm = sv.pose_to_sim_joint_pos(torch.arange(6.0)[None])[0].long().to(dev)
-        self.preset_names = list(cfg.preset_weights)
-        w = torch.tensor([cfg.preset_weights[k] for k in self.preset_names], device=dev, dtype=torch.float32)
-        self._preset_probs = w / w.sum()
-        self._preset_scale = torch.tensor([st.MOTION_PRESETS[k] for k in self.preset_names], device=dev)
-        self.preset_index = torch.zeros(n, dtype=torch.long, device=dev)
-        self.motion = st.SineMotion(n, dev, ramp_time=cfg.ramp_time)
+        self._fallback = torch.tensor(cfg.fallback_levels, dtype=torch.long, device=dev)
+        self.motion = LevelSineMotion(n, dev, ramp_time=cfg.ramp_time)
         self.amplitude_scale = cfg.amplitude_scale
         self.time = torch.zeros(n, device=dev)
         self.command = torch.zeros(n, 6, device=dev)
@@ -347,14 +344,26 @@ class StewartV2Motion(ActionTerm):
         self._asset.set_joint_position_target_index(target=pos, joint_ids=self._drive_ids)
         self._asset.set_joint_velocity_target_index(target=vel, joint_ids=self._drive_ids)
 
+    @property
+    def level(self) -> torch.Tensor:
+        """Curriculum level (long, N) of each env's current motion."""
+        return self.motion.level
+
+    def set_level(self, env_ids: torch.Tensor, level: torch.Tensor | int) -> None:
+        """Start a new motion at ``level`` for ``env_ids`` (time back to 0, ramping in)."""
+        if isinstance(level, int):
+            level = torch.full((env_ids.numel(),), level, dtype=torch.long, device=self.device)
+        self.motion.reset(env_ids, level)
+        self.time[env_ids] = 0.0
+
     def reset(self, env_ids: Sequence[int] | slice | None = None) -> None:
         ids = _ids(env_ids, self.num_envs, self.device)
         if ids.numel() == 0:
             return
-        preset = torch.multinomial(self._preset_probs, ids.numel(), replacement=True)
-        self.preset_index[ids] = preset
-        self.motion.reset(ids, self._preset_scale[preset])
-        self.time[ids] = 0.0
+        level = played_level(self._env, ids)
+        if level is None:
+            level = self._fallback[torch.randint(0, self._fallback.numel(), (ids.numel(),), device=self.device)]
+        self.set_level(ids, level)
 
 
 @configclass
@@ -365,10 +374,11 @@ class StewartV2MotionCfg(ActionTermCfg):
 
     version: str = "sim"
     """``stable``, ``sim`` or ``real`` (must match the robot cfg's Stewart version)."""
-    preset_weights: dict[str, float] = {"mid": 1.0}
+    fallback_levels: tuple[int, ...] = (0, 1, 2)
+    """Levels drawn (uniformly) per reset when the env has no curriculum term (``curriculum.py`` table)."""
     amplitude_scale: float = 1.0
-    ramp_time: float = st.RAMP_TIME
-    """[s] the motion ramps in from zero after each reset."""
+    ramp_time: float = 1.0
+    """[s] the motion ramps in from zero after each reset (v1 found 5 s let the teacher grasp before the motion)."""
 
 
 class GripperCloseAction(ProfiledBinaryJointPositionAction):

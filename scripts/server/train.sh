@@ -57,7 +57,13 @@ case "$cmd" in
     ;;
   status)
     if running; then echo "$name: running (process group $(cat "$pidfile"))"; else echo "$name: not running"; fi
-    grep -E "Learning iteration|Mean reward|Mean episode length" "$OUT/$name.log" 2>/dev/null | tail -3 || true
+    # the last iteration block: speed, reward per term, curriculum, terminations, ETA (ANSI colors removed)
+    if [[ -f "$OUT/$name.log" ]]; then
+      awk '/Learning iteration/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' "$OUT/$name.log" \
+        | sed 's/\x1b\[[0-9;]*m//g' \
+        | grep -E "Learning iteration|Steps per second|Mean reward|Mean episode length|Mean action std|Episode_Reward/|Curriculum/|Episode_Termination/|Time elapsed|ETA" \
+        || true
+    fi
     [[ -f "$OUT/$name.txt" ]] && { echo "--- summary"; cat "$OUT/$name.txt"; }
     nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader -i "$DGR_GPU"
     ;;

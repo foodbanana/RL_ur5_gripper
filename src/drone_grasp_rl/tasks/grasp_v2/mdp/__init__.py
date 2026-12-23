@@ -20,6 +20,7 @@ from .actions import (  # noqa: F401
     TcpIncrementAction,
     TcpIncrementActionCfg,
 )
+from .curriculum import LEVEL_NAMES, MAX_LEVEL, get_curriculum, grasp_curriculum, played_level  # noqa: F401
 from .drone import DroneHoverControllerV2, DroneHoverControllerV2Cfg, reset_drone_in_region  # noqa: F401
 from .judge import (  # noqa: F401
     APPROACH,
@@ -36,6 +37,7 @@ from .observations import (  # noqa: F401
     base_lin_vel_w,
     base_motion_state,
     base_rpy,
+    curriculum_level,
     drone_ang_vel_b,
     drone_contact_force,
     drone_lin_vel_b,
