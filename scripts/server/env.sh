@@ -19,14 +19,32 @@ fi
 _dgr_gpu="${1:-}"
 if [[ "$_dgr_gpu" != 0 && "$_dgr_gpu" != 1 ]]; then
   echo "usage: source scripts/server/env.sh <0|1>   (GPU 0/1 = RTX PRO 6000 Max-Q; 2/3 are A100s, not used)" >&2
+  unset _dgr_gpu
   return 1
 fi
 # nvidia-smi numbers GPUs in PCI bus order; CUDA_DEVICE_ORDER=PCI_BUS_ID makes CUDA use the same numbers.
 _dgr_name="$(nvidia-smi --query-gpu=name --format=csv,noheader -i "$_dgr_gpu" 2>/dev/null)"
 case "$_dgr_name" in
   *"RTX PRO 6000"*) ;;
-  *) echo "GPU $_dgr_gpu is '${_dgr_name:-not found}', expected an RTX PRO 6000 Max-Q" >&2; return 1 ;;
+  *) echo "GPU $_dgr_gpu is '${_dgr_name:-not found}', expected an RTX PRO 6000 Max-Q" >&2
+     unset _dgr_gpu _dgr_name; return 1 ;;
 esac
+# Other people's projects run on this server: never start on a GPU that already runs someone's job. Compute
+# processes on the GPU -> refuse; memory in use without one (a desktop, a renderer) -> warn. Our own earlier job
+# counts too (one job per GPU); DGR_ALLOW_BUSY_GPU=1 overrides after checking nvidia-smi that it is ours.
+_dgr_uuid="$(nvidia-smi --query-gpu=uuid --format=csv,noheader -i "$_dgr_gpu" 2>/dev/null)"
+_dgr_apps="$(nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader 2>/dev/null \
+  | grep -F "$_dgr_uuid" || true)"
+_dgr_used="$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i "$_dgr_gpu" 2>/dev/null)"
+if [[ -n "$_dgr_apps" && "${DGR_ALLOW_BUSY_GPU:-0}" != 1 ]]; then
+  echo "GPU $_dgr_gpu already runs a job (maybe someone else's); pick the other GPU or wait:" >&2
+  echo "$_dgr_apps" | sed 's/^/  /' >&2
+  unset _dgr_gpu _dgr_name _dgr_uuid _dgr_apps _dgr_used
+  return 1
+fi
+if [[ "${_dgr_used:-0}" =~ ^[0-9]+$ && "$_dgr_used" -gt 2048 ]]; then
+  echo "warning: GPU $_dgr_gpu already has ${_dgr_used} MiB in use without a compute job; check nvidia-smi" >&2
+fi
 
 export DGR_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export DGR_WS="$(dirname "$DGR_REPO")"
@@ -43,6 +61,7 @@ case ":$PATH:" in
 esac
 export UV_CACHE_DIR="$DGR_WS/cache/uv"
 export UV_PYTHON_INSTALL_DIR="$DGR_WS/python"
+export UV_LINK_MODE=hardlink   # .venv and the cache share files (same disk): the 25 GB is stored once
 
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export CUDA_VISIBLE_DEVICES="$_dgr_gpu"
@@ -50,6 +69,10 @@ export CUDA_VISIBLE_DEVICES="$_dgr_gpu"
 # Kit opens many files; the soft limit here is 1024 (hard limit is much higher). This shell only.
 _dgr_hard="$(ulimit -Hn)"
 if [[ "$_dgr_hard" == unlimited || "$_dgr_hard" -ge 65536 ]]; then ulimit -Sn 65536; fi
+
+# The CPUs are shared: our jobs (children of this shell) yield to other people's under load. GPU-bound training
+# barely notices. Only raises this shell's own niceness; it ends with the shell.
+renice -n 10 -p $$ >/dev/null 2>&1 || true
 
 # Paths from other people's setups must not leak into the project's .venv.
 unset PYTHONPATH PYTHONHOME
@@ -63,4 +86,5 @@ echo "repo      : $DGR_REPO ($(git rev-parse --abbrev-ref HEAD 2>/dev/null) $(gi
 echo "uv        : $(command -v uv || echo 'not installed yet (run scripts/server/setup.sh)')"
 echo "GPU $DGR_GPU     : $(nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader -i "$DGR_GPU")"
 echo "open files: $(ulimit -Sn)"
-unset _dgr_gpu _dgr_name _dgr_hard
+echo "disk free : $(df -h --output=avail "$DGR_WS" | tail -1 | tr -d ' ') (shared with other projects)"
+unset _dgr_gpu _dgr_name _dgr_hard _dgr_uuid _dgr_apps _dgr_used

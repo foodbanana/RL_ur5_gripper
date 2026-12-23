@@ -41,7 +41,16 @@ git lfs install --local
 git lfs pull
 echo "LFS files: $(git lfs ls-files | wc -l)"
 
-echo "== 3/4 uv sync --locked --extra isaacsim (first time: about 25 GB download)"
+# The disk is shared with other projects: the first install needs about 26 GB (.venv; the uv cache shares its
+# files by hard links) plus a few GB of Kit caches later. Leave others room: refuse below 60 GB free.
+MIN_FREE_GB=60
+free_gb="$(df --output=avail -BG "$DGR_WS" | tail -1 | tr -dc '0-9')"
+if [[ ! -d "$DGR_REPO/.venv" && "$free_gb" -lt "$MIN_FREE_GB" ]]; then
+  echo "only ${free_gb} GB free on the shared disk (need ${MIN_FREE_GB}); not installing" >&2
+  exit 1
+fi
+
+echo "== 3/4 uv sync --locked --extra isaacsim (first time: about 25 GB download, ${free_gb} GB free)"
 uv sync --locked --extra isaacsim
 
 echo "== 4/4 Isaac Sim patch"
