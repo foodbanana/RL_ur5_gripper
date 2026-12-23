@@ -10,8 +10,11 @@ The actor sees what the student can measure, with the errors drawn per episode f
 
 - :class:`drone_estimate`: the drone estimate from the drone's marker and the arm FK, the design's 8 values
   (``e^B``, its rate, valid, age) plus ``e^T`` and the drone yaw. Marker-level white noise (larger along the line of
-  sight), a per-episode hand-eye calibration offset, a per-episode delay and random marker losses that hold the last
-  estimate. Image-specific errors (distance-dependent PnP bias, occlusion by geometry) come with the student.
+  sight), a per-episode hand-eye calibration offset and delay. The marker is lost when the camera cannot see it
+  (design: no view reward, losses from the camera view geometry instead, so the teacher learns to keep the drone in
+  view and the student can copy it): outside the D456 color image, facing away, or out of the detection range; plus
+  rare random detection misses. A loss holds the last estimate. Occlusion by the fingers and image-specific errors
+  (distance-dependent PnP bias) come with the student.
 - :class:`base_measurement`: the base state at one of two input levels, drawn per episode: L1 (motion capture: pose,
   position and velocity, small noise and delay, short occlusions) or L2 (IMU/AHRS: attitude with bias and drift, no
   translation), with the sensor mode as an input (design: one teacher for both students, user decision 12/21).
@@ -35,16 +38,21 @@ import isaaclab.utils.math as math_utils
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 
 from drone_grasp_rl.assets.base_imu import AhrsAttitudeNoise, GzImuNoise
+from drone_grasp_rl.assets.cameras import D456
+from drone_grasp_rl.assets.drone_markers import MARKERS
 
 from .judge import get_judge
 
 if TYPE_CHECKING:
-    from isaaclab.envs import ManagerBasedEnv
+    from isaaclab.envs import ManagerBasedEnv, ManagerBasedRLEnv
     from isaaclab.managers import ObservationTermCfg
 
     from .actions import TcpIncrementAction
 
 SENSOR_MODES = ("L1", "L2")
+WRIST_COLOR_OPTICAL_OFFSET = (0.02135, -0.0115, 0.0)
+"""Color optical center in the ``wrist_camera`` link [m] (URDF ``wrist_camera_color_optical_frame_joint``). The link
+has the ROS ``camera_link`` axes: +x out of the lens (optical axis), +y left, +z up; image right = -y, down = -z."""
 DRONE_ESTIMATE_DIM = 13
 BASE_MEASUREMENT_DIM = 14
 
@@ -143,8 +151,21 @@ class drone_estimate(_SteppedTerm):
     Per episode: delay ``U(delay)`` [s]; noise scale ``U(noise_scale)`` on the white noise ``sigma_lat = a + b r``
     across and ``sigma_los = a + b r`` along the camera-to-drone line (r = that distance); calibration offset
     ``N(0, calib_pos)`` [m] and ``N(0, calib_rot)`` [rad] in the TCP frame; rate noise ``U(vel_noise) + vel_noise_r
-    r`` [m/s]; yaw noise ``U(yaw_noise)`` and offset ``N(0, yaw_offset)`` [rad]; loss start probability per step
-    ``U(drop_prob)``, loss length ``drop_steps``. During a loss all values hold the last estimate.
+    r`` [m/s]; yaw noise ``U(yaw_noise)`` and offset ``N(0, yaw_offset)`` [rad]; random detection misses: start
+    probability per step ``U(drop_prob)``, length ``drop_steps``.
+
+    During a loss all values hold the last estimate (design: the input keeps its last value): an MLP actor can
+    extrapolate ``e^B + rate * age`` itself. Holding the drone point in the base frame and subtracting the current FK
+    instead was tried: it removes the arm's own motion but adds the base-induced drone motion in the base frame
+    (estimate error while tracking 6.5 -> 11.4 mm RMS at C2), so the relative estimate is kept.
+
+    View (evaluated at the capture time, i.e. delayed with the rest): the marker (``drone_marker`` of
+    ``assets/drone_markers.py``, under the body, facing down) is seen if its whole black square lies inside the
+    ``camera`` color image (intrinsics of ``assets/cameras.py``) with ``view_margin_px`` to spare, its depth along the
+    optical axis is within ``view_depth`` [m] (near end: the closest distance of the D456 blur measurement, 0.084 m,
+    where the 4 cm ArUco marker still had sharp edges; far end: a 3 cm square at 1.5 m is 8 px per edge), and it faces
+    the camera within ``view_max_angle`` [rad].
+    :attr:`visible_share` is the share of envs that saw it on the last step (for logs and checks).
     """
 
     def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
@@ -157,8 +178,18 @@ class drone_estimate(_SteppedTerm):
         self._robot = robot
         self._drone = env.scene[p["drone_cfg"].name]
         max_delay = p["delay"][1]
-        # delayed truth: e^B 3, rate 3, yaw (sin, cos) 2, camera-to-drone line in the base frame 3, TCP quat in base 4
-        self.line = DelayLine(n, 15, max_delay / self.dt, dev)
+        cam = {"d456": D456}[p["camera"]]
+        self._intr = (cam.fx, cam.fy, cam.cx, cam.cy, cam.width, cam.height)
+        marker = MARKERS[p["drone_marker"]][0]
+        self._marker_pos = torch.tensor(marker.frame_xyz(), device=dev)
+        self._marker_half = marker.size / 2.0
+        self._optical = torch.tensor(WRIST_COLOR_OPTICAL_OFFSET, device=dev)
+        self.visible_share = torch.zeros((), device=dev)
+        # running sums for :func:`marker_stats`: steps, in view, valid, steps within 10 cm, in view within 10 cm
+        self.stat_sums = torch.zeros(5, device=dev)
+        # delayed truth: e^B 3, rate 3, yaw (sin, cos) 2, camera-to-drone line in the base frame 3, TCP quat in base 4,
+        # marker seen 1
+        self.line = DelayLine(n, 16, max_delay / self.dt, dev)
         self.drops = Dropouts(n, dev)
         self.delay = torch.zeros(n, device=dev)
         self.scale = torch.ones(n, device=dev)
@@ -190,6 +221,33 @@ class drone_estimate(_SteppedTerm):
         self.age[ids] = 0.0
         self._invalidate()
 
+    def marker_view(self) -> tuple[torch.Tensor, ...]:
+        """Marker as the camera sees it now: depth along the optical axis [m], pixel center (u, v), half the black
+        square [px], cosine between the marker normal and the direction to the camera; each (N,)."""
+        fx, fy, cx, cy = self._intr[:4]
+        cam = self._robot.data.body_link_pose_w.torch[:, self._cam]
+        cq = cam[:, 3:7]
+        center = cam[:, :3] + math_utils.quat_apply(cq, self._optical.expand(cq.shape[0], 3))
+        dq = self._drone.data.root_quat_w.torch
+        marker = self._drone.data.root_pos_w.torch + math_utils.quat_apply(dq, self._marker_pos.expand(dq.shape[0], 3))
+        v = math_utils.quat_apply_inverse(cq, marker - center)  # camera_link axes
+        z = v[:, 0].clamp(min=1e-4)
+        u_px = cx - fx * v[:, 1] / z
+        v_px = cy - fy * v[:, 2] / z
+        normal = math_utils.quat_apply(dq, torch.tensor([0.0, 0.0, -1.0], device=dq.device).expand(dq.shape[0], 3))
+        to_cam = torch.nn.functional.normalize(center - marker, dim=-1)
+        return v[:, 0], u_px, v_px, fx * self._marker_half / z, (normal * to_cam).sum(-1)
+
+    def marker_seen(self) -> torch.Tensor:
+        """The camera sees the marker now (view geometry of the class docstring), (N,) bool."""
+        p = self.p
+        w, h = self._intr[4:]
+        depth, u_px, v_px, half, cos = self.marker_view()
+        half = half + p["view_margin_px"]
+        in_image = (u_px - half >= 0) & (u_px + half <= w) & (v_px - half >= 0) & (v_px + half <= h)
+        in_range = (depth >= p["view_depth"][0]) & (depth <= p["view_depth"][1])
+        return in_image & in_range & (cos >= math.cos(p["view_max_angle"]))
+
     def _truth(self, env: ManagerBasedEnv, action_name: str, judge_term: str) -> torch.Tensor:
         j = get_judge(env, judge_term)
         arm: TcpIncrementAction = env.action_manager.get_term(action_name)
@@ -204,7 +262,13 @@ class drone_estimate(_SteppedTerm):
         cam_w = self._robot.data.body_link_pose_w.torch[:, self._cam, :3]
         los = math_utils.quat_apply_inverse(bq, self._drone.data.root_pos_w.torch - cam_w)
         tcp_qb = math_utils.quat_mul(math_utils.quat_conjugate(bq), tcp_q)
-        return torch.cat([e_b, rate, torch.sin(yaw)[:, None], torch.cos(yaw)[:, None], los, tcp_qb], dim=-1)
+        seen = self.marker_seen().float()[:, None]
+        near = (e_b.norm(dim=-1, keepdim=True) < 0.10).float()
+        self.stat_sums[0] += seen.shape[0]
+        self.stat_sums[1] += seen.sum()
+        self.stat_sums[3] += near.sum()
+        self.stat_sums[4] += (seen * near).sum()
+        return torch.cat([e_b, rate, torch.sin(yaw)[:, None], torch.cos(yaw)[:, None], los, tcp_qb, seen], dim=-1)
 
     def __call__(
         self,
@@ -219,9 +283,14 @@ class drone_estimate(_SteppedTerm):
         vel_noise_r: float = 0.03,
         yaw_noise: tuple[float, float] = (math.radians(0.5), math.radians(2.0)),
         yaw_offset: float = math.radians(1.0),
-        drop_prob: tuple[float, float] = (0.0, 0.03),
-        drop_steps: tuple[int, int] = (1, 20),
+        drop_prob: tuple[float, float] = (0.0, 0.01),
+        drop_steps: tuple[int, int] = (1, 10),
         max_age: float = 1.0,
+        camera: str = "d456",
+        drone_marker: str = "spry_plus",
+        view_depth: tuple[float, float] = (0.08, 1.5),
+        view_max_angle: float = math.radians(70.0),
+        view_margin_px: float = 2.0,
         action_name: str = "arm_action",
         judge_term: str = "grasp_success",
         camera_body: str = "wrist_camera",
@@ -235,7 +304,7 @@ class drone_estimate(_SteppedTerm):
         n, dev = env.num_envs, env.device
         self.line.push(self._truth(env, action_name, judge_term))
         x = self.line.read(self.delay)
-        e_b, rate, yaw_sc, los, tcp_qb = x[:, :3], x[:, 3:6], x[:, 6:8], x[:, 8:11], x[:, 11:15]
+        e_b, rate, yaw_sc, los, tcp_qb, seen = x[:, :3], x[:, 3:6], x[:, 6:8], x[:, 8:11], x[:, 11:15], x[:, 15]
         tcp_qb = torch.nn.functional.normalize(tcp_qb, dim=-1)
         # white noise across / along the camera-to-drone line, scaled per episode
         r = los.norm(dim=-1, keepdim=True).clamp(min=1e-3)
@@ -255,7 +324,9 @@ class drone_estimate(_SteppedTerm):
         meas = torch.cat([e_b, e_t, rate, torch.sin(2.0 * yaw)[:, None], torch.cos(2.0 * yaw)[:, None]], dim=-1)
 
         first = env.episode_length_buf == 0
-        valid = self.drops.step(self.drop_prob, drop_steps) & ~first
+        valid = (seen > 0.5) & self.drops.step(self.drop_prob, drop_steps) & ~first
+        self.visible_share = (seen > 0.5).float().mean()
+        self.stat_sums[2] += valid.sum()
         self.held = torch.where(valid[:, None], meas, torch.where(first[:, None], torch.zeros_like(meas), self.held))
         self.age = torch.where(valid, self.delay * self.dt, torch.where(first, 0.0, self.age + self.dt))
         self.line.count.masked_fill_(first, 0)  # the reset step's sample may predate the reset
@@ -263,6 +334,25 @@ class drone_estimate(_SteppedTerm):
         # order: e^B, e^T, rate, valid, age, yaw sin/cos
         self.out = torch.cat([self.out[:, :9], self.out[:, 11:13], self.out[:, 9:11]], dim=-1)
         return self.out
+
+
+def marker_stats(
+    env: ManagerBasedRLEnv, env_ids, group: str = "policy", term: str = "drone"
+) -> dict[str, torch.Tensor]:
+    """Curriculum-manager logger (changes nothing): share of steps since the last call with the marker in the camera
+    view, with a valid estimate, and in view while the TCP is within 10 cm of the grasp point (where the teacher must
+    keep the drone in view or approach on held values)."""
+    om = env.observation_manager
+    est = om._group_obs_term_cfgs[group][om.active_terms[group].index(term)].func
+    s = est.stat_sums
+    out = {
+        "in_view": s[1] / s[0].clamp(min=1.0),
+        "valid": s[2] / s[0].clamp(min=1.0),
+        "in_view_near": s[4] / s[3].clamp(min=1.0),
+        "near_share": s[3] / s[0].clamp(min=1.0),
+    }
+    s.zero_()
+    return out
 
 
 class base_measurement(_SteppedTerm):

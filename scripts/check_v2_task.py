@@ -18,9 +18,10 @@ curriculum term stays on, fixed at C0 (platform still, hover without drift); che
             angle at the confirmation (the range the judge needs) and the slip
 6. empty    closing with no drone between the fingers: the judge fails the grasp as missed (and does not confirm
             while the fingers pass through the grip range)
-7. sensor   actor measurement models (``mdp/sensors.py``), drone in the grasp region, platform at C2, arm still,
-            half the envs at L1 and half at L2: drone estimate error against the true ``e^B`` (< 2 cm RMS, mostly
-            delay x rate), share of valid marker samples (> 0.7), RMS error of the gravity direction (L1 < 0.6 deg:
+7. sensor   actor measurement models (``mdp/sensors.py``), drone in the grasp region, platform at C2, TCP held 8 cm
+            below the grasp point, half the envs at L1 and half at L2: marker in the camera view (> 50 % of the
+            samples), drone estimate error against the true ``e^B`` (< 2 cm RMS, mostly delay x rate), valid samples
+            (> 70 % of the samples in view: random misses on top), RMS error of the gravity direction (L1 < 0.6 deg:
             calibration offset, delay and occlusion holds; L2 < 1.0 deg), L1 position error (< 1 cm RMS), L2 yaw /
             position / velocity exactly 0, all finite
 
@@ -238,14 +239,34 @@ def main():
         def track(goal, close=False):
             act(((goal() - arm.pos_target) / arm.cfg.max_step).clamp(-1.0, 1.0), close)
 
+        om = env.observation_manager
+        names = om.active_terms["policy"]
+        drone_m = om._group_obs_term_cfgs["policy"][names.index("drone")].func if "drone" in names else None
+        seen_home = int(drone_m.marker_seen().sum()) if drone_m is not None else -1
+        view_home = [float(x[0]) for x in drone_m.marker_view()] if drone_m is not None else []
         ended.clear()
         below = torch.tensor([0.0, 0.0, -0.08], device=dev)
         for _ in range(60):
             track(lambda: grasp_b() + below)
         e_below = float((arm.tcp_pose_b()[0] - (grasp_b() + below)).norm(dim=-1).max())
+        seen_below = int(drone_m.marker_seen().sum()) if drone_m is not None else -1
+        view_below = [float(x[0]) for x in drone_m.marker_view()] if drone_m is not None else []
         for _ in range(45):
             track(grasp_b)
         e_at = float((arm.tcp_pose_b()[0] - grasp_b()).norm(dim=-1).max())
+        seen_at = int(drone_m.marker_seen().sum()) if drone_m is not None else -1
+        view_at = [float(x[0]) for x in drone_m.marker_view()] if drone_m is not None else []
+        fmt_view = "depth {:.3f} m, center ({:.0f}, {:.0f}) px, half edge {:.0f} px, facing cos {:.2f}".format
+        results.append(
+            (
+                "INFO",
+                None,
+                f"marker in the wrist camera view (D456 color 640x480, depth 0.08-1.5 m, facing within 70 deg): TCP 8 "
+                f"cm; start pose {seen_home}/{n} (env 0: {fmt_view(*view_home)}), TCP 8 cm "
+                f"below the grasp point {seen_below}/{n} (env 0: {fmt_view(*view_below)}), at the grasp point "
+                f"{seen_at}/{n} (env 0: {fmt_view(*view_at)})",
+            )
+        )
         approach_ends = dict(ended)
         done0 = judge.episodes_done.clone()
         tr = torch.zeros(6, device=dev)
@@ -316,22 +337,20 @@ def main():
             )
         )
 
-        # 7. sensor models
-        om = env.observation_manager
-        names = om.active_terms["policy"]
-        drone_m = om._group_obs_term_cfgs["policy"][names.index("drone")].func
+        # 7. sensor models (the TCP holds 8 cm below the grasp point: the marker in view)
         base_m = om._group_obs_term_cfgs["policy"][names.index("base")].func
         ev.params["lower"], ev.params["upper"] = GRASP_REGION
         env.reset()
         base.set_level(all_ids, 2)
         base_m.l2[:] = torch.arange(n, device=dev) % 2 == 1
         down = torch.tensor([0.0, 0.0, -1.0], device=dev).expand(n, 3)
-        err_e, err_g1, err_g2, err_p1, valid, ages = [], [], [], [], [], []
+        err_e, err_g1, err_g2, err_p1, valid, ages, seen = [], [], [], [], [], [], []
         finite, l2_zero = True, True
         for k in range(150):
-            act()
-            if k < 15:
+            track(lambda: grasp_b() + below)
+            if k < 30:
                 continue
+            seen.append(drone_m.visible_share)
             d_out, b_out = drone_m.out, base_m.out
             finite &= bool(torch.isfinite(d_out).all()) and bool(torch.isfinite(b_out).all())
             truth = drone_m._truth(env, "arm_action", "grasp_success")
@@ -356,11 +375,20 @@ def main():
         e_rms, p_rms = rms(err_e), rms(err_p1)
         g1, g2 = math.degrees(rms(err_g1)), math.degrees(rms(err_g2))
         v_share = float(torch.stack(valid).mean())
+        s_share = float(torch.stack(seen).mean())
         results.append(
             (
                 "sensor",
-                finite and l2_zero and e_rms < 0.02 and v_share > 0.7 and g1 < 0.6 and g2 < 1.0 and p_rms < 0.01,
-                f"C2: drone estimate error {e_rms * 1000:.1f} mm RMS, valid {v_share * 100:.0f} %, mean age "
+                finite
+                and l2_zero
+                and e_rms < 0.02
+                and s_share > 0.5
+                and v_share > 0.7 * s_share
+                and g1 < 0.6
+                and g2 < 1.0
+                and p_rms < 0.01,
+                f"C2, TCP 8 cm below: marker in view {s_share * 100:.0f} %, valid {v_share * 100:.0f} %, drone "
+                f"estimate error {e_rms * 1000:.1f} mm RMS, mean age "
                 f"{float(torch.stack(ages).mean()) * 1000:.0f} ms; gravity direction error RMS L1 {g1:.2f} deg, "
                 f"L2 {g2:.2f} deg; L1 position error {p_rms * 1000:.1f} mm RMS; L2 unknowns zero {l2_zero}, "
                 f"finite {finite}",

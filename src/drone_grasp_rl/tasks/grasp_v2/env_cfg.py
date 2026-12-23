@@ -368,6 +368,8 @@ class TerminationsCfg:
 class CurriculumCfg:
     # per-env levels C0-C3 (C4 after the replay and shock generators), mdp/curriculum.py
     level = CurrTerm(func=mdp.grasp_curriculum, params={"init_level": 0, "max_level": mdp.MAX_LEVEL})
+    # logging only: marker in the wrist camera view (mdp/sensors.py, view geometry instead of a view reward)
+    marker = CurrTerm(func=mdp.marker_stats)
 
 
 @configclass
@@ -397,3 +399,7 @@ class GraspV2TrueObsEnvCfg(GraspV2EnvCfg):
     """The v2 env with the true-state actor (``ObservationsTrueCfg``)."""
 
     observations: ObservationsTrueCfg = ObservationsTrueCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.curriculum.marker = None  # no drone estimate to log

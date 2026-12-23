@@ -66,6 +66,7 @@ from .sensors import (  # noqa: F401
     SENSOR_MODES,
     base_measurement,
     drone_estimate,
+    marker_stats,
     measurement_params,
 )
 from .terminations import (  # noqa: F401
