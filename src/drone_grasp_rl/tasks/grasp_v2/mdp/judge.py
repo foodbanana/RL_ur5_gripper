@@ -101,6 +101,12 @@ class grasp_judge(ManagerTermBase):
         self.last_fail_reason = torch.zeros(n, dtype=torch.long, device=dev)
         self.last_confirm_angle = torch.zeros(n, device=dev)
         self.last_slip = torch.zeros(n, device=dev)
+        self.last_close_error = torch.zeros(n, device=dev)
+        self.last_contact_speed = torch.zeros(n, device=dev)
+        self.last_t_close = torch.zeros(n, device=dev)
+        self.last_t_confirm = torch.zeros(n, device=dev)
+        self.last_time = torch.zeros(n, device=dev)
+        """Values of the episode that ended last (read by the evaluation; 0 where the gripper never closed)."""
         self.episodes_done = torch.zeros(n, dtype=torch.long, device=dev)
         self.hold_time_env: torch.Tensor | None = None
         """Per-env T_hold [s] set by the curriculum (``curriculum.HOLD_TIME``); None: the ``hold_time`` param."""
@@ -154,6 +160,11 @@ class grasp_judge(ManagerTermBase):
         self.last_fail_reason[env_ids] = self.fail_reason[env_ids]
         self.last_confirm_angle[env_ids] = self.confirm_angle[env_ids]
         self.last_slip[env_ids] = self.slip[env_ids]
+        self.last_close_error[env_ids] = self.close_error[env_ids]
+        self.last_contact_speed[env_ids] = self.contact_speed[env_ids]
+        self.last_t_close[env_ids] = self.t_close[env_ids]
+        self.last_t_confirm[env_ids] = self.t_confirm[env_ids]
+        self.last_time[env_ids] = self.time[env_ids]
         self.episodes_done[env_ids] += 1
         self.confirm_angle[env_ids] = 0.0
         self.prev_angle[env_ids] = self.gripper_angle()[env_ids]

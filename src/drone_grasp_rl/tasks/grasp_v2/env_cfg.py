@@ -226,6 +226,52 @@ class ObservationsCfg:
 
 
 @configclass
+class ObservationsTrueCfg:
+    """Actor with the true drone and base state (the layout before the measurement models, server run
+    ``v2_teacher_b``, commit 554141a): evaluates those checkpoints and serves as the information ablation."""
+
+    @configclass
+    class PolicyCfg(ObsGroup):
+        arm_joint_pos = ObsTerm(func=mdp.joint_pos, params={"asset_cfg": _ARM})
+        arm_joint_vel = ObsTerm(func=mdp.joint_vel, params={"asset_cfg": _ARM})
+        gripper_pos = ObsTerm(
+            func=mdp.joint_pos, params={"asset_cfg": SceneEntityCfg("robot", joint_names=[GRIPPER_JOINT_NAME])}
+        )
+        gripper_closing = ObsTerm(func=mdp.gripper_closing)
+        tcp_pos = ObsTerm(func=mdp.tcp_pos_b)
+        tcp_target = ObsTerm(func=mdp.tcp_target_b)
+        drone_pos = ObsTerm(func=mdp.drone_pos_b)
+        drone_vel = ObsTerm(func=mdp.drone_lin_vel_b)
+        drone_yaw = ObsTerm(func=mdp.drone_yaw_rel)
+        grasp_in_tcp = ObsTerm(func=mdp.grasp_in_tcp)
+        base_rpy = ObsTerm(func=mdp.base_rpy)
+        base_ang_vel = ObsTerm(func=mdp.base_ang_vel)
+        actions = ObsTerm(func=mdp.last_action)
+        phase = ObsTerm(func=mdp.judge_phase)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    @configclass
+    class CriticCfg(ObsGroup):
+        drone_quat = ObsTerm(func=mdp.drone_quat_b)
+        drone_ang_vel = ObsTerm(func=mdp.drone_ang_vel_b)
+        base_lin_vel = ObsTerm(func=mdp.base_lin_vel_w)
+        base_motion = ObsTerm(func=mdp.base_motion_state)
+        drone_contact = ObsTerm(func=mdp.drone_contact_force, scale=0.1)
+        time_left = ObsTerm(func=mdp.time_left)
+        level = ObsTerm(func=mdp.curriculum_level)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    policy: PolicyCfg = PolicyCfg()
+    critic: CriticCfg = CriticCfg()
+
+
+@configclass
 class EventCfg:
     # domain randomization: SPRY+ mass and COM (spec 0.758 kg, COM an estimate; +-15 % / +-1 cm until measured, then
     # about +-5 %)
@@ -344,3 +390,10 @@ class GraspV2EnvCfg(ManagerBasedRLEnvCfg):
         self.sim.physics = DroneGraspPhysicsCfg()
         self.sim.default_visualizer_cfg = VisualizerCfg(eye=(2.2, -2.0, 2.2), lookat=(0.5, 0.0, 1.5))
         self.actions.drone_hover.judge_term = "grasp_success"
+
+
+@configclass
+class GraspV2TrueObsEnvCfg(GraspV2EnvCfg):
+    """The v2 env with the true-state actor (``ObservationsTrueCfg``)."""
+
+    observations: ObservationsTrueCfg = ObservationsTrueCfg()

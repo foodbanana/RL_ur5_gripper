@@ -1,0 +1,257 @@
+"""Evaluate a v2 grasp policy on the condition grid (design tex, "조건 격자" and "지표").
+
+Every env plays one episode in one cell; all cells run in one batch (env i -> cell i // envs_per_cell). Cells: the
+still base, then base frequency {0.2, 0.5, 1.0, 1.5, 2.0} Hz x amplitude {small, mid, big} (the curriculum's C1 / C2 /
+C3 amplitude bounds on all six axes at once: heave 3 / 6 / 10 cm, roll and pitch 2 / 4 / 6 deg, ...), one sine per
+axis at the cell frequency with a random phase, after the usual 1 s ramp. Training covers up to 1.5 Hz, so the 2 Hz
+column is unseen. The drone drifts at the curriculum's C2 preset without gusts, T_hold = 1 s, and the measurement
+errors and mass / COM randomization stay as in training.
+
+Per cell: success rate with its 95 % Wilson interval, median closing error, contact speed, slip and time of the close
+command, and how the failures ended. Summary: A80 (share of the 15 moving cells at >= 80 % success) and f50 per
+amplitude (frequency where success falls below 50 %, linear between grid points). Results go to
+``outputs/eval/<name>/`` (cells.csv, summary.json) and the short table to stdout (paste it from the server).
+
+Usage (from the repository root; on the server after ``source scripts/server/env.sh <gpu>``, add
+``--kit_args "$DGR_KIT_ARGS"``):
+
+    uv run --extra isaacsim python scripts/eval_v2.py --checkpoint logs/rsl_rl/<exp>/<run>/model_2999.pt \\
+        --name teacher_b [--task DroneGraspRl-V2-Grasp-RB10-TrueObs] [--envs_per_cell 256] [--level L1|L2]
+"""
+
+import argparse
+import contextlib
+import csv
+import json
+import math
+import os
+import sys
+
+import gymnasium as gym
+import torch
+
+from isaaclab.app import add_launcher_args, launch_simulation
+
+import isaaclab_tasks  # noqa: F401
+from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
+
+import drone_grasp_rl.tasks  # noqa: F401
+
+FREQS = (0.2, 0.5, 1.0, 1.5, 2.0)
+AMPS = ("small", "mid", "big")
+TRAIN_MAX_HZ = 1.5
+
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("--task", default="DroneGraspRl-V2-Grasp-RB10")
+parser.add_argument("--checkpoint", required=True, help="RSL-RL checkpoint (model_<it>.pt)")
+parser.add_argument("--name", default=None, help="output folder under outputs/eval (default: checkpoint run name)")
+parser.add_argument("--envs_per_cell", type=int, default=256)
+parser.add_argument("--level", choices=("mixed", "L1", "L2"), default="mixed", help="base input level")
+parser.add_argument("--seed", type=int, default=1)
+add_launcher_args(parser)
+args_cli, hydra_args = setup_preset_cli(parser, sys.argv[1:])
+sys.argv = [sys.argv[0]] + hydra_args
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n == 0:
+        return float("nan"), float("nan")
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return c - h, c + h
+
+
+def median(x: torch.Tensor) -> float:
+    return float(x.median()) if x.numel() else float("nan")
+
+
+def f50(rates: list[float]) -> float:
+    """First frequency where the success rate falls below 50 % (linear between grid points); inf if never."""
+    if rates[0] < 0.5:
+        return FREQS[0]
+    for i in range(1, len(FREQS)):
+        if rates[i] < 0.5:
+            r0, r1 = rates[i - 1], rates[i]
+            return FREQS[i - 1] + (r0 - 0.5) / (r0 - r1) * (FREQS[i] - FREQS[i - 1])
+    return math.inf
+
+
+def main():
+    from isaaclab_rl.rsl_rl import (
+        RslRlVecEnvWrapper,
+        check_rsl_rl_version,
+        create_rsl_rl_runner,
+        handle_deprecated_rsl_rl_cfg,
+    )
+
+    from drone_grasp_rl.tasks.grasp_v2 import mdp
+
+    cells = [("still", 0.0)] + [(a, f) for a in AMPS for f in FREQS]
+    k = args_cli.envs_per_cell
+    n = k * len(cells)
+    env_cfg, agent_cfg = resolve_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
+    env_cfg.scene.num_envs = n
+    env_cfg.seed = args_cli.seed
+    env_cfg.curriculum.level.params["fixed_level"] = 2  # drone drift preset, no gusts, T_hold 1 s; base set below
+    if hasattr(env_cfg.observations.policy, "base"):
+        env_cfg.observations.policy.base.params["l2_prob"] = {"mixed": 0.5, "L1": 0.0, "L2": 1.0}[args_cli.level]
+    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
+    name = args_cli.name or os.path.basename(os.path.dirname(os.path.abspath(args_cli.checkpoint)))
+    out_dir = os.path.join("outputs", "eval", name)
+
+    with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
+        env = gym.make(args_cli.task, cfg=env_cfg)
+        cleanup.callback(env.close)
+        env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+        u = env.unwrapped
+        dev = u.device
+        runner = create_rsl_rl_runner(env, agent_cfg)
+        runner.load(args_cli.checkpoint)
+        policy = runner.get_inference_policy(device=dev)
+
+        # cell motion: one sine per axis at the cell frequency, the level's full amplitude bound, random phases
+        base = u.action_manager.get_term("base_motion")
+        m = base.motion
+        amp = torch.zeros(n, 6, device=dev)
+        freq = torch.zeros(n, device=dev)
+        level_of = {"small": 1, "mid": 2, "big": 3}
+        for c, (a, f) in enumerate(cells):
+            if a != "still":
+                amp[c * k : (c + 1) * k] = torch.tensor(mdp.curriculum.BASE_AMPLITUDE[level_of[a]], device=dev)
+                freq[c * k : (c + 1) * k] = f
+        m.a.zero_()
+        m.a[:, :, 0] = amp
+        m.w.zero_()
+        m.w[:, :, 0] = 2.0 * math.pi * freq[:, None]
+        m.phase[:, :, 0] = 2.0 * math.pi * torch.rand(n, 6, device=dev)
+
+        judge = mdp.get_judge(u)
+        tm = u.termination_manager
+        names = list(tm.active_terms)
+        done = torch.zeros(n, dtype=torch.bool, device=dev)
+        rec = {
+            key: torch.zeros(n, device=dev)
+            for key in ("success", "close_error", "contact_speed", "slip", "t_close", "closed")
+        }
+        end_term = torch.full((n,), -1, dtype=torch.long, device=dev)
+        fail_reason = torch.zeros(n, dtype=torch.long, device=dev)
+        heave = torch.zeros(n, device=dev)  # peak commanded heave per env (shows the cell motion took effect)
+        obs = env.get_observations()
+        max_steps = int(u.max_episode_length) + 5
+        with torch.inference_mode():
+            for _ in range(max_steps):
+                obs, _, dones, _ = env.step(policy(obs))
+                policy.reset(dones)
+                heave = torch.where(done, heave, torch.maximum(heave, base.command[:, 2].abs()))
+                new = dones.bool() & ~done
+                if bool(new.any()):
+                    ids = new.nonzero().flatten()
+                    rec["success"][ids] = (judge.last_phase[ids] == mdp.SUCCESS).float()
+                    rec["close_error"][ids] = judge.last_close_error[ids]
+                    rec["contact_speed"][ids] = judge.last_contact_speed[ids]
+                    rec["slip"][ids] = judge.last_slip[ids]
+                    rec["t_close"][ids] = judge.last_t_close[ids]
+                    rec["closed"][ids] = (judge.last_t_close[ids] > 0).float()
+                    fail_reason[ids] = judge.last_fail_reason[ids]
+                    for t_i, t in enumerate(names):
+                        hit = tm.get_term(t)[ids].bool() & (end_term[ids] < 0)
+                        end_term[ids[hit]] = t_i
+                    done |= new
+                if bool(done.all()):
+                    break
+
+        rows = []
+        print(f"\n==== eval_v2 {name} ({args_cli.task}, level {args_cli.level}, {k} episodes per cell) ====")
+        head = ("cell", "z cm", "succ %", "95% CI", "e_c mm", "v_c cm/s", "t_cl s")
+        print("{:12s} {:>5s} {:>7s} {:>13s} {:>7s} {:>8s} {:>6s}  ends".format(*head))
+        rate = {}
+        for c, (a, f) in enumerate(cells):
+            sl = slice(c * k, (c + 1) * k)
+            fin = done[sl]
+            s = rec["success"][sl][fin]
+            closed = rec["closed"][sl][fin] > 0
+            succ = s > 0
+            ns, nf = int(succ.sum()), int(fin.sum())
+            lo, hi = wilson(ns, nf)
+            et = end_term[sl][fin]
+            ends = {names[i]: int((et == i).sum()) for i in range(len(names)) if int((et == i).sum())}
+            ends.pop("grasp_success", None)
+            if int((~fin).sum()):
+                ends["unfinished"] = int((~fin).sum())
+            row = {
+                "amplitude": a,
+                "freq_hz": f,
+                "unseen": f > TRAIN_MAX_HZ,
+                "episodes": nf,
+                "success": ns,
+                "success_rate": ns / max(nf, 1),
+                "ci_lo": lo,
+                "ci_hi": hi,
+                "close_error_mm": median(rec["close_error"][sl][fin][closed]) * 1000,
+                "contact_speed_cms": median(rec["contact_speed"][sl][fin][closed]) * 100,
+                "slip_mm": median(rec["slip"][sl][fin][succ]) * 1000,
+                "t_close_s": median(rec["t_close"][sl][fin][closed]),
+                "peak_heave_cm": float(heave[sl].max()) * 100,
+                "ends": ends,
+            }
+            rows.append(row)
+            rate[(a, f)] = row["success_rate"]
+            label = "still" if a == "still" else f"{a} {f:.1f}Hz" + ("*" if f > TRAIN_MAX_HZ else "")
+            top = ", ".join(f"{t} {v}" for t, v in sorted(ends.items(), key=lambda x: -x[1])[:3])
+            print(
+                f"{label:12s} {row['peak_heave_cm']:5.1f} {row['success_rate'] * 100:7.1f} "
+                f"[{lo * 100:5.1f},{hi * 100:5.1f}] {row['close_error_mm']:7.1f} "
+                f"{row['contact_speed_cms']:8.1f} {row['t_close_s']:6.2f}  {top}"
+            )
+        moving = [rate[(a, f)] for a in AMPS for f in FREQS]
+        a80 = sum(r >= 0.8 for r in moving) / len(moving)
+        f50s = {a: f50([rate[(a, f)] for f in FREQS]) for a in AMPS}
+        total_ends = {}
+        for row in rows:
+            for t, v in row["ends"].items():
+                total_ends[t] = total_ends.get(t, 0) + v
+        fr = fail_reason[done & (rec["closed"] > 0) & (rec["success"] == 0)]
+        judge_fails = {
+            r: int((fr == i).sum()) for i, r in enumerate(("none", "missed", "timeout", "slip", "opened")) if i > 0
+        }
+        summary = {
+            "checkpoint": os.path.abspath(args_cli.checkpoint),
+            "task": args_cli.task,
+            "level": args_cli.level,
+            "episodes_per_cell": k,
+            "A80": a80,
+            "f50_hz": f50s,
+            "success_seen": sum(rate[(a, f)] for a in AMPS for f in FREQS if f <= TRAIN_MAX_HZ)
+            / sum(1 for f in FREQS if f <= TRAIN_MAX_HZ)
+            / len(AMPS),
+            "success_unseen": sum(rate[(a, f)] for a in AMPS for f in FREQS if f > TRAIN_MAX_HZ)
+            / sum(1 for f in FREQS if f > TRAIN_MAX_HZ)
+            / len(AMPS),
+            "failure_ends": total_ends,
+            "judge_failures_after_close": judge_fails,
+        }
+        print(
+            f"A80 {a80 * 100:.0f} % of 15 moving cells; f50 "
+            + ", ".join(
+                f"{a} >2.0 Hz" if not math.isfinite(v) else (f"{a} <=0.2 Hz" if v <= FREQS[0] else f"{a} {v:.2f} Hz")
+                for a, v in f50s.items()
+            )
+            + f"; mean success seen {summary['success_seen'] * 100:.1f} %, unseen (2 Hz, *) "
+            f"{summary['success_unseen'] * 100:.1f} %"
+        )
+        print(f"failure ends: {total_ends}; judge failures after the close: {judge_fails}")
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, "cells.csv"), "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            for row in rows:
+                w.writerow({**row, "ends": json.dumps(row["ends"])})
+        with open(os.path.join(out_dir, "summary.json"), "w") as fh:
+            json.dump(summary, fh, indent=2)
+        print(f"saved {out_dir}/cells.csv, summary.json", flush=True)
+
+
+if __name__ == "__main__":
+    main()
