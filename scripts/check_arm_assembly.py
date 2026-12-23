@@ -6,8 +6,8 @@ bracket + RH-P12-RN(A) + D456, base fixed at the world origin. Prints PASS/FAIL 
 2. mass      total mass equals the generated URDF (37.750 kg; on the flange 0.655 kg)
 3. frames    gripper TCP (``rh_p12_rn_base`` + 0.11 m) and the camera body (``wrist_camera``) vs URDF forward
              kinematics at three held poses: < 1 mm, < 0.2 deg
-4. clear     no finger inside the camera body box, gripper open and closed (self collision is off in the
-             simulation, so this is geometry): smallest gap > 5 mm
+4. clear     no finger inside the camera body box, gripper open and closed (geometry, from the colliders; the
+             simulation has self collisions on and would push them apart instead): smallest gap > 5 mm
 5. sag       stretched pose (shoulder 90 deg) with the tool: joint error < 0.1 deg, shoulder torque < rated 281 N·m
 6. step      +0.5 deg on every arm joint from the home pose: settle < 0.5 s, overshoot < 5 %
 7. close     gripper closes with the profile (0.516 rad/s target) on the arm: ends 62..65.1 deg, 62 deg in 1.9..2.4 s,

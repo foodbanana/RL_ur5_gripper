@@ -129,14 +129,18 @@ RB10_1300E_CFG = ArticulationCfg(
         # Held at the spawn pose (arm tests); the v2 assembly mounts link0 on the Stewart top plate instead.
         fix_root_link=True,
         activate_contact_sensors=True,
+        # Self collisions on (as on the real robot): arm links, wrist mount, gripper and D456 collide with each other,
+        # and on the Stewart platform (assets/mounted.py keeps these props) also with the platform. Joint-connected
+        # bodies are filtered by PhysX / Newton, the bolted link6 / wrist_mount pair by the USD
+        # (scripts/convert_assets.py BOLTED_PAIRS). The fully closed fingers touch each other (~1 mm), as the real ones.
         articulation_props=[
             PhysxArticulationCfg(
-                enabled_self_collisions=False,
+                enabled_self_collisions=True,
                 solver_position_iteration_count=32,
                 solver_velocity_iteration_count=4,
                 sleep_threshold=0.0,
             ),
-            NewtonArticulationCfg(self_collision_enabled=False),
+            NewtonArticulationCfg(self_collision_enabled=True),
         ],
     ),
     init_state=ArticulationCfg.InitialStateCfg(pos=(0.0, 0.0, 0.0), joint_pos=RB10_1300E_HOME_JOINT_POS),

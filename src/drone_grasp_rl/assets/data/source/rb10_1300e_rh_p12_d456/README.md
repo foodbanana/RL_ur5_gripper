@@ -60,5 +60,8 @@ at 2.12 s, mimic error <= 0.02 deg, TCP still) and open (2.17 s).
 
 - The gripper bracket is the simplified v1 model (plate + square frame, no holes, no bolt heads).
 - Mount mass is the slicer estimate; replace `wrist_mount_v2.PRINT_MASS` with the scale value of the print.
-- Self collision is off (as v1); the finger-camera clearance is checked geometrically.
+- Self collisions are on in `assets/arms.py` (2026-12-23; v1 had them off). Joint-connected bodies are filtered by
+  the engines; the bolted `link6` / `wrist_mount` pair, whose colliders touch at the flange face, gets
+  `physics:filteredPairs` from `scripts/convert_assets.py` (`BOLTED_PAIRS`). The fully closed fingers touch (~1 mm
+  hull overlap), as the real ones. The finger-camera clearance is also checked geometrically.
 - All arm gaps of `../rb10_1300e` (N vs E model, mass, armature, friction) apply.

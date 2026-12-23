@@ -8,8 +8,9 @@ Options mirror the Isaac Sim 6.1 import used by data_collection_ur5_gripper
 (no fixed-joint merging, no collision from visuals, no self collision, no mesh merging,
 base not fixed at import time; the scene decides how the base is held).
 
-After the conversion the script stiffens the gripper's mimic coupling for Newton (see ``stiffen_gripper_mimic``);
-``--fixups_only`` applies only that to the committed USD, without converting (no simulator needed).
+After the conversion the script stiffens the gripper's mimic coupling for Newton (see ``stiffen_gripper_mimic``) and
+filters the colliders of bolted bodies that touch (``filter_bolted_pairs``); ``--fixups_only`` applies only these to
+the committed USD, without converting (no simulator needed).
 
 Assets (``--assets``, default ``ur5_rh_p12_d435i`` so that a plain run never rewrites another asset):
 
@@ -42,6 +43,10 @@ ASSETS = ("ur5_rh_p12_d435i", "rh_p12_rn_a", "rb10_1300e", "rb10_1300e_rh_p12_d4
 """Convertible assets: source ``source/<name>/urdf/<name>.urdf`` -> ``robots/<name>/<name>/<name>.usda``."""
 GRIPPER_ASSETS = ("ur5_rh_p12_d435i", "rh_p12_rn_a", "rb10_1300e_rh_p12_d456")
 """Assets that contain the gripper (its mimic fixup)."""
+BOLTED_PAIRS = {"rb10_1300e_rh_p12_d456": [("link6", "wrist_mount")]}
+"""Bodies bolted together whose colliders touch although no joint connects them directly (``link6`` -> ``tool_flange``
+-> ``wrist_mount``: the mount sits on the flange face). With self collisions on (``assets/arms.py``) PhysX and Newton
+would make permanent contacts between them, so each pair gets ``physics:filteredPairs``."""
 
 parser = argparse.ArgumentParser(description="Convert the project's source assets to USD.")
 parser.add_argument("--assets", nargs="+", choices=ASSETS, default=["ur5_rh_p12_d435i"], help="Assets to convert.")
@@ -118,6 +123,20 @@ def stiffen_gripper_mimic(out_dir: Path, name: str) -> None:
     print(f"[convert_assets] stiffer gripper mimic (solref {MIMIC_SOLREF}, solimp {MIMIC_SOLIMP}) in {layer.name}")
 
 
+def filter_bolted_pairs(out_dir: Path, name: str) -> None:
+    """Author ``UsdPhysics.FilteredPairsAPI`` for :data:`BOLTED_PAIRS` in the shared physics layer (both variants)."""
+    from pxr import Sdf, Usd, UsdPhysics  # after the app started (Kit's USD, not the pip one)
+
+    layer = out_dir / name / "payloads" / "Physics" / "physics.usda"
+    stage = Usd.Stage.Open(str(layer))
+    paths = {p.GetName(): p.GetPath() for p in stage.TraverseAll() if p.HasAPI(UsdPhysics.RigidBodyAPI)}  # overs
+    for a, b in BOLTED_PAIRS[name]:
+        rel = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(paths[a])).CreateFilteredPairsRel()
+        rel.SetTargets([Sdf.Path(paths[b])])
+    stage.GetRootLayer().Save()
+    print(f"[convert_assets] filtered bolted pairs {BOLTED_PAIRS[name]} in {layer.name}")
+
+
 def convert(name: str) -> None:
     """Convert ``source/<name>`` to ``robots/<name>`` with the options of the old Isaac Sim 6.1 import."""
     urdf = DATA_DIR / "source" / name / "urdf" / f"{name}.urdf"
@@ -143,6 +162,8 @@ def convert(name: str) -> None:
     make_paths_relative(out)
     if name in GRIPPER_ASSETS:
         stiffen_gripper_mimic(out, name)
+    if name in BOLTED_PAIRS:
+        filter_bolted_pairs(out, name)
     print(f"[convert_assets] {name} USD: {Path(converter.usd_path).relative_to(REPO_ROOT)}")
 
 
@@ -151,6 +172,8 @@ def main():
         for name in args_cli.assets:
             if name in GRIPPER_ASSETS:
                 stiffen_gripper_mimic(DATA_DIR / "robots" / name, name)
+            if name in BOLTED_PAIRS:
+                filter_bolted_pairs(DATA_DIR / "robots" / name, name)
         return
     with launch_simulation(cfg=PhysicsCfg(), launcher_args=args_cli):
         # Post-process inside the block: closing the Kit app on exit also ends the process.
