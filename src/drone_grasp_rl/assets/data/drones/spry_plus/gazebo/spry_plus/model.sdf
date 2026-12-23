@@ -11,13 +11,6 @@
           <iyy>3.41723766e-03</iyy><iyz>5.16150095e-19</iyz><izz>5.66854595e-03</izz>
         </inertia>
       </inertial>
-      <visual name="body">
-        <geometry><mesh><uri>model://spry_plus/meshes/visual/body_body.obj</uri></mesh></geometry>
-        <material>
-          <ambient>0.39 0.042 0.018 1</ambient><diffuse>0.39 0.042 0.018 1</diffuse><specular>1 1 1 1</specular>
-          <pbr><metal><roughness>0.55</roughness><metalness>0</metalness></metal></pbr>
-        </material>
-      </visual>
       <visual name="dark">
         <geometry><mesh><uri>model://spry_plus/meshes/visual/body_dark.obj</uri></mesh></geometry>
         <material>
@@ -36,6 +29,13 @@
         <geometry><mesh><uri>model://spry_plus/meshes/visual/body_metal.obj</uri></mesh></geometry>
         <material>
           <ambient>0.3 0.3 0.31 1</ambient><diffuse>0.3 0.3 0.31 1</diffuse><specular>1 1 1 1</specular>
+          <pbr><metal><roughness>0.55</roughness><metalness>0</metalness></metal></pbr>
+        </material>
+      </visual>
+      <visual name="paint">
+        <geometry><mesh><uri>model://spry_plus/meshes/visual/body_paint.obj</uri></mesh></geometry>
+        <material>
+          <ambient>0.39 0.042 0.018 1</ambient><diffuse>0.39 0.042 0.018 1</diffuse><specular>1 1 1 1</specular>
           <pbr><metal><roughness>0.55</roughness><metalness>0</metalness></metal></pbr>
         </material>
       </visual>

@@ -63,10 +63,11 @@ FRONT_FEET = {"l": (115.7, 145.0, -60.0), "r": (115.7, -145.0, -60.0)}
 REAR_SUPPORT_Z = -41.0
 """Bottom of the rear motors [mm]."""
 
-COLORS = {"body": (0.054, 0.060, 0.070), "arm": (0.042, 0.046, 0.046), "dark": (0.018, 0.018, 0.02),
+COLORS = {"paint": (0.054, 0.060, 0.070), "arm": (0.042, 0.046, 0.046), "dark": (0.018, 0.018, 0.02),
           "prop": (0.035, 0.037, 0.046), "prop_tip": (0.49, 0.21, 0.09), "metal": (0.30, 0.30, 0.31)}  # fmt: skip
 """Linear base colors from the photos (IMG_6021/6025/6054, medians against the white desk taken as albedo 0.8): a
-slightly blue dark gray body, darker arms / motors / legs, dark props with orange tips. Gimbal and metal by eye."""
+slightly blue dark gray body (``paint``: not ``body``, which is the link name), darker arms / motors / legs, dark
+props with orange tips. Gimbal and metal by eye."""
 
 _GRASP_REAR = (-30.0, [(-29, 15.0), (-26, 20.5), (-22, 24.5), (-18, 25.8), (16, 26.9)])
 _GRASP_FRONT = (60.0, [(-29, 15.0), (-26, 22.0), (-22, 25.5), (-18, 27.1), (16, 29.8)])
@@ -75,21 +76,21 @@ _UPPER_MID = (45.0, [(16, 30.8), (22, 33.7), (26, 36.7), (30, 37.0), (34, 34.1),
 
 # fmt: off
 BODY = [
-    Piece("grasp_body", "stations", {"stations": [_GRASP_REAR, _GRASP_FRONT]}, "body", tags=("grasp",)),
+    Piece("grasp_body", "stations", {"stations": [_GRASP_REAR, _GRASP_FRONT]}, "paint", tags=("grasp",)),
     Piece("rear_body", "stations", {"stations": [
         _GRASP_REAR,
         (-45.0, [(-25, 21.1), (-18, 25.1), (-10, 32.0), (-2, 33.0), (6, 32.0), (14, 28.5), (18, 27.9)]),
         (-49.0, [(-21, 21.8), (-10, 26.9), (-2, 30.0), (6, 28.4), (14, 25.3), (18, 23.0)]),
         (-53.0, [(-10, 15.7), (-2, 23.3), (6, 23.4), (14, 19.5), (18, 6.0)]),
         (-55.5, [(-4, 10.0), (8, 10.0)]),
-    ]}, "body"),
+    ]}, "paint"),
     Piece("upper_rear", "stations", {"stations": [
         (-49.0, [(16, 23.0), (26, 21.2), (30, 11.0)]),
         (-45.0, [(16, 27.9), (22, 24.6), (30, 25.6), (34, 26.2), (38, 23.5), (39.5, 12.0)]),
         (-15.0, [(16, 27.2), (26, 29.2), (30, 30.2), (34, 28.3), (38, 24.9), (41, 14.0)]),
         (15.0, [(16, 28.6), (22, 30.3), (26, 32.5), (30, 34.0), (34, 31.3), (38, 27.7), (42, 24.1), (44, 10.0)]),
         _UPPER_MID,
-    ]}, "body"),
+    ]}, "paint"),
     Piece("upper_front", "stations", {"stations": [
         _UPPER_MID,
         (70.0, [(22, 39.1), (26, 39.5), (30, 39.8), (34, 39.2), (38, 38.0), (42, 35.4), (45, 28.5), (47, 15.8)]),
@@ -98,17 +99,17 @@ BODY = [
         (130.0, [(22, 33.9), (26, 36.6), (30, 37.4), (38, 37.4), (42, 35.5), (43, 20.0)]),
         (137.0, [(26, 31.6), (30, 33.8), (34, 33.8), (38, 31.6), (40, 15.0)]),
         (144.0, [(28, 20.0), (30, 23.0), (34, 24.2), (38, 22.7)]),
-    ]}, "body"),
+    ]}, "paint"),
     Piece("front_lower", "stations", {"stations": [
         _GRASP_FRONT,
         (80.0, [(-28, 20.8), (-22, 24.1), (-18, 25.7), (-10, 26.7), (18, 26.0)]),
         (100.0, [(-18, 11.0), (-10, 20.0), (14, 31.6), (18, 34.7)]),
-    ]}, "body"),
+    ]}, "paint"),
     Piece("gimbal_camera", "box", {"center": (129.5, 0.0, -9.5), "size": (39.0, 44.0, 39.0)}, "dark"),
-    Piece("gimbal_yoke", "box", {"center": (129.0, 0.0, -10.0), "size": (20.0, 63.6, 16.0)}, "body"),
-    Piece("gimbal_mount", "box", {"center": (128.0, 0.0, 14.0), "size": (16.0, 30.0, 10.0)}, "body"),
-    Piece("front_hinge", "box", {"center": (80.0, 35.0, 9.0), "size": (19.0, 18.0, 24.0)}, "body", mirror_y=True),
-    Piece("rear_hinge", "box", {"center": (-38.5, 34.0, -9.6), "size": (30.0, 17.0, 20.8)}, "body", mirror_y=True),
+    Piece("gimbal_yoke", "box", {"center": (129.0, 0.0, -10.0), "size": (20.0, 63.6, 16.0)}, "paint"),
+    Piece("gimbal_mount", "box", {"center": (128.0, 0.0, 14.0), "size": (16.0, 30.0, 10.0)}, "paint"),
+    Piece("front_hinge", "box", {"center": (80.0, 35.0, 9.0), "size": (19.0, 18.0, 24.0)}, "paint", mirror_y=True),
+    Piece("rear_hinge", "box", {"center": (-38.5, 34.0, -9.6), "size": (30.0, 17.0, 20.8)}, "paint", mirror_y=True),
     Piece("front_arm", "beam", {"p0": (79.0, 40.0, 12.4), "p1": (114.0, 140.0, -15.0), "width": 12.0, "height": 13.4},
           "arm", mirror_y=True),
     Piece("rear_arm", "beam", {"p0": (-45.5, 46.6, -11.8), "p1": (-112.0, 118.0, -24.5), "width": 12.0,

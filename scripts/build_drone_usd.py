@@ -124,6 +124,10 @@ def new_stage(path: Path, comment: str) -> Usd.Stage:
 def looks(stage, colors: dict) -> dict:
     out = {}
     for name, rgba in colors.items():
+        # A material named like a link (``body``, ``rotorN``) also matches ``/Drone/<link>`` patterns: the PhysX contact
+        # sensor filter ``{ENV_REGEX_NS}/Drone/body`` then found two entries per env and the grasp task failed to build.
+        if name == "body" or name.startswith("rotor"):
+            raise ValueError(f"material name {name!r} is also a link name; rename the color (e.g. 'paint')")
         mat = UsdShade.Material.Define(stage, f"{ROOT}/Looks/{name}")
         sh = UsdShade.Shader.Define(stage, f"{ROOT}/Looks/{name}/Shader")
         sh.CreateIdAttr("UsdPreviewSurface")
@@ -295,8 +299,8 @@ def mavic_local_visual(mesh_path: Path):
     kept = [p for p, s in zip(parts, seen, strict=True) if s]
 
     # paint: propellers (flat parts reaching far out) with orange tips, gimbal camera dark, arms / motors / legs (parts
-    # centered outside the body width) darker gray, the rest body gray
-    groups = {"body": [], "arm": [], "dark": [], "prop": [], "prop_tip": []}
+    # centered outside the body width) darker gray, the rest the body paint
+    groups = {"paint": [], "arm": [], "dark": [], "prop": [], "prop_tip": []}
     hubs = np.array([mavic3.MOTORS[i] for i in range(4)])
     for p in kept:
         c = p.bounds.mean(0)
@@ -312,7 +316,7 @@ def mavic_local_visual(mesh_path: Path):
         elif abs(c[1]) > 55:
             groups["arm"].append(p)
         else:
-            groups["body"].append(p)
+            groups["paint"].append(p)
     n_in = sum(len(p.faces) for p in kept)
     stage = new_stage(ldir / "mavic3_mesh.usdc", "Local only (purchased reference mesh, modified): never commit.")
     root = UsdGeom.Xform.Define(stage, "/mesh")

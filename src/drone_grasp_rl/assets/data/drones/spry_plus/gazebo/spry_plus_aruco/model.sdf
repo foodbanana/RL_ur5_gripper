@@ -14,13 +14,6 @@
       <visual name="aruco_0_marker">
         <geometry><mesh><uri>model://spry_plus_aruco/meshes/visual/body_aruco_0_marker.obj</uri></mesh></geometry>
       </visual>
-      <visual name="body">
-        <geometry><mesh><uri>model://spry_plus_aruco/meshes/visual/body_body.obj</uri></mesh></geometry>
-        <material>
-          <ambient>0.39 0.042 0.018 1</ambient><diffuse>0.39 0.042 0.018 1</diffuse><specular>1 1 1 1</specular>
-          <pbr><metal><roughness>0.55</roughness><metalness>0</metalness></metal></pbr>
-        </material>
-      </visual>
       <visual name="dark">
         <geometry><mesh><uri>model://spry_plus_aruco/meshes/visual/body_dark.obj</uri></mesh></geometry>
         <material>
@@ -39,6 +32,13 @@
         <geometry><mesh><uri>model://spry_plus_aruco/meshes/visual/body_metal.obj</uri></mesh></geometry>
         <material>
           <ambient>0.3 0.3 0.31 1</ambient><diffuse>0.3 0.3 0.31 1</diffuse><specular>1 1 1 1</specular>
+          <pbr><metal><roughness>0.55</roughness><metalness>0</metalness></metal></pbr>
+        </material>
+      </visual>
+      <visual name="paint">
+        <geometry><mesh><uri>model://spry_plus_aruco/meshes/visual/body_paint.obj</uri></mesh></geometry>
+        <material>
+          <ambient>0.39 0.042 0.018 1</ambient><diffuse>0.39 0.042 0.018 1</diffuse><specular>1 1 1 1</specular>
           <pbr><metal><roughness>0.55</roughness><metalness>0</metalness></metal></pbr>
         </material>
       </visual>

@@ -71,10 +71,11 @@ ground, i.e. -0.5 in ``body``)."""
 GRASP_WIDTH_MID = 58.0
 """Waist width (caliper) [mm]."""
 
-COLORS = {"body": (0.39, 0.042, 0.018), "dark": (0.02, 0.02, 0.022), "metal": (0.30, 0.30, 0.31),
+COLORS = {"paint": (0.39, 0.042, 0.018), "dark": (0.02, 0.02, 0.022), "metal": (0.30, 0.30, 0.31),
           "glass": (0.01, 0.01, 0.012), "prop": (0.02, 0.02, 0.022, 0.8)}  # fmt: skip
-"""Linear base colors: the orange from the photos (IMG_6038/6039/6052/6070, medians against the white desk taken as
-albedo 0.8), the rest by eye. A 4th value is the opacity (the props are smoky translucent)."""
+"""Linear base colors: the orange body (``paint``: not ``body``, which is the link name) from the photos
+(IMG_6038/6039/6052/6070, medians against the white desk taken as albedo 0.8), the rest by eye. A 4th value is
+the opacity (the props are smoky translucent)."""
 
 WAIST_Z = (22.0, 75.0)
 """[mm from the ground] underside and top of the waist at its middle (ruler, the user, 2026-12-23; +-1..2 mm)."""
@@ -99,25 +100,25 @@ _WAIST = _waist_profile()
 
 # fmt: off
 BODY = [
-    Piece("waist", "stations", {"stations": [(-45.0, _WAIST), (45.0, _WAIST)]}, "body", tags=("grasp",)),
+    Piece("waist", "stations", {"stations": [(-45.0, _WAIST), (45.0, _WAIST)]}, "paint", tags=("grasp",)),
     Piece("rear_junction", "stations", {"stations": [
         (-45.0, _WAIST),
         (-62.0, [(22, 18.0), (30, 27.0), (65, 27.0), (72, 18.0)]),
         (-75.0, [(25, 14.0), (37, 22.0), (60, 22.0), (70, 14.0)]),
-    ]}, "body"),
-    Piece("rear_ball", "sphere", {"center": (-88.0, 0.0, 46.0), "radius": 26.0}, "body"),
+    ]}, "paint"),
+    Piece("rear_ball", "sphere", {"center": (-88.0, 0.0, 46.0), "radius": 26.0}, "paint"),
     Piece("antenna", "cylinder", {"center": (-88.0, 0.0), "radius": 3.5, "z": (68.0, 86.0)}, "dark"),
-    Piece("pad_stem", "cylinder", {"center": (-88.0, 0.0), "radius": 4.5, "z": (12.0, 24.0)}, "body"),
-    Piece("bottom_pad", "cylinder", {"center": (-88.0, 0.0), "radius": 20.0, "z": (1.0, 14.0)}, "body"),
+    Piece("pad_stem", "cylinder", {"center": (-88.0, 0.0), "radius": 4.5, "z": (12.0, 24.0)}, "paint"),
+    Piece("bottom_pad", "cylinder", {"center": (-88.0, 0.0), "radius": 20.0, "z": (1.0, 14.0)}, "paint"),
     Piece("front_junction", "stations", {"stations": [
         (45.0, _WAIST),
         (62.0, [(22, 21.0), (27, 24.0), (67, 24.0), (75, 20.0)]),
-    ]}, "body"),
+    ]}, "paint"),
     Piece("camera_housing", "stations", {"stations": [
         (62.0, [(22, 16.0), (28, 22.0), (64, 22.0), (70, 16.0)]),
         (112.0, [(22, 16.0), (28, 22.0), (64, 22.0), (70, 16.0)]),
         (118.0, [(26, 14.0), (32, 18.0), (60, 18.0), (66, 14.0)]),
-    ]}, "body"),
+    ]}, "paint"),
     # the orange shell covers the housing; only the front from x 105 is black (top photo IMG_6070): a visual skin 0.4 mm
     # over the collider
     Piece("camera_front", "stations", {"stations": [
@@ -126,9 +127,9 @@ BODY = [
         (118.4, [(25.6, 14.4), (31.6, 18.4), (60.4, 18.4), (66.4, 14.4)]),
     ]}, "dark", collide=False),
     Piece("camera_window", "box", {"center": (118.7, 0.0, 47.0), "size": (0.6, 24.0, 24.0)}, "glass", collide=False),
-    Piece("front_pod", "cylinder", {"center": (82.0, 106.0), "radius": POD_RADIUS, "z": (24.0, 56.0)}, "body",
+    Piece("front_pod", "cylinder", {"center": (82.0, 106.0), "radius": POD_RADIUS, "z": (24.0, 56.0)}, "paint",
           mirror_y=True),
-    Piece("rear_pod", "cylinder", {"center": (-82.0, 106.0), "radius": POD_RADIUS, "z": (24.0, 56.0)}, "body",
+    Piece("rear_pod", "cylinder", {"center": (-82.0, 106.0), "radius": POD_RADIUS, "z": (24.0, 56.0)}, "paint",
           mirror_y=True),
 ]
 # fmt: on
@@ -161,7 +162,7 @@ def _arm_row(y: float, x0: float, x1: float, c: float = 6.0) -> list:
 
 
 BODY += [
-    Piece(f"{side}_arm{i}", "points", {"points": _arm_row(*a) + _arm_row(*b)}, "body", mirror_y=True)
+    Piece(f"{side}_arm{i}", "points", {"points": _arm_row(*a) + _arm_row(*b)}, "paint", mirror_y=True)
     for side, rows in ARM_ROWS.items()
     for i, (a, b) in enumerate(zip(rows[:-1], rows[1:], strict=True))
 ]
