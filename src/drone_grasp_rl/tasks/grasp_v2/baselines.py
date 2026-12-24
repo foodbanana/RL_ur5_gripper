@@ -27,17 +27,20 @@ Close rules:
 - R2 (design: ``||e(t + t_c)|| <= r_c`` for ``k`` steps and ``||de/dt|| <= v_max``), read at the moment the fingers
   arrive, ``t_c`` after the command (they reach the waist grip angle about 1.1 s after it at the profile speed), so a
   method may close while it still rises into the grasp point, as the teachers do (contact after the close command is
-  not a collision). Error and relative speed at arrival: (1) has no plan, so its TCP is taken to settle on the grasp
-  point of now (e(t_c) - e(0) of the slot, and the grasp point's speed at t_c); (3) uses its plan's TCP.
+  not a collision). Error and relative speed at arrival: (1) has no plan; its TCP tracks the grasp point with the
+  following error of a P loop, speed / kp, so it closes when the grasp point's predicted speed at t_c is low (taking
+  its TCP as held instead, the error e(t_c) - e(0) over 1.1 s almost never met r_c on a moving base, and the open
+  fingers waited at the drone until it hit them); (3) uses its plan's TCP.
 - (3+): for each candidate capture time ``t*`` within ``t_star_max`` the plan is re-solved with the fingers' window
   around the arrival (``window`` s before and after ``t* + t_c``) weighted up; the cost is the error and the relative
   speed at arrival and the largest error in the window (constraint ``<= r_c``); close when the best ``t*`` is now and
   its window meets the constraint.
 
-Status: not tuned yet (gate 0). Desktop grid, 32 per cell, warm start: (3+) mean success over the seen moving cells
+Status: not tuned yet (gate 0). Desktop grid, 32 per cell, warm start. (3+): mean success over the seen moving cells
 43.8 % at L1 (0.2 Hz small / mid / big 72 / 78 / 78 %, f50 1.18 / 0.67 / 0.47 Hz) and 16.4 % at L2 (the heave is
-unknown there, so once the marker is lost the held drone point misses it by centimeters); (3) 25.5 % and (1) 0.5 %
-with the levels mixed. On a still base only 56 %: most failures stop the fingers just below the grip angle range
+unknown there, so once the marker is lost the held drone point misses it by centimeters). (3): 25.5 % with the
+levels mixed. (1): 3.1 % at L1 (still 53 %, small 0.2 Hz 38 %, elsewhere collisions while it waits at the drone).
+On a still base (3+) reaches only 56 %: most failures stop the fingers just below the grip angle range
 (0.44-0.49 rad) with the TCP 1-1.7 cm off along its x axis, the held drone point's error.
 """
 
@@ -227,27 +230,42 @@ class PidBaseline(_Baseline):
         super().__init__(env, cfg, **kw)
         self.integral = torch.zeros(self.n, 3, device=self.dev)
         self.p_hold = torch.zeros(self.n, 3, device=self.dev)
+        self.seen = torch.zeros(self.n, dtype=torch.bool, device=self.dev)
+        self.tcp_hist = torch.zeros(self.n, 8, 3, device=self.dev)  # TCP of the last steps, newest last
 
     def reset(self, dones=None):
         super().reset(dones)
         ids = slice(None) if dones is None else dones.bool()
         self.integral[ids] = 0.0
+        self.seen[ids] = False
 
     def __call__(self, obs=None) -> torch.Tensor:
         c = self.cfg
         d = self._drone()
         tcp, _ = self.arm.tcp_pose_b()
-        valid = ((d[:, 9] > 0.5) | self.fresh) & ~self.held  # frozen once the fingers stopped (see _future)
-        self.p_hold = torch.where(valid[:, None], tcp + d[:, :3], self.p_hold)
+        # only fresh detections of this episode (the estimate can still hold the last episode's value on its first
+        # step); frozen once the fingers stopped (see _future)
+        # e^B was taken ``age`` ago: add the TCP of that moment (the TCP of now is off by its motion in the delay,
+        # up to 3.6 cm at full speed)
+        self.tcp_hist = torch.cat([self.tcp_hist[:, 1:], tcp[:, None]], dim=1)
+        self.tcp_hist = torch.where(self.fresh[:, None, None], tcp[:, None].expand_as(self.tcp_hist), self.tcp_hist)
+        k = (d[:, 10] / self.dt).round().long().clamp(0, self.tcp_hist.shape[1] - 1)
+        tcp_cap = self.tcp_hist[torch.arange(self.n, device=self.dev), -1 - k]
+        valid = (d[:, 9] > 0.5) & ~self.fresh & ~self.held
+        self.p_hold = torch.where(self.fresh[:, None], tcp, self.p_hold)
+        self.p_hold = torch.where(valid[:, None], tcp_cap + d[:, :3], self.p_hold)
+        self.seen |= valid
         e_b = self.p_hold - tcp
         rate = self._rate(e_b)
         self._update_up(e_b)
+        self.up &= self.seen
         err = e_b + self._offset()
         self.integral = (self.integral + err * self.dt).clamp(-c.i_limit, c.i_limit)
-        v = c.kp * err + c.ki * self.integral + c.kd * rate
+        v = torch.where(self.seen[:, None], c.kp * err + c.ki * self.integral + c.kd * rate, 0.0)
         grid, _ = self._future()
-        at = _interp_grid(grid, torch.tensor([c.t_c - 0.05, c.t_c, c.t_c + 0.05], device=self.dev))
-        self.close |= self._r2(at[:, 1] - grid[:, 0], (at[:, 2] - at[:, 0]) / 0.1)
+        at = _interp_grid(grid, torch.tensor([c.t_c - 0.05, c.t_c + 0.05], device=self.dev))
+        v_at = (at[:, 1] - at[:, 0]) / 0.1  # grasp point's speed in the base frame when the fingers arrive
+        self.close |= self._r2(v_at / c.kp, v_at)
         return self._actions(v * self.dt)
 
 
