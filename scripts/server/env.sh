@@ -85,11 +85,10 @@ if [[ "${DGR_KEEP_DISPLAY:-0}" != 1 ]]; then unset DISPLAY; fi
 _dgr_hard="$(ulimit -Hn)"
 if [[ "$_dgr_hard" == unlimited || "$_dgr_hard" -ge 65536 ]]; then ulimit -Sn 65536; fi
 
-# The CPUs and the disk are shared: our jobs (children of this shell) yield to other people's under load (CPU nice
-# 10, disk I/O the lowest best-effort level; checkpoints and logs are small). GPU-bound training barely notices. Only
-# lowers this shell's own priority; it ends with the shell.
+# The CPUs are shared: our jobs (children of this shell) yield to other people's under load. GPU-bound training
+# barely notices. Only raises this shell's own niceness; it ends with the shell. (No ionice: the server's NVMe disk
+# uses the "none" I/O scheduler, which ignores I/O priorities.)
 renice -n 10 -p $$ >/dev/null 2>&1 || true
-ionice -c 2 -n 7 -p $$ >/dev/null 2>&1 || true
 
 # Paths from other people's setups must not leak into the project's .venv.
 unset PYTHONPATH PYTHONHOME
