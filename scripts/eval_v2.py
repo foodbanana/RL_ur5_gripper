@@ -15,6 +15,12 @@ drone axis: base tilt carried to the gripper, apart from position lag), and how 
 linear between grid points). Results go to
 ``outputs/eval/<name>/`` (cells.csv, summary.json) and the short table to stdout (paste it from the server).
 
+``--drone_meas`` changes the actor's drone estimate at evaluation time only, to split a measured-input policy's gap to
+the true-state one: ``no_view`` (marker never lost: no view geometry, no random misses), ``no_delay``, ``no_noise``
+(white noise on position, rate and yaw), ``no_calib`` (hand-eye offset and yaw offset), ``perfect`` (all four). The
+policy was trained with the errors, so a variant shows what that error costs this policy, not what a policy trained
+without it would reach. The output name gets ``_<variant>``.
+
 Usage (from the repository root; on the server after ``source scripts/server/env.sh <gpu>``, add
 ``--kit_args "$DGR_KIT_ARGS"``):
 
@@ -51,9 +57,30 @@ parser.add_argument("--name", default=None, help="output folder under outputs/ev
 parser.add_argument("--envs_per_cell", type=int, default=256)
 parser.add_argument("--level", choices=("mixed", "L1", "L2"), default="mixed", help="base input level")
 parser.add_argument("--seed", type=int, default=1)
+parser.add_argument(
+    "--drone_meas",
+    choices=("default", "no_view", "no_delay", "no_noise", "no_calib", "perfect"),
+    default="default",
+    help="evaluation-time change of the drone estimate (see the module docstring)",
+)
 add_launcher_args(parser)
 args_cli, hydra_args = setup_preset_cli(parser, sys.argv[1:])
 sys.argv = [sys.argv[0]] + hydra_args
+
+
+# drone_estimate params per --drone_meas variant (sensors.drone_estimate argument names)
+DRONE_MEAS = {
+    "no_view": {
+        "view_depth": (-100.0, 100.0),
+        "view_max_angle": math.pi,
+        "view_margin_px": -1.0e6,
+        "drop_prob": (0.0, 0.0),
+    },
+    "no_delay": {"delay": (0.0, 0.0)},
+    "no_noise": {"noise_scale": (0.0, 0.0), "vel_noise": (0.0, 0.0), "vel_noise_r": 0.0, "yaw_noise": (0.0, 0.0)},
+    "no_calib": {"calib_pos": 0.0, "calib_rot": 0.0, "yaw_offset": 0.0},
+}
+DRONE_MEAS["perfect"] = {k: v for d in DRONE_MEAS.values() for k, v in d.items()}
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
@@ -100,8 +127,14 @@ def main():
     env_cfg.curriculum.level.params["fixed_level"] = 2  # drone drift preset, no gusts, T_hold 1 s; base set below
     if hasattr(env_cfg.observations.policy, "base"):
         env_cfg.observations.policy.base.params["l2_prob"] = {"mixed": 0.5, "L1": 0.0, "L2": 1.0}[args_cli.level]
+    if args_cli.drone_meas != "default":
+        if not hasattr(env_cfg.observations.policy, "drone"):
+            raise SystemExit(f"--drone_meas needs a task with a measured drone estimate, not {args_cli.task}")
+        env_cfg.observations.policy.drone.params.update(DRONE_MEAS[args_cli.drone_meas])
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
     name = args_cli.name or os.path.basename(os.path.dirname(os.path.abspath(args_cli.checkpoint)))
+    if args_cli.drone_meas != "default":
+        name = f"{name}_{args_cli.drone_meas}"
     out_dir = os.path.join("outputs", "eval", name)
 
     with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
@@ -170,7 +203,10 @@ def main():
                     break
 
         rows = []
-        print(f"\n==== eval_v2 {name} ({args_cli.task}, level {args_cli.level}, {k} episodes per cell) ====")
+        print(
+            f"\n==== eval_v2 {name} ({args_cli.task}, level {args_cli.level}, drone estimate {args_cli.drone_meas}, "
+            f"{k} episodes per cell) ===="
+        )
         head = ("cell", "z cm", "succ %", "95% CI", "e_c mm", "v_c cm/s", "t_cl s", "tilt w/d deg")
         print("{:12s} {:>5s} {:>7s} {:>13s} {:>7s} {:>8s} {:>6s} {:>12s}  ends".format(*head))
         rate = {}

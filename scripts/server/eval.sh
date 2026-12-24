@@ -8,8 +8,11 @@
 # (pick another one with --checkpoint <path>). Runs started before the measurement models (v2_teacher_b) need the
 # true-input variant:
 #   bash scripts/server/eval.sh v2_teacher_b --task DroneGraspRl-V2-Grasp-RB10-TrueObs
-# 16 cells x 256 envs in one batch: a few minutes after Isaac Sim starts. Uses the GPU of this shell; run it when
-# no training of ours is on that GPU (env.sh refuses a busy GPU anyway). Paste back the table printed at the end.
+# 16 cells x 256 envs in one batch: a few minutes after Isaac Sim starts. Uses the GPU of this shell (env.sh refuses a
+# GPU with someone else's job); it may share the GPU with our own training started from the same shell, which only
+# slows that run for those minutes. Paste back the table printed at the end.
+# Split a measured-input run's gap (evaluation-time changes of the drone estimate, see eval_v2.py):
+#   for v in no_view no_delay no_noise no_calib perfect; do bash scripts/server/eval.sh v2_teacher_c --drone_meas $v; done
 # Files: outputs/eval/<name>/cells.csv, summary.json; all output in outputs/eval/<name>.log.
 set -euo pipefail
 
@@ -30,7 +33,9 @@ if [[ " $* " != *" --checkpoint "* ]]; then
   echo "checkpoint: $last"
 fi
 mkdir -p outputs/eval
-log="outputs/eval/$name.log"
+tag=""; prev=""   # --drone_meas <variant> -> its own log, as eval_v2 names its output folder
+for a in "$@"; do [[ "$prev" == --drone_meas && "$a" != default ]] && tag="_$a"; prev="$a"; done
+log="outputs/eval/$name$tag.log"
 echo "running on GPU $DGR_GPU (watch: tail -f $log) ..."
 status=0
 OPENBLAS_NUM_THREADS=1 OMNI_KIT_ACCEPT_EULA=YES uv run --no-sync --extra isaacsim python scripts/eval_v2.py \
