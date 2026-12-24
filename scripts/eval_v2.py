@@ -83,6 +83,11 @@ parser.add_argument(
     "trained this way) instead of the task's warm start",
 )
 parser.add_argument(
+    "--gripped_push_log",
+    action="store_true",
+    help="drone_pushed_gripped only logged, not ending the episode: shows how the episodes it would cut end",
+)
+parser.add_argument(
     "--no_future",
     action="store_true",
     help="drop the predictor slot terms from the actor and critic, for checkpoints trained before them (runs up to "
@@ -160,6 +165,8 @@ def main():
         env_cfg.observations.policy.base.params["l2_prob"] = {"mixed": 0.5, "L1": 0.0, "L2": 1.0}[args_cli.level]
     if args_cli.ramp_start:
         env_cfg.actions.base_motion.warm_start = False
+    if args_cli.gripped_push_log:
+        env_cfg.terminations.drone_pushed_gripped = None
     if args_cli.no_future:
         if args_cli.controller != "policy":
             raise SystemExit("the baselines read the predictor slot; drop --no_future")
@@ -180,6 +187,8 @@ def main():
         name = f"{name}_{args_cli.drone_meas}"
     if args_cli.ramp_start:
         name = f"{name}_ramp"
+    if args_cli.gripped_push_log:
+        name = f"{name}_gplog"
     out_dir = os.path.join("outputs", "eval", name)
 
     with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
@@ -232,6 +241,7 @@ def main():
         }
         end_term = torch.full((n,), -1, dtype=torch.long, device=dev)
         fail_reason = torch.zeros(n, dtype=torch.long, device=dev)
+        gp_flag = torch.zeros(n, dtype=torch.bool, device=dev)  # --gripped_push_log: the push condition was met
         heave = torch.zeros(n, device=dev)  # peak commanded heave per env (shows the cell motion took effect)
         obs = env.get_observations()
         max_steps = int(u.max_episode_length) + 5
@@ -241,6 +251,8 @@ def main():
                 policy.reset(dones)
                 heave = torch.where(done, heave, torch.maximum(heave, base.command[:, 2].abs()))
                 new = dones.bool() & ~done
+                if args_cli.gripped_push_log:  # this episode's state (envs ended now were reset already)
+                    gp_flag |= mdp.drone_pushed(u, stage="gripped") & ~done & ~dones.bool()
                 if bool(new.any()):
                     ids = new.nonzero().flatten()
                     rec["success"][ids] = (judge.last_phase[ids] == mdp.SUCCESS).float()
@@ -354,6 +366,31 @@ def main():
             f"{summary['success_unseen'] * 100:.1f} %"
         )
         print(f"failure ends: {total_ends}; judge failures after the close: {judge_fails}")
+        if args_cli.gripped_push_log:
+            gp = gp_flag & done
+            gp_succ = int((gp & (rec["success"] > 0)).sum())
+            gp_fr = fail_reason[gp & (rec["success"] == 0)]
+            gp_judge = {
+                r: int((gp_fr == i).sum()) for i, r in enumerate(("none", "missed", "timeout", "slip", "opened")) if i
+            }
+            gp_ends = {names[i]: int((end_term[gp] == i).sum()) for i in range(len(names)) if (end_term[gp] == i).any()}
+            gp_ok = gp & (rec["success"] > 0)
+            per_cell = {}
+            for c, (a, f) in enumerate(cells):
+                sl = slice(c * k, (c + 1) * k)
+                if int(gp[sl].sum()):
+                    per_cell["still" if a == "still" else f"{a} {f}Hz"] = f"{int(gp_ok[sl].sum())}/{int(gp[sl].sum())}"
+            print(
+                f"gripped push (log only): {int(gp.sum())} episodes met it, {gp_succ} of them succeeded; their ends "
+                f"{gp_ends}; judge failures among them {gp_judge}; succeeded/met per cell {per_cell}"
+            )
+            summary["gripped_push_log"] = {
+                "met": int(gp.sum()),
+                "succeeded": gp_succ,
+                "ends": gp_ends,
+                "judge_failures": gp_judge,
+                "per_cell": per_cell,
+            }
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, "cells.csv"), "w", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
