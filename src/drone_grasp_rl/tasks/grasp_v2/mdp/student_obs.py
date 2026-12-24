@@ -34,3 +34,11 @@ def wrist_rgbd(env, sensor_name: str = "wrist_cam", depth_max: float = STUDENT_D
     valid = torch.isfinite(depth) & (depth >= min_z) & (depth <= depth_max)
     depth = torch.where(valid, depth / depth_max, torch.zeros_like(depth))
     return torch.cat([rgb, depth], dim=-1).permute(0, 3, 1, 2).contiguous()
+
+
+def policy_term(env, cls_name: str) -> torch.Tensor:
+    """The ``policy`` group's stateful term of class ``cls_name`` (marker estimate, base measurement, predictor) as
+    the teacher gets it this step: same noise, delay, and loss realization, so the student sees exactly the
+    measurements its labels were computed from (it reads the cache; the policy group is computed first)."""
+    term = env.stepped_terms[cls_name]
+    return term(env, **term.cfg.params)

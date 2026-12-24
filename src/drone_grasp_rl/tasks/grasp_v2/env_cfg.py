@@ -667,14 +667,30 @@ STUDENT_NUM_ENVS = 1024
 
 def use_student(cfg: GraspV2EnvCfg, future: bool = False):
     """Student task (Step 2a): the wrist camera (:func:`use_wrist_camera`), the ``student`` group (the teacher's
-    ``policy`` group, same noisy marker estimate and measurements, without the predictor slot unless ``future``) and
+    ``policy`` group without the predictor slot unless ``future``; the stateful terms read the teacher's own
+    realization through :func:`mdp.policy_term`, so teacher and student see the same marker readings) and
     ``student_image`` (:func:`mdp.wrist_rgbd`, (N, 4, 96, 128)). The ``policy`` group stays for the teacher labels."""
     import copy
+
+    from .mdp.sensors import _SteppedTerm
 
     use_wrist_camera(cfg)
     student = copy.deepcopy(cfg.observations.policy)
     if not future:
         student.future = None
+    # stateful terms (marker estimate, base measurement, predictor): read the teacher's realization, not a new draw
+    for name, term in list(vars(student).items()):
+        if isinstance(term, ObsTerm) and isinstance(term.func, type) and issubclass(term.func, _SteppedTerm):
+            setattr(
+                student,
+                name,
+                ObsTerm(
+                    func=mdp.policy_term,
+                    params={"cls_name": term.func.__name__},
+                    history_length=term.history_length,
+                    flatten_history_dim=term.flatten_history_dim,
+                ),
+            )
     cfg.observations.student = student
 
     @configclass

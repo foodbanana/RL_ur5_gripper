@@ -115,10 +115,15 @@ class Dropouts:
 
 
 class _SteppedTerm(ManagerTermBase):
-    """Advances once per env step (``common_step_counter``); a second call in the same step returns the cache."""
+    """Advances once per env step (``common_step_counter``); a second call in the same step returns the cache.
+
+    The first instance of each term class (the ``policy`` group's, which is built first) is recorded in
+    ``env.stepped_terms`` so that other groups can read the same realization (:func:`.student_obs.policy_term`)."""
 
     def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
         super().__init__(cfg, env)
+        registry = env.__dict__.setdefault("stepped_terms", {})
+        registry.setdefault(type(self).__name__, self)
         self._last_step = None
         self.out: torch.Tensor | None = None
         # parameters: the __call__ defaults, overridden by the cfg params (one source for reset and call)
