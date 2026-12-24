@@ -669,13 +669,16 @@ STUDENT_NUM_ENVS = 1024
 1024 envs = 4.8 GB), and the cameras render every step."""
 
 
-def use_student(cfg: GraspV2EnvCfg, future: bool = False, history: bool = True):
+def use_student(cfg: GraspV2EnvCfg, future: bool = False, history: bool = True, marker: bool = True):
     """Student task (Step 2a): the wrist camera (:func:`use_wrist_camera`), the ``student`` group (the teacher's
     ``policy`` group without the predictor slot unless ``future``; the stateful terms read the teacher's own
     realization through :func:`mdp.policy_term`, so teacher and student see the same marker readings),
     ``student_history`` (with ``history``: the last 0.5 s for the history summary, (N, 15, 37)),
     ``student_memory`` (the M candidate tokens, (N, 63); only the +M candidates use it) and
-    ``student_image`` (:func:`mdp.wrist_rgbd`, (N, 4, 96, 128)). The ``policy`` group stays for the teacher labels."""
+    ``student_image`` (:func:`mdp.wrist_rgbd`, (N, 4, 96, 128)). The ``policy`` group stays for the teacher labels.
+    Without ``marker`` (exploration of the design question in v2_plan Step 2a "해석 주의", option (c)) the student gets
+    no marker estimate of the drone, neither now nor in the history, and must find the drone in the image; only for
+    candidates without the future and M, which are built from the estimate."""
     import copy
 
     from .mdp.sensors import _SteppedTerm
@@ -714,6 +717,9 @@ def use_student(cfg: GraspV2EnvCfg, future: bool = False, history: bool = True):
                     flatten_history_dim=term.flatten_history_dim,
                 ),
             )
+    if not marker:
+        assert not future, "the predictor's drone point comes from the marker estimate"
+        student.drone = None
     cfg.observations.student = student
 
     @configclass
@@ -746,6 +752,8 @@ def use_student(cfg: GraspV2EnvCfg, future: bool = False, history: bool = True):
                 self.concatenate_terms = True
 
         cfg.observations.student_history = HistoryCfg()
+        if not marker:
+            cfg.observations.student_history.drone = None
 
     @configclass
     class MemoryCfg(ObsGroup):
@@ -768,6 +776,15 @@ class GraspV2StabYawStudentEnvCfg(GraspV2StabYawEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         use_student(self)
+
+
+@configclass
+class GraspV2StabYawStudentNoMarkerEnvCfg(GraspV2StabYawEnvCfg):
+    """Student without the marker estimate (finds the drone in the image; candidates 1, 7, 9 without M)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_student(self, marker=False)
 
 
 @configclass

@@ -142,6 +142,19 @@ gym.register(
 )
 
 gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-StudentNoMarker",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2StabYawStudentNoMarkerEnvCfg",
+        # no marker estimate (v2_plan Step 2a option (c)): the drone only in the image; no M candidates
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnRunnerCfg",
+        "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
+        "rsl_rl_frames_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentFrameAttnRunnerCfg",
+    },
+)
+
+gym.register(
     id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-Still",
     entry_point="isaaclab.envs:ManagerBasedRLEnv",
     disable_env_checker=True,
