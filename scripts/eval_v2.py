@@ -23,6 +23,9 @@ the true-state one: ``no_view`` (marker never lost: no view geometry, no random 
 policy was trained with the errors, so a variant shows what that error costs this policy, not what a policy trained
 without it would reach. The output name gets ``_<variant>``.
 
+``--controller pid|mpc|mpc_grasp`` runs a gate 0 baseline of ``tasks/grasp_v2/baselines.py`` instead of a checkpoint
+(the task needs the predictor slot), with ``--baseline_params key=value ...`` overriding ``BaselineCfg``.
+
 Usage (from the repository root; on the server after ``source scripts/server/env.sh <gpu>``, add
 ``--kit_args "$DGR_KIT_ARGS"``):
 
@@ -54,7 +57,21 @@ TRAIN_MAX_HZ = 1.5
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--task", default="DroneGraspRl-V2-Grasp-RB10")
-parser.add_argument("--checkpoint", required=True, help="RSL-RL checkpoint (model_<it>.pt)")
+parser.add_argument("--checkpoint", default=None, help="RSL-RL checkpoint (model_<it>.pt), for --controller policy")
+parser.add_argument(
+    "--controller",
+    choices=("policy", "pid", "mpc", "mpc_grasp"),
+    default="policy",
+    help="the checkpoint's policy or a gate 0 baseline of tasks/grasp_v2/baselines.py: (1) pid, (3) mpc, "
+    "(3+) mpc_grasp",
+)
+parser.add_argument(
+    "--baseline_params",
+    nargs="*",
+    default=[],
+    metavar="KEY=VALUE",
+    help="BaselineCfg overrides for a baseline controller, e.g. kp=3 r_c=0.015",
+)
 parser.add_argument("--name", default=None, help="output folder under outputs/eval (default: checkpoint run name)")
 parser.add_argument("--envs_per_cell", type=int, default=256)
 parser.add_argument("--level", choices=("mixed", "L1", "L2"), default="mixed", help="base input level")
@@ -64,6 +81,12 @@ parser.add_argument(
     action="store_true",
     help="start episodes from a still base that ramps in over 1 s (as before the warm start; runs up to v2_teacher_d "
     "trained this way) instead of the task's warm start",
+)
+parser.add_argument(
+    "--no_future",
+    action="store_true",
+    help="drop the predictor slot terms from the actor and critic, for checkpoints trained before them (runs up to "
+    "v2_teacher_d)",
 )
 parser.add_argument(
     "--drone_meas",
@@ -137,12 +160,22 @@ def main():
         env_cfg.observations.policy.base.params["l2_prob"] = {"mixed": 0.5, "L1": 0.0, "L2": 1.0}[args_cli.level]
     if args_cli.ramp_start:
         env_cfg.actions.base_motion.warm_start = False
+    if args_cli.no_future:
+        if args_cli.controller != "policy":
+            raise SystemExit("the baselines read the predictor slot; drop --no_future")
+        env_cfg.observations.policy.future = None
+        env_cfg.observations.critic.true_future = None
     if args_cli.drone_meas != "default":
         if not hasattr(env_cfg.observations.policy, "drone"):
             raise SystemExit(f"--drone_meas needs a task with a measured drone estimate, not {args_cli.task}")
         env_cfg.observations.policy.drone.params.update(DRONE_MEAS[args_cli.drone_meas])
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
-    name = args_cli.name or os.path.basename(os.path.dirname(os.path.abspath(args_cli.checkpoint)))
+    if args_cli.controller == "policy":
+        if args_cli.checkpoint is None:
+            raise SystemExit("--checkpoint is needed for --controller policy")
+        name = args_cli.name or os.path.basename(os.path.dirname(os.path.abspath(args_cli.checkpoint)))
+    else:
+        name = args_cli.name or "_".join(["baseline", args_cli.controller] + args_cli.baseline_params)
     if args_cli.drone_meas != "default":
         name = f"{name}_{args_cli.drone_meas}"
     if args_cli.ramp_start:
@@ -155,9 +188,18 @@ def main():
         env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
         u = env.unwrapped
         dev = u.device
-        runner = create_rsl_rl_runner(env, agent_cfg)
-        runner.load(args_cli.checkpoint)
-        policy = runner.get_inference_policy(device=dev)
+        if args_cli.controller == "policy":
+            runner = create_rsl_rl_runner(env, agent_cfg)
+            runner.load(args_cli.checkpoint)
+            policy = runner.get_inference_policy(device=dev)
+        else:
+            from drone_grasp_rl.tasks.grasp_v2.baselines import BASELINES, BaselineCfg
+
+            bcfg = BaselineCfg()
+            for kv in args_cli.baseline_params:
+                key, val = kv.split("=", 1)
+                setattr(bcfg, key, type(getattr(bcfg, key))(val))
+            policy = BASELINES[args_cli.controller](u, bcfg)
 
         # cell motion: one sine per axis at the cell frequency, the level's full amplitude bound, random phases
         base = u.action_manager.get_term("base_motion")
@@ -285,7 +327,9 @@ def main():
             r: int((fr == i).sum()) for i, r in enumerate(("none", "missed", "timeout", "slip", "opened")) if i > 0
         }
         summary = {
-            "checkpoint": os.path.abspath(args_cli.checkpoint),
+            "checkpoint": os.path.abspath(args_cli.checkpoint) if args_cli.checkpoint else None,
+            "controller": args_cli.controller,
+            "baseline_params": args_cli.baseline_params,
             "task": args_cli.task,
             "level": args_cli.level,
             "episodes_per_cell": k,
