@@ -81,6 +81,7 @@ class BaselineCfg:
     i_limit: float = 0.02  # [m s]
     # (3), (3+) MPC
     alpha: float = 0.58
+    alpha_dt: float = 1.0 / 30.0  # policy step alpha was fit at [s]; other rates use 1 - (1 - alpha)^(dt / alpha_dt)
     horizon: float = 0.5  # (3) plan length [s]
     w_u: float = 0.02  # increment weight (per max_step^2)
     w_du: float = 0.05  # increment change weight
@@ -91,6 +92,9 @@ class BaselineCfg:
     t_star_max: float = 0.4  # latest capture time considered [s]
     # yaw (with the arm's yaw rule layer on): go up and close only once the fingers are across the waist
     yaw_tol: float = 0.087  # [rad]
+    # (3+) with the close by the grasp quality network Q of M (mpc_grasp_q)
+    q_path: str = ""
+    q_thresh: float = 0.5
     extra: dict = field(default_factory=dict)
 
 
@@ -129,6 +133,7 @@ class _Baseline:
         self.grip = e.action_manager.get_term(gripper)
         self.close_low = float(self.grip.cfg.close_threshold) - 1.0
         self.max_step = float(self.arm.cfg.max_step)
+        self.alpha = 1.0 - (1.0 - self.cfg.alpha) ** (self.dt / self.cfg.alpha_dt)
         self.up = torch.zeros(self.n, dtype=torch.bool, device=self.dev)
         self.rise = torch.zeros(self.n, device=self.dev)  # 0 at the pre-grasp point .. 1 at the grasp point
         self.close = torch.zeros(self.n, dtype=torch.bool, device=self.dev)
@@ -178,7 +183,7 @@ class _Baseline:
         ``rise_time`` (a step of the reference made the plan rise at full speed and overshoot into the propellers)."""
         step = self.dt / max(self.cfg.rise_time, 1e-6)
         self.rise = torch.where(self.up, (self.rise + step).clamp(max=1.0), torch.zeros_like(self.rise))
-        return self._below[None] * (1.0 - self.rise)[:, None] + self._dz[None]
+        return self._below[None] * (1.0 - self.rise)[:, None] + self._aim()
 
     def _offset_plan(self, h: int) -> torch.Tensor:
         """Offsets (N, h, 3) at the plan steps 1..h: the rise goes on along the plan once started."""
@@ -186,7 +191,11 @@ class _Baseline:
         step = self.dt / max(self.cfg.rise_time, 1e-6)
         k = torch.arange(1, h + 1, device=self.dev, dtype=torch.float32)
         r = torch.where(self.up[:, None], (self.rise[:, None] + k[None] * step).clamp(max=1.0), 0.0)
-        return self._below[None, None] * (1.0 - r)[..., None] + self._dz[None, None]
+        return self._below[None, None] * (1.0 - r)[..., None] + self._aim()[:, None]
+
+    def _aim(self) -> torch.Tensor:
+        """Final TCP target relative to the grasp point, (1, 3) or (N, 3), base frame."""
+        return self._dz[None]
 
     def _update_up(self, e_now: torch.Tensor):
         c = self.cfg
@@ -297,9 +306,9 @@ class MpcBaseline(_Baseline):
         self.h = max(int(round(c.horizon / self.dt)), self.n_tc + 2)
         self.taus = torch.arange(1, self.h + 1, device=self.dev) * self.dt
         w_u, w_du = c.w_u * self.max_step**2, c.w_du * self.max_step**2
-        g, gain = _plan_matrices(c.alpha, self.h, torch.ones(self.h), w_u, w_du)
+        g, gain = _plan_matrices(self.alpha, self.h, torch.ones(self.h), w_u, w_du)
         self.g, self.gain = g.to(self.dev), gain.to(self.dev)
-        self.decay = (1.0 - c.alpha) ** torch.arange(1, self.h + 1, device=self.dev, dtype=torch.float32)
+        self.decay = (1.0 - self.alpha) ** torch.arange(1, self.h + 1, device=self.dev, dtype=torch.float32)
 
     def _free(self, q0: torch.Tensor, p0: torch.Tensor) -> torch.Tensor:
         """TCP (N, H, 3) with no further increments: the target stays, the TCP closes the lag."""
@@ -331,17 +340,28 @@ class GraspMpcBaseline(MpcBaseline):
         self.stars = list(range(0, int(round(c.t_star_max / self.dt)) + 1))
         self.hp = self.stars[-1] + self.n_tc + self.n_w + 1  # plan to the end of the latest window
         self.taus_p = torch.arange(1, self.hp + 1, device=self.dev) * self.dt
-        self.decay_p = (1.0 - c.alpha) ** torch.arange(1, self.hp + 1, device=self.dev, dtype=torch.float32)
+        self.decay_p = (1.0 - self.alpha) ** torch.arange(1, self.hp + 1, device=self.dev, dtype=torch.float32)
         gains, gs = [], None
         for s in self.stars:
             w = torch.ones(self.hp)
             w[s + self.n_tc - self.n_w - 1 : s + self.n_tc + self.n_w] = c.window_weight
-            gs, gain = _plan_matrices(c.alpha, self.hp, w, c.w_u * self.max_step**2, c.w_du * self.max_step**2)
+            gs, gain = _plan_matrices(self.alpha, self.hp, w, c.w_u * self.max_step**2, c.w_du * self.max_step**2)
             gains.append(gain)
         self.gains = torch.stack(gains).to(self.dev)  # (S, H, H)
         self.gp = gs.to(self.dev)
 
     def __call__(self, obs=None) -> torch.Tensor:
+        grid, best, worst, u = self._plan()
+        self.close |= self._close_now(grid, best, worst)
+        u_best = u[best, torch.arange(self.n, device=self.dev)]  # (N, Hp, 3)
+        return self._actions(u_best[:, 0].clamp(-self.max_step, self.max_step))
+
+    def _close_now(self, grid: torch.Tensor, best: torch.Tensor, worst: torch.Tensor) -> torch.Tensor:
+        return (best == 0) & (worst[0] <= self.cfg.r_c) & self.up & self._yaw_ok()
+
+    def _plan(self):
+        """Plans for every capture time: the slot's grid, the best capture time per env (kept at 0 after the
+        close), the worst error in each window (S, N), and the increments (S, N, Hp, 3)."""
         c = self.cfg
         tcp, _ = self.arm.tcp_pose_b()
         q0 = self.arm.pos_target
@@ -362,10 +382,90 @@ class GraspMpcBaseline(MpcBaseline):
             worst.append(win)
         cost, worst = torch.stack(cost), torch.stack(worst)  # (S, N)
         best = torch.where(self.close, 0, cost.argmin(0))  # after the close: keep the window that starts now
-        now = (best == 0) & (worst[0] <= c.r_c) & self.up & self._yaw_ok()
-        self.close |= now
-        u_best = u[best, torch.arange(self.n, device=self.dev)]  # (N, Hp, 3)
-        return self._actions(u_best[:, 0].clamp(-self.max_step, self.max_step))
+        return grid, best, worst, u
 
 
-BASELINES = {b.name: b for b in (PidBaseline, MpcBaseline, GraspMpcBaseline)}
+class GraspMpcExplore(GraspMpcBaseline):
+    """(3+) that explores, for the grasp quality data of M (``quality.py``): per episode a random aim offset (the
+    final TCP target moves off the grasp point by up to ``AIM_XY`` horizontally and ``AIM_Z`` vertically, a stand-in
+    for the other points of the waist and for aiming errors) and a random close rule: half of the episodes close by
+    the (3+) rule with a random ``r_c``, the other half at a random moment once up and within a random distance (a
+    hazard per step), so the data holds good and bad moments to close. Not a comparison method."""
+
+    name = "mpc_grasp_explore"
+    AIM_XY = 0.008
+    AIM_Z = (-0.020, 0.010)
+    R_C = (0.004, 0.030)
+    HAZARD = (0.03, 0.30)
+    NEAR = (0.010, 0.060)
+
+    def __init__(self, env, cfg: BaselineCfg | None = None, **kw):
+        super().__init__(env, cfg, **kw)
+        n, dev = self.n, self.dev
+        self.aim = torch.zeros(n, 3, device=dev)
+        self.rand_mode = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.r_c_env = torch.zeros(n, device=dev)
+        self.hazard = torch.zeros(n, device=dev)
+        self.near = torch.zeros(n, device=dev)
+        self._draw(torch.ones(n, dtype=torch.bool, device=dev))
+
+    def _draw(self, m: torch.Tensor):
+        k, dev = int(m.sum()), self.dev
+        if k == 0:
+            return
+        u = lambda lo_hi: lo_hi[0] + (lo_hi[1] - lo_hi[0]) * torch.rand(k, device=dev)  # noqa: E731
+        r = self.AIM_XY * torch.rand(k, device=dev).sqrt()
+        a = 2.0 * torch.pi * torch.rand(k, device=dev)
+        self.aim[m] = torch.stack([r * torch.cos(a), r * torch.sin(a), u(self.AIM_Z)], dim=-1) + self._dz
+        self.rand_mode[m] = torch.rand(k, device=dev) < 0.5
+        self.r_c_env[m] = u(self.R_C)
+        self.hazard[m] = u(self.HAZARD)
+        self.near[m] = u(self.NEAR)
+
+    def reset(self, dones=None):
+        super().reset(dones)
+        m = torch.ones(self.n, dtype=torch.bool, device=self.dev) if dones is None else dones.bool()
+        self._draw(m)
+
+    def _aim(self) -> torch.Tensor:
+        return self.aim
+
+    def _close_now(self, grid, best, worst):
+        ok = self.up & self._yaw_ok()
+        rule = (best == 0) & (worst[0] <= self.r_c_env)
+        e_now = (grid[:, 0] + self.aim).norm(dim=-1)
+        rand = (e_now < self.near) & (torch.rand(self.n, device=self.dev) < self.hazard)
+        return ok & torch.where(self.rand_mode, rand, rule)
+
+
+class GraspMpcQ(GraspMpcBaseline):
+    """(3+) motion with the close decided by the grasp quality network Q (M, ``quality.py``): close once up, across
+    the waist, and ``Q > q_thresh`` for the candidate the MPC aims at. Checks whether Q carries a timing signal
+    beyond the (3+) rule (same motion, only the close differs)."""
+
+    name = "mpc_grasp_q"
+
+    def __init__(self, env, cfg: BaselineCfg | None = None, **kw):
+        super().__init__(env, cfg, **kw)
+        from .quality import CloseFeatures, load_quality
+
+        if not self.cfg.q_path:
+            raise ValueError("mpc_grasp_q needs q_path=<Q checkpoint>")
+        self.q = load_quality(self.cfg.q_path, self.dev)
+        self.feats = CloseFeatures(env)
+        self.q_now = torch.zeros(self.n, device=self.dev)
+
+    def reset(self, dones=None):
+        super().reset(dones)
+        self.feats.reset(dones)
+
+    def __call__(self, obs=None) -> torch.Tensor:
+        self.feats.update()
+        return super().__call__(obs)
+
+    def _close_now(self, grid, best, worst):
+        self.q_now = self.q.prob(self.feats(self._aim().expand(self.n, 3)))
+        return self.up & self._yaw_ok() & (self.q_now > self.cfg.q_thresh)
+
+
+BASELINES = {b.name: b for b in (PidBaseline, MpcBaseline, GraspMpcBaseline, GraspMpcExplore, GraspMpcQ)}

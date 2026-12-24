@@ -82,6 +82,12 @@ START_JOINT_POS = {k: math.radians(v) for k, v in START_JOINT_POS_DEG.items()}
 BASE_POS_DEFAULT = (0.0, 0.0, st.HEIGHT)
 """Arm base (``link0``) above the env origin at the platform's zero pose [m]."""
 
+POLICY_HZ = 30.0
+"""Policy rate the per-step settings of the task are written for (physics 120 Hz, decimation 4)."""
+GAMMA = 0.995
+"""Discount per policy step at ``POLICY_HZ`` (rewards' potential terms and PPO; a 6.7 s horizon)."""
+
+
 GRASP_REGION = ((0.45, -0.20, 0.70), (0.65, 0.20, 0.80))
 """Box of the drone grasp point at reset, in ``link0`` [m]: x 0.45-0.65, z 0.70-0.80 (the RB10 asset notes) and the v1
 lateral +-0.20. The reach map (``scripts/reach_map.py``) puts it at the inner edge of R_reach (manipulability below 25 %
@@ -349,9 +355,9 @@ class RewardsCfg:
     one-time terms (see ``mdp/rewards.py``). Sizes: success <= 100 > grasp quality <= 30 > fine alignment <= 10 >
     approach sum ~10 >> penalties ~5."""
 
-    approach = RewTerm(func=mdp.approach_potential, weight=50.0, params={"gamma": 0.995, "d_max": 0.5})
+    approach = RewTerm(func=mdp.approach_potential, weight=50.0, params={"gamma": GAMMA, "d_max": 0.5})
     # potential (the per-step form was farmed, see mdp/rewards.py): from far to d = 0 pays 2 x 5 = 10, as the approach
-    fine_alignment = RewTerm(func=mdp.fine_alignment, weight=5.0, params={"gamma": 0.995})
+    fine_alignment = RewTerm(func=mdp.fine_alignment, weight=5.0, params={"gamma": GAMMA})
     grasp_quality = RewTerm(func=mdp.grasp_quality, weight=30.0, params={"sigma_c": CAPTURE_RADIUS / 2.0})
     grasp_success = RewTerm(func=mdp.grasp_success, weight=100.0)
     action_change = RewTerm(func=mdp.action_change, weight=-0.15)
@@ -522,6 +528,53 @@ class GraspV2StabYawNoFutureEnvCfg(GraspV2StabYawEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         _drop_future(self)
+
+
+def use_policy_rate(cfg: GraspV2EnvCfg, policy_hz: float = 25.0, physics_hz: float = 125.0):
+    """Run the policy at ``policy_hz`` over physics (and the low-level safety filter) at ``physics_hz``. Design row
+    '정책 주기': 25 or 30 Hz, chosen after the RB10 controller period and the laptop's inference latency are measured
+    (the RB10 manual gives no control period). What the task states in seconds stays as it is (episode, judge windows,
+    delays, predictor horizon, yaw rate, base motion); what it states per policy step is rescaled to keep its meaning
+    per second: the TCP move per step (0.45 m/s), the marker and motion-capture dropout chance per step and their
+    lengths in steps, the predictor's sample interval (a whole number of steps; the AR order keeps a 2 s span), and the
+    discount (the PPO runner's ``gamma`` must be set to the same :func:`policy_rate_gamma`)."""
+    dec = round(physics_hz / policy_hz)
+    if abs(dec * policy_hz - physics_hz) > 1e-6:
+        raise ValueError(f"physics {physics_hz} Hz is not a whole multiple of the policy rate {policy_hz} Hz")
+    k = POLICY_HZ / policy_hz  # new step length over the old one
+    cfg.decimation = dec
+    cfg.sim.dt = 1.0 / physics_hz
+    cfg.sim.render_interval = dec
+    cfg.actions.arm_action.max_step = cfg.actions.arm_action.max_step * k
+    pol = cfg.observations.policy
+    steps = lambda r: (max(1, round(r[0] / k)), max(1, round(r[1] / k)))  # noqa: E731
+    prob = lambda r: (r[0] * k, r[1] * k)  # noqa: E731
+    pol.drone.params["drop_steps"] = steps(pol.drone.params.get("drop_steps", (1, 10)))
+    pol.drone.params["drop_prob"] = prob(pol.drone.params.get("drop_prob", (0.0, 0.01)))
+    pol.base.params["mocap_drop_steps"] = steps(pol.base.params.get("mocap_drop_steps", (1, 6)))
+    pol.base.params["mocap_drop_prob"] = prob(pol.base.params.get("mocap_drop_prob", (0.0, 0.01)))
+    if getattr(pol, "future", None) is not None:
+        dt = 1.0 / policy_hz
+        interval = max(1, round(0.1 / dt)) * dt  # the 0.1 s of the benchmark, rounded to whole steps
+        pol.future.params["interval"] = interval
+        pol.future.params["order"] = round(20 * 0.1 / interval)
+    g = policy_rate_gamma(policy_hz)
+    cfg.rewards.approach.params["gamma"] = g
+    cfg.rewards.fine_alignment.params["gamma"] = g
+
+
+def policy_rate_gamma(policy_hz: float) -> float:
+    """Discount per step at ``policy_hz`` with the same horizon in seconds as ``GAMMA`` at ``POLICY_HZ``."""
+    return GAMMA ** (POLICY_HZ / policy_hz)
+
+
+@configclass
+class GraspV2StabYaw25HzEnvCfg(GraspV2StabYawEnvCfg):
+    """The ``-Stab-Yaw`` task with the policy at 25 Hz over physics at 125 Hz (:func:`use_policy_rate`)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_policy_rate(self, 25.0, 125.0)
 
 
 def use_start_region_v2(cfg: GraspV2EnvCfg):

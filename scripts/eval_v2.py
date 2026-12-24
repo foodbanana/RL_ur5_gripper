@@ -71,10 +71,10 @@ parser.add_argument("--task", default="DroneGraspRl-V2-Grasp-RB10")
 parser.add_argument("--checkpoint", default=None, help="RSL-RL checkpoint (model_<it>.pt), for --controller policy")
 parser.add_argument(
     "--controller",
-    choices=("policy", "pid", "mpc", "mpc_grasp"),
+    choices=("policy", "pid", "mpc", "mpc_grasp", "mpc_grasp_explore", "mpc_grasp_q"),
     default="policy",
     help="the checkpoint's policy or a gate 0 baseline of tasks/grasp_v2/baselines.py: (1) pid, (3) mpc, "
-    "(3+) mpc_grasp",
+    "(3+) mpc_grasp; for M: mpc_grasp_explore (data for Q), mpc_grasp_q ((3+) closing by Q, q_path=...)",
 )
 parser.add_argument(
     "--baseline_params",
@@ -135,6 +135,12 @@ parser.add_argument(
     "(random amplitudes and phases, scaled per axis to the sine cell's peak over the episode); 'replay' the recorded "
     "ship roll / pitch / yaw of the replay's test split at each amplitude's peak, no translation (cells: small / mid / "
     "big)",
+)
+parser.add_argument(
+    "--record_close",
+    default=None,
+    help="save the grasp quality inputs (tasks/grasp_v2/quality.py) at each close command with the episode's outcome "
+    "to this .npz (data for Q of M; use --controller mpc_grasp_explore)",
 )
 parser.add_argument("--ref_cell", default="mid:0.5", help="sweep reference cell amplitude:freq (default mid:0.5)")
 parser.add_argument(
@@ -568,10 +574,20 @@ def main():
                 "tcp": torch.zeros(t_steps, n, 3, device=dev),
                 "ok": torch.zeros(t_steps, n, dtype=torch.bool, device=dev),
             }
+        cf = None
+        if args_cli.record_close:
+            from drone_grasp_rl.tasks.grasp_v2.quality import N_FEATURES, CloseFeatures
+
+            cf = CloseFeatures(u)
+            feat_close = torch.zeros(n, N_FEATURES, device=dev)
+            aim_of = getattr(policy, "_aim", None)
         obs = env.get_observations()
         max_steps = int(u.max_episode_length) + 5
         with torch.inference_mode():
             for step_i in range(max_steps):
+                if cf is not None:  # the state the close decision is made on
+                    cf.update()
+                    f_pre = cf(aim_of().expand(n, 3) if aim_of is not None else None)
                 act = policy(obs)
                 if args_cli.track:
                     act = act.clone()
@@ -588,6 +604,9 @@ def main():
                 qdd = ((qd - qd_prev) / u.step_dt).abs().max(dim=-1).values
                 peak_qdd = torch.where(pre & (step_i > 0), torch.maximum(peak_qdd, qdd), peak_qdd)
                 first_close = live & grip.closing & ~was_closing
+                if cf is not None:
+                    cf.reset(dones)
+                    feat_close = torch.where(first_close[:, None], f_pre, feat_close)
                 if bool(first_close.any()):
                     yd = mdp.drone_yaw_rel(u)
                     psi = 0.5 * torch.atan2(yd[:, 0], yd[:, 1])
@@ -639,6 +658,34 @@ def main():
         if trk is not None:
             report_track(trk, cells, k, u.step_dt, name, out_dir, args_cli)
             return
+        if cf is not None:
+            import numpy as np
+
+            sel = done & (rec["closed"] > 0)
+            cell_of = torch.arange(n, device=dev) // k
+            extra = {}
+            for key in ("rand_mode", "r_c_env", "hazard", "near", "aim"):
+                if hasattr(policy, key):
+                    extra[key] = getattr(policy, key)[sel].float().cpu().numpy()
+            os.makedirs(os.path.dirname(os.path.abspath(args_cli.record_close)), exist_ok=True)
+            np.savez_compressed(
+                args_cli.record_close,
+                features=feat_close[sel].cpu().numpy(),
+                success=rec["success"][sel].cpu().numpy(),
+                t_close=rec["t_close"][sel].cpu().numpy(),
+                fail_reason=fail_reason[sel].cpu().numpy(),
+                end_term=end_term[sel].cpu().numpy(),
+                end_names=np.array(names),
+                cell=cell_of[sel].cpu().numpy(),
+                cell_amp=np.array([a for a, _ in cells]),
+                cell_freq=np.array([f for _, f in cells]),
+                seed=args_cli.seed,
+                **extra,
+            )
+            print(
+                f"recorded {int(sel.sum())} closes ({float(rec['success'][sel].mean()) * 100:.1f} % success) to "
+                f"{args_cli.record_close}"
+            )
 
         rows = []
         print(

@@ -41,3 +41,12 @@ class TeacherPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         desired_kl=0.01,
         max_grad_norm=1.0,
     )
+
+
+@configclass
+class TeacherPPO25HzRunnerCfg(TeacherPPORunnerCfg):
+    """:class:`TeacherPPORunnerCfg` for the 25 Hz task: the discount keeps its horizon in seconds."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.algorithm.gamma = 0.995 ** (30.0 / 25.0)
