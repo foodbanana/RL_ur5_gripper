@@ -16,29 +16,32 @@ within ``r_xy`` of it horizontally (fingers open around the waist from below, as
 ``check_v2_task``). The yaw of the gripper is not an action, so the yaw term of (3+) is left out.
 
 Arm model of the MPCs: the TCP follows the position target with a first-order lag per policy step,
-``p(k+1) = p(k) + alpha (q(k+1) - p(k))``, ``q(k+1) = q(k) + u(k)``; ``alpha`` from the step lag of ``check_v2_task``
-(28 mm behind a target moving 15 mm per step: alpha = 15 / (15 + 28) = 0.35). Per axis the plan is linear in the
-increments, so the unconstrained least-squares plan is one fixed matrix for all envs; the first increment is clipped
+``p(k+1) = p(k) + alpha (q(k+1) - p(k))``, ``q(k+1) = q(k) + u(k)``; ``alpha`` fit to steps and a chirp of target
+increments on a still base (0.58, 6 mm RMS; a second-order fit, 18 rad/s and damping 0.6, gave 5.5 mm; 0.35 from the
+step lag of ``check_v2_task`` made the plan overshoot by 2 cm). Per axis the plan is linear in the increments, so the
+unconstrained least-squares plan is one fixed matrix for all envs; the first increment is clipped
 as the action term clips it.
 
 Close rules:
 
-- R2 (design: ``||e(t + t_c)|| <= r_c`` for ``k`` steps and ``||de/dt|| <= v_max``): the predicted error when the
-  fingers arrive, ``t_c`` after the command (the fingers reach the waist grip angle about 1.1 s after the command at
-  the profile speed). (1) has no plan, so its TCP is taken as held in the base frame (e(t_c) of the slot); (3) uses
-  its plan's TCP at ``t_c``.
-- (3+): for each candidate capture time ``t*`` within the horizon the plan is re-solved with the closing window
-  ``[t*, t* + t_c]`` weighted up; the cost is the error at arrival, the relative speed at arrival and the largest
-  error in the window (constraint ``<= r_c``); close when the best ``t*`` is now and its window meets the constraint.
+- R2 (design: ``||e(t + t_c)|| <= r_c`` for ``k`` steps and ``||de/dt|| <= v_max``), read at the moment the fingers
+  arrive, ``t_c`` after the command (they reach the waist grip angle about 1.1 s after it at the profile speed), so a
+  method may close while it still rises into the grasp point, as the teachers do (contact after the close command is
+  not a collision). Error and relative speed at arrival: (1) has no plan, so its TCP is taken to settle on the grasp
+  point of now (e(t_c) - e(0) of the slot, and the grasp point's speed at t_c); (3) uses its plan's TCP.
+- (3+): for each candidate capture time ``t*`` within ``t_star_max`` the plan is re-solved with the fingers' window
+  around the arrival (``window`` s before and after ``t* + t_c``) weighted up; the cost is the error and the relative
+  speed at arrival and the largest error in the window (constraint ``<= r_c``); close when the best ``t*`` is now and
+  its window meets the constraint.
 
-Status: first version, not tuned. Desktop grid (32 per cell, warm start): (1) 22 % on a still base and 0 % moving,
-(3) 3 % still, (3+) 9 % mean over the seen moving cells; most episodes end in drone collisions and propeller strikes
-on the way up, so the approach path comes next, then the tuning budget (gate 0).
+Status: not tuned yet (gate 0). Desktop grid, 32 per cell, warm start, alpha 0.58: mean success over the seen
+moving cells (1) 0.5 %, (3) 25.5 %, (3+) 28.4 % (teacher c: 31.2 % with the ramp start); (3+) small / mid / big at
+0.2 Hz 72 / 62 / 44 %, still 50 % (the fingers stop above the waist when the held drone point is off vertically).
+Remaining ends: drone collisions and propeller strikes on the way up, pushes while closing.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 
 import torch
@@ -66,12 +69,13 @@ class BaselineCfg:
     kd: float = 0.0
     i_limit: float = 0.02  # [m s]
     # (3), (3+) MPC
-    alpha: float = 0.35
+    alpha: float = 0.58
     horizon: float = 0.5  # (3) plan length [s]
     w_u: float = 0.02  # increment weight (per max_step^2)
     w_du: float = 0.05  # increment change weight
     # (3+)
     window_weight: float = 10.0
+    window: float = 0.3  # fingers' window before and after the arrival [s]
     w_v: float = 0.1  # relative speed at arrival [s^2]
     t_star_max: float = 0.4  # latest capture time considered [s]
     extra: dict = field(default_factory=dict)
@@ -117,6 +121,12 @@ class _Baseline:
         self.r2_count = torch.zeros(self.n, dtype=torch.long, device=self.dev)
         self._below = torch.tensor([0.0, 0.0, -self.cfg.below], device=self.dev)
         self.prev_err = torch.zeros(self.n, 3, device=self.dev)
+        self.g_close = torch.zeros(self.n, 3, device=self.dev)  # slot's drone point when the fingers stopped
+        self.held = torch.zeros(self.n, dtype=torch.bool, device=self.dev)  # fingers stopped on something
+        self.prev_angle = torch.zeros(self.n, device=self.dev)
+        from .mdp.judge import get_judge
+
+        self._judge = get_judge(self.env)
         self.rate = torch.zeros(self.n, 3, device=self.dev)  # low-passed rate of the method's error [m/s]
         self.fresh = torch.ones(self.n, dtype=torch.bool, device=self.dev)
 
@@ -126,13 +136,26 @@ class _Baseline:
 
     def _future(self) -> tuple[torch.Tensor, torch.Tensor]:
         """e(tau) grid (N, 16, 3) relative to the TCP now, with the slot's flag; before the slot holds a drone point
-        the held estimate e^B stands in for every tau."""
-        fut = _sensor_term(self.env, "future").out
+        the held estimate e^B stands in for every tau. Once the closing fingers stop on something (gripper angle,
+        which the real gripper reports, no longer changing) the drone point is frozen: with the drone in the hand,
+        each new marker estimate moves with the hand, and following them walks the arm off along the estimate's bias
+        (seen on a still base: 5 cm in 1 s, ending in a push). Freezing at the close command instead loses the
+        drone's own drift during the 1 s of closing. The shift is added in the base frame (the base turns by at most
+        6 deg)."""
+        term = _sensor_term(self.env, "future")
+        fut = term.out
         j = int(round(1.5 / TAU_STEP)) + 1
         grid = fut[:, : 3 * j].view(self.n, j, 3)
         has = fut[:, -1] > 0.5
         e_b = self._drone()[:, :3]
         grid = torch.where(has[:, None, None], grid, e_b[:, None].expand_as(grid))
+        angle = self._judge.gripper_angle()
+        stopped = self.close & ~self.fresh & (angle > 0.1) & ((angle - self.prev_angle).abs() < 0.05 * self.dt)
+        self.prev_angle = angle.clone()
+        self.held |= stopped
+        self.g_close = torch.where(self.held[:, None], self.g_close, term.drone_r)
+        grid = grid + (self.g_close - term.drone_r)[:, None]
+        self.fresh[:] = False
         return grid, has
 
     def _offset(self) -> torch.Tensor:
@@ -155,9 +178,9 @@ class _Baseline:
         self.fresh[:] = False
         return self.rate
 
-    def _r2(self, e_arrive: torch.Tensor, rate: torch.Tensor) -> torch.Tensor:
+    def _r2(self, e_arrive: torch.Tensor, v_arrive: torch.Tensor) -> torch.Tensor:
         c = self.cfg
-        ok = self.up & (e_arrive.norm(dim=-1) <= c.r_c) & (rate.norm(dim=-1) <= c.v_max)
+        ok = self.up & (e_arrive.norm(dim=-1) <= c.r_c) & (v_arrive.norm(dim=-1) <= c.v_max)
         self.r2_count = torch.where(ok, self.r2_count + 1, torch.zeros_like(self.r2_count))
         return self.r2_count >= c.k_steps
 
@@ -172,6 +195,7 @@ class _Baseline:
         self.close[ids] = False
         self.r2_count[ids] = 0
         self.fresh[ids] = True
+        self.held[ids] = False
 
     def __call__(self, obs=None) -> torch.Tensor:
         raise NotImplementedError
@@ -198,7 +222,7 @@ class PidBaseline(_Baseline):
         c = self.cfg
         d = self._drone()
         tcp, _ = self.arm.tcp_pose_b()
-        valid = (d[:, 9] > 0.5) | self.fresh
+        valid = ((d[:, 9] > 0.5) | self.fresh) & ~self.held  # frozen once the fingers stopped (see _future)
         self.p_hold = torch.where(valid[:, None], tcp + d[:, :3], self.p_hold)
         e_b = self.p_hold - tcp
         rate = self._rate(e_b)
@@ -207,8 +231,8 @@ class PidBaseline(_Baseline):
         self.integral = (self.integral + err * self.dt).clamp(-c.i_limit, c.i_limit)
         v = c.kp * err + c.ki * self.integral + c.kd * rate
         grid, _ = self._future()
-        e_arrive = _interp_grid(grid, torch.tensor([c.t_c], device=self.dev))[:, 0]
-        self.close |= self._r2(e_arrive, rate)
+        at = _interp_grid(grid, torch.tensor([c.t_c - 0.05, c.t_c, c.t_c + 0.05], device=self.dev))
+        self.close |= self._r2(at[:, 1] - grid[:, 0], (at[:, 2] - at[:, 0]) / 0.1)
         return self._actions(v * self.dt)
 
 
@@ -220,36 +244,31 @@ class MpcBaseline(_Baseline):
     def __init__(self, env, cfg: BaselineCfg | None = None, **kw):
         super().__init__(env, cfg, **kw)
         c = self.cfg
-        self.h = max(2, int(round(c.horizon / self.dt)))
-        self.h_r2 = int(math.ceil(c.t_c / self.dt))
-        h_all = max(self.h, self.h_r2)
-        self.taus = torch.arange(1, h_all + 1, device=self.dev) * self.dt
-        w = torch.ones(self.h)
-        g, gain = _plan_matrices(c.alpha, self.h, w, c.w_u * self.max_step**2, c.w_du * self.max_step**2)
+        # the plan covers the fingers' arrival, so R2 reads the plan's TCP there (receding horizon: only u(0) is used)
+        self.n_tc = int(round(c.t_c / self.dt))
+        self.h = max(int(round(c.horizon / self.dt)), self.n_tc + 2)
+        self.taus = torch.arange(1, self.h + 1, device=self.dev) * self.dt
+        w_u, w_du = c.w_u * self.max_step**2, c.w_du * self.max_step**2
+        g, gain = _plan_matrices(c.alpha, self.h, torch.ones(self.h), w_u, w_du)
         self.g, self.gain = g.to(self.dev), gain.to(self.dev)
-        self.decay = (1.0 - c.alpha) ** torch.arange(1, h_all + 1, device=self.dev, dtype=torch.float32)
+        self.decay = (1.0 - c.alpha) ** torch.arange(1, self.h + 1, device=self.dev, dtype=torch.float32)
 
-    def _free(self, q0: torch.Tensor, p0: torch.Tensor, h: int) -> torch.Tensor:
-        """TCP (N, h, 3) with no further increments: the target stays, the TCP closes the lag."""
-        return q0[:, None] + self.decay[None, :h, None] * (p0 - q0)[:, None]
+    def _free(self, q0: torch.Tensor, p0: torch.Tensor) -> torch.Tensor:
+        """TCP (N, H, 3) with no further increments: the target stays, the TCP closes the lag."""
+        return q0[:, None] + self.decay[None, :, None] * (p0 - q0)[:, None]
 
     def __call__(self, obs=None) -> torch.Tensor:
         tcp, _ = self.arm.tcp_pose_b()
         q0 = self.arm.pos_target
         grid, _ = self._future()
         self._update_up(grid[:, 0])
-        ref = tcp[:, None] + _interp_grid(grid, self.taus) + self._offset()[:, None]  # (N, H_all, 3)
-        free = self._free(q0, tcp, ref.shape[1])
-        u = torch.einsum("hk,nkc->nhc", self.gain, ref[:, : self.h] - free[:, : self.h])  # (N, H, 3)
-        u0 = u[:, 0].clamp(-self.max_step, self.max_step)
-        # R2: the plan's TCP at t_c (plan increments, then the target holds) against the grasp point at t_c
-        q_end = q0 + u.sum(1)
-        p_h = free[:, self.h - 1] + torch.einsum("k,nkc->nc", self.g[-1], u)
-        n_after = self.h_r2 - self.h
-        p_tc = p_h if n_after <= 0 else q_end + (1.0 - self.cfg.alpha) ** n_after * (p_h - q_end)
-        g_tc = tcp + _interp_grid(grid, torch.tensor([self.cfg.t_c], device=self.dev))[:, 0]
-        self.close |= self._r2(g_tc - p_tc, self._rate(grid[:, 0]))
-        return self._actions(u0)
+        ref = tcp[:, None] + _interp_grid(grid, self.taus) + self._offset()[:, None]  # (N, H, 3)
+        free = self._free(q0, tcp)
+        u = torch.einsum("hk,nkc->nhc", self.gain, ref - free)  # (N, H, 3)
+        err = ref - (free + torch.einsum("hk,nkc->nhc", self.g, u))  # plan error at steps 1..H
+        a = self.n_tc - 1
+        self.close |= self._r2(err[:, a], (err[:, a + 1] - err[:, a - 1]) / (2.0 * self.dt))
+        return self._actions(u[:, 0].clamp(-self.max_step, self.max_step))
 
 
 class GraspMpcBaseline(MpcBaseline):
@@ -260,15 +279,15 @@ class GraspMpcBaseline(MpcBaseline):
     def __init__(self, env, cfg: BaselineCfg | None = None, **kw):
         super().__init__(env, cfg, **kw)
         c = self.cfg
-        self.n_tc = int(round(c.t_c / self.dt))
+        self.n_w = int(round(c.window / self.dt))
         self.stars = list(range(0, int(round(c.t_star_max / self.dt)) + 1))
-        self.hp = self.stars[-1] + self.n_tc + 1  # plan to the end of the latest window
+        self.hp = self.stars[-1] + self.n_tc + self.n_w + 1  # plan to the end of the latest window
         self.taus_p = torch.arange(1, self.hp + 1, device=self.dev) * self.dt
         self.decay_p = (1.0 - c.alpha) ** torch.arange(1, self.hp + 1, device=self.dev, dtype=torch.float32)
         gains, gs = [], None
         for s in self.stars:
             w = torch.ones(self.hp)
-            w[s : s + self.n_tc + 1] = c.window_weight
+            w[s + self.n_tc - self.n_w - 1 : s + self.n_tc + self.n_w] = c.window_weight
             gs, gain = _plan_matrices(c.alpha, self.hp, w, c.w_u * self.max_step**2, c.w_du * self.max_step**2)
             gains.append(gain)
         self.gains = torch.stack(gains).to(self.dev)  # (S, H, H)
@@ -289,8 +308,8 @@ class GraspMpcBaseline(MpcBaseline):
         for i, s in enumerate(self.stars):
             a = s + self.n_tc - 1  # arrival step index (steps start at 1)
             e_arr = err[i, :, a]
-            v_arr = (err[i, :, a] - err[i, :, a - 1]) / self.dt
-            win = err[i, :, max(s - 1, 0) : a + 1].norm(dim=-1).amax(-1)
+            v_arr = (err[i, :, a + 1] - err[i, :, a - 1]) / (2.0 * self.dt)
+            win = err[i, :, a - self.n_w : a + self.n_w + 1].norm(dim=-1).amax(-1)
             cost.append(e_arr.pow(2).sum(-1) + c.w_v * v_arr.pow(2).sum(-1) + win.pow(2))
             worst.append(win)
         cost, worst = torch.stack(cost), torch.stack(worst)  # (S, N)
