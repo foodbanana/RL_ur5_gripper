@@ -98,6 +98,13 @@ parser.add_argument(
 )
 parser.add_argument("--gripped_push_log", action="store_true", help="the default now (kept for old commands)")
 parser.add_argument(
+    "--start_region",
+    choices=("task", "v2"),
+    default="task",
+    help="'v2': drone start box 15 cm farther out with its start pose and workspace box (env_cfg.use_start_region_v2, "
+    "reach map)",
+)
+parser.add_argument(
     "--no_future",
     action="store_true",
     help="drop the predictor slot terms from the actor and critic, for checkpoints trained before them (runs up to "
@@ -181,6 +188,10 @@ def main():
 
         env_cfg.terminations.drone_pushed_gripped = DoneTerm(func=mdp.drone_pushed, params={"stage": "gripped"})
     gp_log = env_cfg.terminations.drone_pushed_gripped is None  # log how the episodes it would cut end
+    if args_cli.start_region == "v2":
+        from drone_grasp_rl.tasks.grasp_v2.env_cfg import use_start_region_v2
+
+        use_start_region_v2(env_cfg)
     if args_cli.grasp_point == "waist":
         from drone_grasp_rl.tasks.grasp_v2.env_cfg import PAD_ABOVE_TCP, SPRY_GRASP_OFFSET
 
@@ -209,6 +220,8 @@ def main():
         name = f"{name}_ramp"
     if args_cli.gripped_push_end:
         name = f"{name}_gpend"
+    if args_cli.start_region != "task":
+        name = f"{name}_start{args_cli.start_region}"
     if args_cli.grasp_point == "waist":
         name = f"{name}_waistgp"
     out_dir = os.path.join("outputs", "eval", name)

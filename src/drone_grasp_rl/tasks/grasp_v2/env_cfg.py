@@ -84,7 +84,28 @@ BASE_POS_DEFAULT = (0.0, 0.0, st.HEIGHT)
 
 GRASP_REGION = ((0.45, -0.20, 0.70), (0.65, 0.20, 0.80))
 """Box of the drone grasp point at reset, in ``link0`` [m]: x 0.45-0.65, z 0.70-0.80 (the RB10 asset notes) and the v1
-lateral +-0.20. Revisit with the RB10 reach map."""
+lateral +-0.20. The reach map (``scripts/reach_map.py``) puts it at the inner edge of R_reach (manipulability below 25 %
+of the largest from x 0.44 m): under the C3 base motion the drone is inside R_reach 91 % of the time (65 % for the
+worst tenth of the box). See ``use_start_region_v2``."""
+
+GRASP_REGION_V2 = ((0.60, -0.20, 0.70), (0.80, 0.20, 0.80))
+"""The same box 15 cm farther out: inside R_reach for the whole C1-C3 base motion (reach map box sweep), manipulability
+0.55-0.66 of the largest at y = 0 (0.27-0.39 for ``GRASP_REGION``)."""
+
+START_JOINT_POS_V2_DEG = {
+    "base": 12.9,
+    "shoulder": 17.33,
+    "elbow": 120.57,
+    "wrist1": -47.79,
+    "wrist2": -90.0,
+    "wrist3": -167.1,
+}
+"""Arm start pose for ``GRASP_REGION_V2``: TCP (0.70, 0, 0.60) in ``link0``, tool z up as ``START_JOINT_POS_DEG``
+(IK), manipulability 0.57 of the largest (0.36 at the first start pose)."""
+
+WORKSPACE_X_LOWER_V2 = 0.42
+"""Safety filter workspace box lower x for ``GRASP_REGION_V2`` [m]: 95 % of the default box outside R_reach is the strip
+x < 0.45 near the base."""
 
 PAD_ABOVE_TCP = 0.0078
 """Middle of the finger pad faces above the TCP along the gripper axis at the grip angle 0.59 rad [m]: the parallel
@@ -461,3 +482,18 @@ class GraspV2StabNoFutureEnvCfg(GraspV2StabEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         _drop_future(self)
+
+
+def use_start_region_v2(cfg: GraspV2EnvCfg):
+    """Start the episodes in ``GRASP_REGION_V2`` from ``START_JOINT_POS_V2_DEG``, with the workspace box lower x at
+    ``WORKSPACE_X_LOWER_V2`` (reach map). Not the default yet: the runs up to ``v2_teacher_e`` used ``GRASP_REGION``."""
+    lo, hi = GRASP_REGION_V2
+    cfg.events.reset_drone.params["lower"] = lo
+    cfg.events.reset_drone.params["upper"] = hi
+    cfg.scene.drone.init_state = cfg.scene.drone.init_state.replace(pos=(lo[0] + 0.1, 0.0, BASE_POS_DEFAULT[2] + 0.75))
+    start = {k: math.radians(v) for k, v in START_JOINT_POS_V2_DEG.items()}
+    cfg.scene.robot.init_state = cfg.scene.robot.init_state.replace(
+        joint_pos={**cfg.scene.robot.init_state.joint_pos, **start}
+    )
+    ws = cfg.actions.arm_action.workspace_lower
+    cfg.actions.arm_action.workspace_lower = (WORKSPACE_X_LOWER_V2, ws[1], ws[2])
