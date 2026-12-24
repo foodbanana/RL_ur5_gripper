@@ -67,7 +67,7 @@ def main():
     env_cfg.actions.base_motion.warm_start = False
     env_cfg.observations.policy.base.params["l2_prob"] = 0.0  # option (a) with the full pose (L1) everywhere
     for name in list(vars(env_cfg.terminations)):
-        if not name.startswith("_") and name != "time_out":
+        if not name.startswith("_") and name not in ("time_out", "grasp_success"):  # the judge lives in grasp_success
             setattr(env_cfg.terminations, name, None)
     lo, hi = env_cfg.events.reset_drone.params["lower"], env_cfg.events.reset_drone.params["upper"]
     env_cfg.events.reset_drone.params["lower"] = (lo[0], lo[1], lo[2] + 0.6)  # drone far above the arm
@@ -134,7 +134,7 @@ def main():
                 env.step(act)
                 bp, bq = arm.base_pose_w()
                 tcp_b, _ = arm.tcp_pose_b()
-                tcp_w[s] = bp + math_utils.quat_apply(bq, tcp_b)
+                tcp_w[s] = bp + math_utils.quat_apply(bq, tcp_b) - u.scene.env_origins
                 err[s] = (tcp_b - arm.pos_target).norm(dim=-1)
 
         def stats(x):  # (T, envs) -> RMS, max [mm]
