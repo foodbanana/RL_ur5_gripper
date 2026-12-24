@@ -10,7 +10,9 @@ The v1 generator (``assets/stewart.py`` ``SineMotion``) runs at 0.03-0.19 Hz; th
 frequencies. Per env and axis ``k``: ``ramp(t) * sum_j a_kj sin(2 pi f_kj t + phi_kj)`` with ``f_kj ~ U(band)``,
 ``phi_kj ~ U(0, 2 pi)``, ``a_kj = s_k A_k w_kj`` (``s_k ~ U(0.5, 1)``, weights ``w`` drawn and normalized to sum 1,
 so the peak stays within ``A_k``). The ramp (v1's quintic) fades the motion in from rest after each reset; the
-random phases put every episode at a different point of the motion.
+random phases put every episode at a different point of the motion. The ramp is per env (``reset(...,
+ramp_in=False)`` or ``ramp_time <= 0`` turn it off): without it the motion runs at full amplitude from ``t = 0`` and
+is defined for ``t < 0`` too (the warm start of ``StewartV2Motion`` and the predictor's history before the episode).
 """
 
 from __future__ import annotations
@@ -38,12 +40,14 @@ class LevelSineMotion:
         self.w = torch.zeros(num_envs, 6, MAX_SINES, device=device)  # angular frequency [rad/s]
         self.phase = torch.zeros(num_envs, 6, MAX_SINES, device=device)
         self.level = torch.zeros(num_envs, dtype=torch.long, device=device)
+        self.ramp_in = torch.ones(num_envs, dtype=torch.bool, device=device)
 
-    def reset(self, env_ids: torch.Tensor, level: torch.Tensor):
-        """Draw new sines for ``env_ids`` at ``level`` (long, same length)."""
+    def reset(self, env_ids: torch.Tensor, level: torch.Tensor, ramp_in: bool = True):
+        """Draw new sines for ``env_ids`` at ``level`` (long, same length); ``ramp_in``: fade in from rest."""
         num = env_ids.numel()
         if num == 0:
             return
+        self.ramp_in[env_ids] = ramp_in
         dev = self.device
         band = self._band[level]  # (num, 2)
         width = (band[:, 1] - band[:, 0])[:, None, None]
@@ -58,10 +62,12 @@ class LevelSineMotion:
         self.level[env_ids] = level
 
     def _ramp(self, t: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.ramp_time <= 0.0:
+            return torch.ones_like(t), torch.zeros_like(t)
         u = (t / self.ramp_time).clamp(0.0, 1.0)
         r = st.ramp(t, self.ramp_time)
         dr = torch.where(t < self.ramp_time, 30.0 * u**2 * (1.0 - u) ** 2 / self.ramp_time, torch.zeros_like(t))
-        return r, dr
+        return torch.where(self.ramp_in, r, 1.0), torch.where(self.ramp_in, dr, 0.0)
 
     def pose(self, t: torch.Tensor) -> torch.Tensor:
         """Pose command (N, 6) at time ``t`` (N,) [s] since the reset."""

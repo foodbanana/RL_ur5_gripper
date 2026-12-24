@@ -132,6 +132,12 @@ class GraspV2SceneCfg(InteractiveSceneCfg):
 
 @configclass
 class ActionsCfg:
+    # base motion and hover drift per curriculum level (mdp/curriculum.py); the fallback levels apply only without
+    # the curriculum term. Each episode starts inside the motion (warm start: no ramp from rest, the drone moved with
+    # the base). First in the order: action terms reset in this order, and the arm's reset reads the new base pose
+    base_motion = mdp.StewartV2MotionCfg(
+        asset_name="robot", version=STEWART_VERSION, warm_start=True, arm_base_zero=BASE_POS_DEFAULT
+    )
     arm_action = mdp.TcpIncrementActionCfg(
         asset_name="robot",
         joint_names=RB10_1300E_JOINT_NAMES,
@@ -153,9 +159,6 @@ class ActionsCfg:
         latch_close=True,
         close_threshold=-1.16,
     )
-    # base motion and hover drift per curriculum level (mdp/curriculum.py); the fallback levels apply only without
-    # the curriculum term
-    base_motion = mdp.StewartV2MotionCfg(asset_name="robot", version=STEWART_VERSION, ramp_time=1.0)
     # hover target fixed in the world + slow drift + gusts (design tex: training drone), no base following
     drone_hover = mdp.DroneHoverControllerV2Cfg(
         asset_name="drone",

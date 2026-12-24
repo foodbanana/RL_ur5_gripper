@@ -3,7 +3,9 @@
 Every env plays one episode in one cell; all cells run in one batch (env i -> cell i // envs_per_cell). Cells: the
 still base, then base frequency {0.2, 0.5, 1.0, 1.5, 2.0} Hz x amplitude {small, mid, big} (the curriculum's C1 / C2 /
 C3 amplitude bounds on all six axes at once: heave 3 / 6 / 10 cm, roll and pitch 2 / 4 / 6 deg, ...), one sine per
-axis at the cell frequency with a random phase, after the usual 1 s ramp. Training covers up to 1.5 Hz, so the 2 Hz
+axis at the cell frequency with a random phase, every episode starting inside that motion (the task's warm start;
+``--ramp_start``: from a still base ramping in over 1 s, as the runs up to v2_teacher_d were trained and evaluated).
+Training covers up to 1.5 Hz, so the 2 Hz
 column is unseen. The drone drifts at the curriculum's C2 preset without gusts, T_hold = 1 s, and the measurement
 errors and mass / COM randomization stay as in training.
 
@@ -57,6 +59,12 @@ parser.add_argument("--name", default=None, help="output folder under outputs/ev
 parser.add_argument("--envs_per_cell", type=int, default=256)
 parser.add_argument("--level", choices=("mixed", "L1", "L2"), default="mixed", help="base input level")
 parser.add_argument("--seed", type=int, default=1)
+parser.add_argument(
+    "--ramp_start",
+    action="store_true",
+    help="start episodes from a still base that ramps in over 1 s (as before the warm start; runs up to v2_teacher_d "
+    "trained this way) instead of the task's warm start",
+)
 parser.add_argument(
     "--drone_meas",
     choices=("default", "no_view", "no_delay", "no_noise", "no_calib", "perfect"),
@@ -127,6 +135,8 @@ def main():
     env_cfg.curriculum.level.params["fixed_level"] = 2  # drone drift preset, no gusts, T_hold 1 s; base set below
     if hasattr(env_cfg.observations.policy, "base"):
         env_cfg.observations.policy.base.params["l2_prob"] = {"mixed": 0.5, "L1": 0.0, "L2": 1.0}[args_cli.level]
+    if args_cli.ramp_start:
+        env_cfg.actions.base_motion.warm_start = False
     if args_cli.drone_meas != "default":
         if not hasattr(env_cfg.observations.policy, "drone"):
             raise SystemExit(f"--drone_meas needs a task with a measured drone estimate, not {args_cli.task}")
@@ -135,6 +145,8 @@ def main():
     name = args_cli.name or os.path.basename(os.path.dirname(os.path.abspath(args_cli.checkpoint)))
     if args_cli.drone_meas != "default":
         name = f"{name}_{args_cli.drone_meas}"
+    if args_cli.ramp_start:
+        name = f"{name}_ramp"
     out_dir = os.path.join("outputs", "eval", name)
 
     with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
@@ -162,6 +174,10 @@ def main():
         m.w.zero_()
         m.w[:, :, 0] = 2.0 * math.pi * freq[:, None]
         m.phase[:, :, 0] = 2.0 * math.pi * torch.rand(n, 6, device=dev)
+        # restart every env inside its cell motion (the reset keeps these sines; with the task's warm start the
+        # platform starts moving, else it ramps in from rest)
+        base.keep_motion = True
+        env.reset()
 
         judge = mdp.get_judge(u)
         tm = u.termination_manager
@@ -205,6 +221,7 @@ def main():
         rows = []
         print(
             f"\n==== eval_v2 {name} ({args_cli.task}, level {args_cli.level}, drone estimate {args_cli.drone_meas}, "
+            f"start {'warm' if env_cfg.actions.base_motion.warm_start else 'ramp'}, "
             f"{k} episodes per cell) ===="
         )
         head = ("cell", "z cm", "succ %", "95% CI", "e_c mm", "v_c cm/s", "t_cl s", "tilt w/d deg")

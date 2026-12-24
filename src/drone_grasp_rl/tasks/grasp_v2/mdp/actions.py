@@ -311,11 +311,33 @@ class TcpIncrementAction(ActionTerm):
         self.qd_cmd[ids] = 0.0
         self.pos_target[ids] = pos
         self.rot_target[ids] = rot
-        if self.cfg.stabilize:  # the reset puts the platform at rest: the rest frame is the base frame
-            self.pos_target_s[ids] = pos
-            self.rot_target_s[ids] = rot
-            rest = torch.cat([self._p_rest[ids], self._q_rest[ids]], dim=-1)
-            self._pose_buf[ids] = rest[:, None].expand(-1, self._pose_buf.shape[1], -1)
+        if self.cfg.stabilize:
+            # base pose of the new episode relative to the rest frame: the motion term's command with a warm start
+            # (it resets first), else the rest pose (the platform ramps in from zero)
+            motion = self._env.action_manager._terms.get(self.cfg.stabilize_motion_term)
+            if motion is not None and getattr(motion.cfg, "warm_start", False):
+                t, q_rel = motion.base_pose_rest(ids)
+            else:
+                t = torch.zeros(ids.numel(), 3, device=self.device)
+                q_rel = torch.zeros(ids.numel(), 4, device=self.device)
+                q_rel[:, 3] = 1.0
+            pose_w = torch.cat(
+                [
+                    self._p_rest[ids] + math_utils.quat_apply(self._q_rest[ids], t),
+                    math_utils.quat_mul(self._q_rest[ids], q_rel),
+                ],
+                dim=-1,
+            )
+            self._pose_buf[ids] = pose_w[:, None].expand(-1, self._pose_buf.shape[1], -1)
+            l2 = self._l2_flags()
+            if l2 is not None:  # as _base_in_rest: L2 envs keep only the tilt
+                roll, pitch, _ = math_utils.euler_xyz_from_quat(q_rel)
+                q_tilt = math_utils.quat_from_euler_xyz(roll, pitch, torch.zeros_like(roll))
+                q_rel = torch.where(l2[ids][:, None], q_tilt, q_rel)
+                t = torch.where(l2[ids][:, None], 0.0, t)
+            r_rel = math_utils.matrix_from_quat(q_rel)
+            self.pos_target_s[ids] = (r_rel @ pos[..., None]).squeeze(-1) + t
+            self.rot_target_s[ids] = r_rel @ rot
         self._raw[ids] = 0.0
         self._processed[ids] = 0.0
         self.cartesian_clip[ids] = 0.0
@@ -369,6 +391,8 @@ class TcpIncrementActionCfg(ActionTermCfg):
     """IK iterations per physics step, from the last goal."""
     stabilize_mode_term: str = "base"
     """Policy observation term with the per-env L1/L2 flag (``mdp.base_measurement``)."""
+    stabilize_motion_term: str = "base_motion"
+    """Base motion action term whose command gives the base pose at a warm-started reset."""
 
 
 class StewartV2Motion(ActionTerm):
@@ -379,6 +403,15 @@ class StewartV2Motion(ActionTerm):
     from :class:`~.base_motion.LevelSineMotion` (sum of sines per axis) at the episode's curriculum level
     (``curriculum.played_level``; without a curriculum a level drawn from ``fallback_levels``); ``amplitude_scale``
     multiplies it. :meth:`command_at` gives the command ``h`` s ahead (the predictor's oracle future).
+
+    ``warm_start`` (sim version): each episode starts inside the motion instead of ramping in from rest. The reset
+    draws the motion without a ramp, writes the platform joints at the pose and velocity of ``t = 0``, and moves the
+    drone (placed by the reset event relative to the zero pose) with the arm base: position by the full base pose,
+    orientation by its yaw only (the drone hovers level). The ramp let a policy close while the base was still calm:
+    with a 1 s ramp the v2 teachers closed 0.5 s into every episode, at half the amplitude. Action terms reset in
+    their cfg order and after the reset events, so this term goes first: the arm's reset (``stabilize``) reads
+    :attr:`command` of the new episode. :meth:`set_level` from outside (checks) still ramps in from rest by default;
+    :attr:`keep_motion` makes the next resets keep the current sines (an evaluation writes its own cell motion).
     """
 
     cfg: StewartV2MotionCfg
@@ -394,7 +427,11 @@ class StewartV2Motion(ActionTerm):
         # copied to the GPU on every call)
         self._sim_perm = sv.pose_to_sim_joint_pos(torch.arange(6.0)[None])[0].long().to(dev)
         self._fallback = torch.tensor(cfg.fallback_levels, dtype=torch.long, device=dev)
+        if cfg.warm_start and cfg.version != "sim":
+            raise ValueError("warm_start writes the six servo joints of the sim platform; use version='sim'")
         self.motion = LevelSineMotion(n, dev, ramp_time=cfg.ramp_time)
+        self.keep_motion = False
+        self._arm_base_zero = torch.tensor(cfg.arm_base_zero, device=dev)
         self.amplitude_scale = cfg.amplitude_scale
         self.time = torch.zeros(n, device=dev)
         self.command = torch.zeros(n, 6, device=dev)
@@ -442,11 +479,11 @@ class StewartV2Motion(ActionTerm):
         """Curriculum level (long, N) of each env's current motion."""
         return self.motion.level
 
-    def set_level(self, env_ids: torch.Tensor, level: torch.Tensor | int) -> None:
-        """Start a new motion at ``level`` for ``env_ids`` (time back to 0, ramping in)."""
+    def set_level(self, env_ids: torch.Tensor, level: torch.Tensor | int, ramp_in: bool = True) -> None:
+        """Start a new motion at ``level`` for ``env_ids`` (time back to 0; ``ramp_in``: fade in from rest)."""
         if isinstance(level, int):
             level = torch.full((env_ids.numel(),), level, dtype=torch.long, device=self.device)
-        self.motion.reset(env_ids, level)
+        self.motion.reset(env_ids, level, ramp_in=ramp_in)
         self.time[env_ids] = 0.0
 
     def reset(self, env_ids: Sequence[int] | slice | None = None) -> None:
@@ -456,7 +493,40 @@ class StewartV2Motion(ActionTerm):
         level = played_level(self._env, ids)
         if level is None:
             level = self._fallback[torch.randint(0, self._fallback.numel(), (ids.numel(),), device=self.device)]
-        self.set_level(ids, level)
+        if self.keep_motion:
+            self.time[ids] = 0.0
+            self.motion.ramp_in[ids] = not self.cfg.warm_start
+        else:
+            self.set_level(ids, level, ramp_in=not self.cfg.warm_start)
+        if self.cfg.warm_start:
+            self._warm_start(ids)
+
+    def _warm_start(self, ids: torch.Tensor) -> None:
+        """Platform joints at the motion's pose and velocity of t = 0, the drone moved with the arm base."""
+        cmd = (self.motion.pose(self.time) * self.amplitude_scale)[ids]
+        vel = (self.motion.velocity(self.time) * self.amplitude_scale)[ids]
+        self.command[ids] = cmd
+        self.command_vel[ids] = vel
+        pos, qd = cmd.index_select(1, self._sim_perm), vel.index_select(1, self._sim_perm)
+        self._asset.write_joint_position_to_sim_index(position=pos, joint_ids=self._drive_ids, env_ids=ids)
+        self._asset.write_joint_velocity_to_sim_index(velocity=qd, joint_ids=self._drive_ids, env_ids=ids)
+        self._asset.set_joint_position_target_index(target=pos, joint_ids=self._drive_ids, env_ids=ids)
+        self._asset.set_joint_velocity_target_index(target=qd, joint_ids=self._drive_ids, env_ids=ids)
+        if not self.cfg.drone_asset_name:
+            return
+        drone = self._env.scene[self.cfg.drone_asset_name]
+        pose = drone.data.root_pose_w.torch[ids]
+        zero = self._env.scene.env_origins[ids] + self._arm_base_zero
+        q_base = math_utils.quat_from_euler_xyz(cmd[:, 3], cmd[:, 4], cmd[:, 5])
+        p_new = zero + cmd[:, :3] + math_utils.quat_apply(q_base, pose[:, :3] - zero)
+        q_new = math_utils.quat_mul(math_utils.yaw_quat(q_base), pose[:, 3:7])
+        drone.write_root_pose_to_sim_index(root_pose=torch.cat([p_new, q_new], dim=-1), env_ids=ids)
+
+    def base_pose_rest(self, ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Arm base pose relative to the platform's zero pose from the current command: translation (n, 3) and
+        quaternion (n, 4). The arm base sits at the top plate origin; the sim chain turns yaw, pitch, roll."""
+        cmd = self.command[ids]
+        return cmd[:, :3], math_utils.quat_from_euler_xyz(cmd[:, 3], cmd[:, 4], cmd[:, 5])
 
 
 @configclass
@@ -471,7 +541,14 @@ class StewartV2MotionCfg(ActionTermCfg):
     """Levels drawn (uniformly) per reset when the env has no curriculum term (``curriculum.py`` table)."""
     amplitude_scale: float = 1.0
     ramp_time: float = 1.0
-    """[s] the motion ramps in from zero after each reset (v1 found 5 s let the teacher grasp before the motion)."""
+    """[s] the motion ramps in from zero after each reset (v1 found 5 s let the teacher grasp before the motion);
+    unused with ``warm_start``."""
+    warm_start: bool = False
+    """Start each episode inside the motion (class docstring); sim version only."""
+    arm_base_zero: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    """Arm base (top plate origin) above the env origin at the zero pose [m]; used by ``warm_start``."""
+    drone_asset_name: str | None = "drone"
+    """Drone moved with the base by ``warm_start`` (None: no drone)."""
 
 
 class GripperCloseAction(ProfiledBinaryJointPositionAction):

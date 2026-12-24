@@ -408,6 +408,34 @@ def main():
             )
         )
 
+        # 8. warm start: episodes start inside the C3 motion, the drone moved with the arm base
+        if base.cfg.warm_start:
+            cm = env.curriculum_manager
+            cm._term_cfgs[cm.active_terms.index("level")].params["fixed_level"] = mdp.MAX_LEVEL
+            env.reset()
+            speed0 = float(base.command_vel[:, :3].norm(dim=-1).min())
+            t_rest, q_rest = base.base_pose_rest(all_ids)
+            zero_w = env.scene.env_origins + torch.tensor(base.cfg.arm_base_zero, device=dev)
+            bpos, bq = arm.base_pose_w()
+            e_bp = float((bpos - zero_w - t_rest).norm(dim=-1).max())
+            e_bq = math.degrees(float(math_utils.quat_error_magnitude(bq, q_rest).max()))
+            grasp_b0 = env.event_manager.get_term_cfg("reset_drone").func.grasp_pos_b
+            g_b = math_utils.quat_apply_inverse(bq, judge.grasp_point_w() - bpos)
+            e_g = float((g_b - grasp_b0).norm(dim=-1).max())
+            tr = torch.zeros(6, device=dev)
+            for _ in range(15):
+                act()
+                tr = torch.maximum(tr, torque_ratio())
+            results.append(
+                (
+                    "warm",
+                    e_bp < 2e-3 and e_bq < 0.2 and e_g < 5e-3 and speed0 > 1e-3 and bool((tr < 0.95).all()),
+                    f"C3 reset: arm base vs the command's pose {e_bp * 1000:.2f} mm {e_bq:.3f} deg, drone grasp point "
+                    f"vs the sampled start (base frame) {e_g * 1000:.2f} mm, slowest plate speed at t = 0 "
+                    f"{speed0 * 100:.1f} cm/s, torque/max over 0.5 s {fmt_tr(tr)}",
+                )
+            )
+
         # print before leaving the launch context: closing the app ends the process
         print("\n==== check_v2_task ====")
         for name, ok, msg in results:
