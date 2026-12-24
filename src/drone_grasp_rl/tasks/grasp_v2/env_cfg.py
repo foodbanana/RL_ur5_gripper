@@ -484,6 +484,44 @@ class GraspV2StabNoFutureEnvCfg(GraspV2StabEnvCfg):
         _drop_future(self)
 
 
+DRONE_YAW_RANGE_DEG = 90.0
+"""Drone yaw at the reset, uniform in +- this about the vertical (``-Yaw`` tasks): with the 180 deg symmetric waist
+grip, every heading."""
+
+
+def use_drone_yaw(cfg: GraspV2EnvCfg):
+    """Task revision of the ``-Yaw`` variants (teacher series f on): random drone yaw, the yaw rule layer turning the
+    fingers across the waist (2 rad/s; the wrist joint's 1.5 rad/s limit binds first), and the measured gripper-drone
+    yaw error in the actor input. Also the safety filter fixes found by ``scripts/hold_feasibility.py``: the leash
+    caps the target instead of pulling it to the TCP, and the policy-step IK starts from the last goal."""
+    y = math.radians(DRONE_YAW_RANGE_DEG)
+    cfg.events.reset_drone.params["yaw_range"] = (-y, y)
+    arm = cfg.actions.arm_action
+    arm.yaw_follow = True
+    arm.yaw_rate = 2.0
+    arm.leash_mode = "cap"
+    arm.ik_seed = "goal"
+    cfg.observations.policy.gripper_yaw = ObsTerm(func=mdp.gripper_yaw_error)
+
+
+@configclass
+class GraspV2StabYawEnvCfg(GraspV2StabEnvCfg):
+    """Option (a) with the drone yaw revision (:func:`use_drone_yaw`): the task from ``v2_teacher_f`` on."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_drone_yaw(self)
+
+
+@configclass
+class GraspV2StabYawNoFutureEnvCfg(GraspV2StabYawEnvCfg):
+    """The ``-Stab-Yaw`` task without the predictor slot (teacher ablation '-future')."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _drop_future(self)
+
+
 def use_start_region_v2(cfg: GraspV2EnvCfg):
     """Start the episodes in ``GRASP_REGION_V2`` from ``START_JOINT_POS_V2_DEG``, with the workspace box lower x at
     ``WORKSPACE_X_LOWER_V2`` (reach map). Not the default yet: the runs up to ``v2_teacher_e`` used ``GRASP_REGION``."""

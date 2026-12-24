@@ -48,6 +48,7 @@ from .observations import (  # noqa: F401
     drone_yaw_rel,
     grasp_in_tcp,
     gripper_closing,
+    gripper_yaw_error,
     judge_phase,
     tcp_pos_b,
     tcp_target_b,

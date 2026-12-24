@@ -104,6 +104,13 @@ parser.add_argument(
     help="arm action (TcpIncrementActionCfg) overrides key=value, e.g. leash_mode=cap ik_seed=goal",
 )
 parser.add_argument(
+    "--drone_yaw",
+    type=float,
+    default=None,
+    help="drone yaw at the reset uniform in +-DEG about the vertical (task default: none); pair with --arm "
+    "yaw_follow=True for the yaw rule layer",
+)
+parser.add_argument(
     "--start_region",
     choices=("task", "v2"),
     default="task",
@@ -198,6 +205,9 @@ def main():
         key, val = kv.split("=", 1)
         old = getattr(env_cfg.actions.arm_action, key)
         setattr(env_cfg.actions.arm_action, key, val == "True" if isinstance(old, bool) else type(old)(val))
+    if args_cli.drone_yaw is not None:
+        y = math.radians(args_cli.drone_yaw)
+        env_cfg.events.reset_drone.params["yaw_range"] = (-y, y)
     if args_cli.start_region == "v2":
         from drone_grasp_rl.tasks.grasp_v2.env_cfg import use_start_region_v2
 
@@ -232,6 +242,8 @@ def main():
         name = f"{name}_gpend"
     if args_cli.start_region != "task":
         name = f"{name}_start{args_cli.start_region}"
+    if args_cli.drone_yaw is not None:
+        name = f"{name}_yaw{args_cli.drone_yaw:g}"
     for kv in args_cli.arm:
         name = f"{name}_{kv.replace('=', '-')}"
     if args_cli.grasp_point == "waist":

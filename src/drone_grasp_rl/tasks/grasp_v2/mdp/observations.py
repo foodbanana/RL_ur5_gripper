@@ -91,6 +91,13 @@ def drone_yaw_rel(
     return torch.stack([torch.sin(2.0 * yaw), torch.cos(2.0 * yaw)], dim=-1)
 
 
+def gripper_yaw_error(env: ManagerBasedEnv, action_name: str = "arm_action") -> torch.Tensor:
+    """Measured gripper yaw against the drone yaw estimate (``TcpIncrementAction.yaw_error``) as (sin 2d, cos 2d),
+    (N, 2): tells the policy whether the yaw rule layer has turned the fingers across the waist yet."""
+    d = _arm(env, action_name).yaw_error()
+    return torch.stack([torch.sin(2.0 * d), torch.cos(2.0 * d)], dim=-1)
+
+
 def drone_quat_b(
     env: ManagerBasedEnv, action_name: str = "arm_action", drone_cfg: SceneEntityCfg = SceneEntityCfg("drone")
 ) -> torch.Tensor:

@@ -125,6 +125,7 @@ class TcpIncrementAction(ActionTerm):
             self._hubs = torch.tensor(cfg.prop_hubs, device=dev)
         self._base_body = self._asset.body_names.index(cfg.base_link)
         self.yaw_cmd = torch.zeros(n, device=dev)
+        self.rot_start = torch.eye(3, device=dev).repeat(n, 1, 1)  # TCP rotation at the reset (base frame)
         """Yaw rule layer: commanded gripper turn about the vertical from the reset orientation [rad], (N,)."""
         self._yaw_term = None
         # control-cycle gap (a): rest pose (the managers are built after the first reset, platform at rest), delayed
@@ -223,15 +224,31 @@ class TcpIncrementAction(ActionTerm):
         return t, math_utils.matrix_from_quat(q_rel)
 
     # -- yaw rule layer --
+    def drone_yaw_estimate(self) -> torch.Tensor:
+        """Drone yaw estimate relative to the arm base [rad], mod 180 deg, (N,): the last two outputs (sin 2psi,
+        cos 2psi) of the policy term ``yaw_term`` (zeros before the first detection: psi 0)."""
+        if self._yaw_term is None:
+            om = getattr(self._env, "observation_manager", None)
+            if om is None:  # the observation manager sizes its terms before it exists
+                return torch.zeros(self.num_envs, device=self.device)
+            names = om.active_terms["policy"]
+            self._yaw_term = om._group_obs_term_cfgs["policy"][names.index(self.cfg.yaw_term)].func
+        out = self._yaw_term.out
+        return 0.5 * torch.atan2(out[:, -2], out[:, -1])
+
+    def yaw_error(self) -> torch.Tensor:
+        """Drone yaw estimate minus the measured TCP yaw about base z since the reset [rad], wrapped to (-90, 90] deg
+        (the waist grip is symmetric under 180 deg), (N,). Zero means the fingers close across the waist as at the
+        start pose with drone yaw 0."""
+        _, rot = self.tcp_pose_b()
+        r = rot @ self.rot_start.transpose(1, 2)
+        d = self.drone_yaw_estimate() - torch.atan2(r[:, 1, 0], r[:, 0, 0])
+        return d - math.pi * torch.round(d / math.pi)
+
     def _follow_yaw(self):
         """Turn the orientation target toward the drone yaw estimate (mod 180 deg), at most ``yaw_rate``; hold once
         the gripper closes."""
-        if self._yaw_term is None:
-            om = self._env.observation_manager
-            names = om.active_terms["policy"]
-            self._yaw_term = om._group_obs_term_cfgs["policy"][names.index(self.cfg.yaw_term)].func
-        out = self._yaw_term.out  # ..., yaw sin 2psi, cos 2psi last (zeros before the first detection: psi 0)
-        psi = 0.5 * torch.atan2(out[:, -2], out[:, -1])
+        psi = self.drone_yaw_estimate()
         d = psi - self.yaw_cmd
         d = d - math.pi * torch.round(d / math.pi)  # nearest of the two grips, (-90, 90] deg
         step = self.cfg.yaw_rate * self._step_dt
@@ -350,6 +367,7 @@ class TcpIncrementAction(ActionTerm):
         self.qd_cmd[ids] = 0.0
         self.pos_target[ids] = pos
         self.rot_target[ids] = rot
+        self.rot_start[ids] = rot
         self.yaw_cmd[ids] = 0.0
         if self.cfg.stabilize:
             # base pose of the new episode relative to the rest frame: the motion term's command with a warm start

@@ -89,6 +89,8 @@ class BaselineCfg:
     window: float = 0.3  # fingers' window before and after the arrival [s]
     w_v: float = 0.1  # relative speed at arrival [s^2]
     t_star_max: float = 0.4  # latest capture time considered [s]
+    # yaw (with the arm's yaw rule layer on): go up and close only once the fingers are across the waist
+    yaw_tol: float = 0.087  # [rad]
     extra: dict = field(default_factory=dict)
 
 
@@ -189,10 +191,16 @@ class _Baseline:
     def _update_up(self, e_now: torch.Tensor):
         c = self.cfg
         dz = e_now[:, 2] - c.below  # TCP height error to the pre-grasp point (e^B z = below there)
-        go = (e_now[:, :2].norm(dim=-1) < c.r_xy) & (dz.abs() < c.r_z)
+        go = (e_now[:, :2].norm(dim=-1) < c.r_xy) & (dz.abs() < c.r_z) & self._yaw_ok()
         self.up |= go
         # back down if the drone moved away sideways before the close
         self.up &= self.close | (e_now[:, :2].norm(dim=-1) < 3.0 * c.r_xy)
+
+    def _yaw_ok(self) -> torch.Tensor:
+        """Fingers across the waist within ``yaw_tol`` (always true without the arm's yaw rule layer)."""
+        if not self.arm.cfg.yaw_follow:
+            return torch.ones(self.n, dtype=torch.bool, device=self.dev)
+        return self.arm.yaw_error().abs() < self.cfg.yaw_tol
 
     def _rate(self, err: torch.Tensor) -> torch.Tensor:
         """Relative speed from the method's own error (the estimate's rate holds its last value during a loss)."""
@@ -204,7 +212,7 @@ class _Baseline:
 
     def _r2(self, e_arrive: torch.Tensor, v_arrive: torch.Tensor) -> torch.Tensor:
         c = self.cfg
-        ok = self.up & (e_arrive.norm(dim=-1) <= c.r_c) & (v_arrive.norm(dim=-1) <= c.v_max)
+        ok = self.up & (e_arrive.norm(dim=-1) <= c.r_c) & (v_arrive.norm(dim=-1) <= c.v_max) & self._yaw_ok()
         self.r2_count = torch.where(ok, self.r2_count + 1, torch.zeros_like(self.r2_count))
         return self.r2_count >= c.k_steps
 
@@ -354,7 +362,7 @@ class GraspMpcBaseline(MpcBaseline):
             worst.append(win)
         cost, worst = torch.stack(cost), torch.stack(worst)  # (S, N)
         best = torch.where(self.close, 0, cost.argmin(0))  # after the close: keep the window that starts now
-        now = (best == 0) & (worst[0] <= c.r_c) & self.up
+        now = (best == 0) & (worst[0] <= c.r_c) & self.up & self._yaw_ok()
         self.close |= now
         u_best = u[best, torch.arange(self.n, device=self.dev)]  # (N, Hp, 3)
         return self._actions(u_best[:, 0].clamp(-self.max_step, self.max_step))
