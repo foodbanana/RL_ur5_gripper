@@ -155,8 +155,10 @@ gym.register(
     disable_env_checker=True,
     kwargs={
         "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2StabYawStudentFutureEnvCfg",
-        # candidate 3 (trajectory cross attention); --agent rsl_rl_concat_cfg_entry_point for candidate 2
+        # candidate 3 (trajectory cross attention); --agent rsl_rl_concat_cfg_entry_point for candidate 2,
+        # rsl_rl_gru_cfg_entry_point for candidate 2-R
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnRunnerCfg",
         "rsl_rl_concat_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentConcatFutureRunnerCfg",
+        "rsl_rl_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureRunnerCfg",
     },
 )

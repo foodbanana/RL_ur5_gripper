@@ -669,10 +669,11 @@ STUDENT_NUM_ENVS = 1024
 1024 envs = 4.8 GB), and the cameras render every step."""
 
 
-def use_student(cfg: GraspV2EnvCfg, future: bool = False):
+def use_student(cfg: GraspV2EnvCfg, future: bool = False, history: bool = True):
     """Student task (Step 2a): the wrist camera (:func:`use_wrist_camera`), the ``student`` group (the teacher's
     ``policy`` group without the predictor slot unless ``future``; the stateful terms read the teacher's own
-    realization through :func:`mdp.policy_term`, so teacher and student see the same marker readings) and
+    realization through :func:`mdp.policy_term`, so teacher and student see the same marker readings),
+    ``student_history`` (with ``history``: the last 0.5 s for the history summary, (N, 15, 37)) and
     ``student_image`` (:func:`mdp.wrist_rgbd`, (N, 4, 96, 128)). The ``policy`` group stays for the teacher labels."""
     import copy
 
@@ -723,6 +724,27 @@ def use_student(cfg: GraspV2EnvCfg, future: bool = False):
             self.concatenate_terms = True
 
     cfg.observations.student_image = ImageCfg()
+
+    if history:
+        k = max(1, round(HISTORY_S / (cfg.sim.dt * cfg.decimation)))
+        hist = {"history_length": k, "flatten_history_dim": False}
+
+        @configclass
+        class HistoryCfg(ObsGroup):
+            """(N, k, 37): the last ``HISTORY_S`` of the marker estimate (with valid and age), the base measurement,
+            the TCP, its target, and the actions, oldest first (the student's history summary input)."""
+
+            drone = ObsTerm(func=mdp.policy_term, params={"cls_name": "drone_estimate"}, **hist)
+            base = ObsTerm(func=mdp.policy_term, params={"cls_name": "base_measurement"}, **hist)
+            tcp_pos = ObsTerm(func=mdp.tcp_pos_b, **hist)
+            tcp_target = ObsTerm(func=mdp.tcp_target_b, **hist)
+            actions = ObsTerm(func=mdp.last_action, **hist)
+
+            def __post_init__(self):
+                self.enable_corruption = False
+                self.concatenate_terms = True
+
+        cfg.observations.student_history = HistoryCfg()
     cfg.scene.num_envs = STUDENT_NUM_ENVS
 
 
