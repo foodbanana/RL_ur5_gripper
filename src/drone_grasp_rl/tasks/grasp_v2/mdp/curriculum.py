@@ -15,8 +15,8 @@ level   base motion (sum of sines per axis)        drone                    T_ho
 C0      none                                       hover, no drift          0.5 s
 C1      0.2-0.5 Hz, small                          small drift              0.5 s
 C2      0.2-1.0 Hz, mid                            mid drift                1.0 s
-C3      0.2-1.5 Hz, big, 3 sines (irregular)       big drift, 0-2 gusts     1.0 s
-C4      C3 + recorded replay + base shocks          as C3                    1.0 s
+C3      0.2-1.5 Hz, big, 3 sines (irregular)       big drift                1.0 s
+C4      C3 + recorded replay + base shocks          as C3 + 0-2 gusts        1.0 s
 ======  =========================================  =======================  =========
 
 Amplitudes small / mid / big follow the evaluation grid (heave 3 / 6 / 10 cm, roll and pitch 2 / 4 / 6 deg) with
@@ -59,8 +59,12 @@ BASE_SINES = (2, 2, 2, 3, 3)
 """Per level: sines per axis (3 = the irregular mix of C3)."""
 HOVER_PRESET = ("static", "small", "mid", "big", "big")
 """Per level: hover target drift (``drone_control.HOVER_PRESETS``)."""
-MAX_GUSTS = (0, 0, 0, 2, 2)
-"""Per level: gust events per episode are drawn from 0 .. this."""
+MAX_GUSTS = (0, 0, 0, 0, 2)
+"""Per level: gust events per episode are drawn from 0 .. this. Only C4, the level of sudden events (the design puts
+them at C3; moved from ``v2_teacher_e`` on): the evaluation grid has no gusts and its big cells are hard without
+them, few fired at C3 (gust times over 0.5-9 s, episodes about 2.9 s: about 0.3 per episode), their sizes are
+placeholders until the manual-flight mocap, and a gust during the closing contact mixes into the ``drone_pushed``
+ends. The b, c and d runs had 0-2 at C3."""
 HOLD_TIME = (0.5, 0.5, 1.0, 1.0, 1.0)
 """Per level: T_hold [s] of the judge."""
 
