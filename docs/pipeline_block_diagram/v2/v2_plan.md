@@ -123,6 +123,8 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
   - 처음 보는 운동 replay(기록된 배의 roll·pitch·yaw, 시험 구간, 진폭별 최대값, 병진 없음): 작은 / 중간 / 큰 (3⁺) 83.6 / 84.4 / 75.0 %, (3) 87.5 / 84.4 / 75.0 %.
   - 마커 끊김 sweep(중간 0.5 Hz, 0.2–0.5 s에 강제로 끊김 시작): 0 / 0.25 / 0.5 / 1 s → (3⁺) 52.3 / 48.0 / 44.5 / 28.9 %, (3) 53.5 / 45.7 / 43.0 / 27.7 %.
   - 조정된 (1) PID: narrowband 19.6 %(2 Hz 3.1), replay 3칸 평균 35.2 %, 마커 끊김 sweep 1.6 / 0.0 / 0.8 / 1.6 %(중간 0.5 Hz에서 이미 거의 0).
+  - **f_nofut**(2026-12-25 2시, 예측기 없는 teacher, 1500회 = 예산의 절반, 서버 seed 2): 보이는 칸 52.7 %(정지 98.0, 느린 칸 76.6, 빠른 칸 28.8, 2 Hz 0.4, A80 27 %, e_close 0.62 cm), narrowband 68.6 %(2 Hz 11.3), 마커 끊김 76.2 / 69.1 / 50.4 / 30.1 %(평균 56.4). 조정된 (3⁺)보다 보이는 칸 +15.7 %p, narrowband +19.8, 끊김 평균 +12.9. 실패 1위는 닫는 중 밀림(789).
+  - 남은 관문 1: g·g_nofut(3000회)와 (3R)을 같은 인자로. 평가 명령은 `eval.sh <run> --task <과제> --seed 2 [--motion narrowband | --sweep loss --ref_cell mid:0.5]`(f 대신 g).
   - teacher f가 끝나면 같은 인자로 서버에서 평가(`eval.sh v2_teacher_f --task DroneGraspRl-V2-Grasp-RB10-Stab-Yaw --seed 2` + `--motion narrowband`, `--motion replay`, `--sweep loss --ref_cell mid:0.5`).
 - 끝나는 조건 (관문 1): teacher 대 (3)·(3⁺)·(3R)을 같은 격자에서 비교해 논문 주장의 방향을 정한다.
   - 어려운 조건에서 teacher가 앞서면 진행
