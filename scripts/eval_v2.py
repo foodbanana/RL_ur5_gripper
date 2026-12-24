@@ -98,6 +98,12 @@ parser.add_argument(
 )
 parser.add_argument("--gripped_push_log", action="store_true", help="the default now (kept for old commands)")
 parser.add_argument(
+    "--arm",
+    nargs="*",
+    default=[],
+    help="arm action (TcpIncrementActionCfg) overrides key=value, e.g. leash_mode=cap ik_seed=goal",
+)
+parser.add_argument(
     "--start_region",
     choices=("task", "v2"),
     default="task",
@@ -188,6 +194,10 @@ def main():
 
         env_cfg.terminations.drone_pushed_gripped = DoneTerm(func=mdp.drone_pushed, params={"stage": "gripped"})
     gp_log = env_cfg.terminations.drone_pushed_gripped is None  # log how the episodes it would cut end
+    for kv in args_cli.arm:
+        key, val = kv.split("=", 1)
+        old = getattr(env_cfg.actions.arm_action, key)
+        setattr(env_cfg.actions.arm_action, key, val == "True" if isinstance(old, bool) else type(old)(val))
     if args_cli.start_region == "v2":
         from drone_grasp_rl.tasks.grasp_v2.env_cfg import use_start_region_v2
 
@@ -222,6 +232,8 @@ def main():
         name = f"{name}_gpend"
     if args_cli.start_region != "task":
         name = f"{name}_start{args_cli.start_region}"
+    for kv in args_cli.arm:
+        name = f"{name}_{kv.replace('=', '-')}"
     if args_cli.grasp_point == "waist":
         name = f"{name}_waistgp"
     out_dir = os.path.join("outputs", "eval", name)

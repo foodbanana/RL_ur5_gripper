@@ -273,7 +273,11 @@ class TcpIncrementAction(ActionTerm):
         tcp, _ = self.tcp_pose_b()
         off = p - tcp
         dist = off.norm(dim=-1, keepdim=True).clamp(min=1e-9)
-        p = tcp + off * (cfg.leash / dist).clamp(max=1.0)
+        if cfg.leash_mode == "cap":  # never farther from the TCP than the leash or than the target already was
+            d_old = (self.pos_target - tcp).norm(dim=-1, keepdim=True)
+            p = tcp + off * (torch.maximum(d_old, torch.full_like(d_old, cfg.leash)) / dist).clamp(max=1.0)
+        else:  # "pull": within the leash of the TCP
+            p = tcp + off * (cfg.leash / dist).clamp(max=1.0)
         self.cartesian_clip = (req - p).norm(dim=-1)
         self.prev_exec_action = self.exec_action
         self.exec_action = (p - self.pos_target) / cfg.max_step
@@ -281,7 +285,7 @@ class TcpIncrementAction(ActionTerm):
         if cfg.stabilize:
             self.pos_target_s = (rot @ p[..., None])[..., 0] + t
         q, ep, _ = self.kin.ik(
-            self.q_cmd,
+            self.q_goal if cfg.ik_seed == "goal" else self.q_cmd,
             p,
             rot_tgt,
             iterations=cfg.ik_iterations,
@@ -401,6 +405,15 @@ class TcpIncrementActionCfg(ActionTermCfg):
     workspace_upper: tuple[float, float, float] = (0.90, 0.45, 1.00)
     """TCP target box in the base frame [m]."""
     leash: float = 0.05
+    leash_mode: str = "pull"
+    """``"pull"``: the target is brought within ``leash`` of the measured TCP at each policy step (with ``stabilize``
+    this rewrites the held target, so a point held in the world follows an arm that lags the base motion: the hold test
+    ``scripts/hold_feasibility.py`` then sees the TCP swing wider than the base). ``"cap"``: an increment may not take
+    the target farther from the TCP than the leash or than it already was; nothing pulls it back (still no wind-up
+    when the arm is blocked)."""
+    ik_seed: str = "cmd"
+    """Start of the policy-step IK: ``"cmd"`` the ramped joint command, ``"goal"`` the last IK goal (with ``stabilize``
+    the goal follows the held target every physics step; restarting from a lagging command moves the goal)."""
     """Largest distance of the TCP target from the measured TCP [m]."""
     joint_vel_limit: float | dict[str, float] = 1.5
     """Joint command speed limit [rad/s] (scalar or per joint). The RB10 allows 3.14 rad/s."""
