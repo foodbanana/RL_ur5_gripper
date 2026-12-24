@@ -16,6 +16,13 @@ input (the ``student`` group), the same MLP head and budget (design: "모든 후
 - :class:`StudentAttnRunnerCfg`, candidate 1 (state-image cross attention): the stem's 192 patch tokens with their
   image position (u, v) and mean depth are keys and values, the projected query input is the query (8 heads, width
   64), the head gets [query input, attention output] (``drone_grasp_rl.rl.models.TokenAttentionModel``).
+
+With the predicted future (task ``-Stab-Yaw-StudentF``; the predicted base pose and the held flag are in the query
+input, e(tau) for 16 times is the ``student_future`` group):
+
+- :class:`StudentConcatFutureRunnerCfg`, candidate 2: candidate 1 with e(tau) appended to the query input.
+- :class:`StudentTrajAttnRunnerCfg`, candidate 3: candidate 1 plus a second block where the query attends to the 16
+  trajectory tokens [e(tau_j) encoded by a length-preserving 1D convolution; tau_j].
 """
 
 from isaaclab.utils import configclass
@@ -109,4 +116,43 @@ class StudentAttnRunnerCfg(StudentCnnRunnerCfg):
             }
         },
         attention_blocks=[["student_image"]],
+    )
+
+
+FUTURE_TAUS = [round(0.1 * k, 6) for k in range(16)]
+_IMAGE_TOKENS = StudentAttnRunnerCfg().student.token_groups
+
+
+@configclass
+class StudentConcatFutureRunnerCfg(StudentCnnRunnerCfg):
+    """Candidate 2: candidate 1 + e(tau) appended to the query input."""
+
+    obs_groups = {"student": ["student", "student_future", "student_image"], "teacher": ["policy"]}
+    student = TokenAttentionModelCfg(
+        hidden_dims=[256, 128, 64],
+        activation="elu",
+        obs_normalization=True,
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.05),
+        query_groups=["student", "student_future"],
+        token_groups=dict(_IMAGE_TOKENS),
+        attention_blocks=[["student_image"]],
+    )
+
+
+@configclass
+class StudentTrajAttnRunnerCfg(StudentCnnRunnerCfg):
+    """Candidate 3: candidate 1 + state-trajectory cross attention over the e(tau) tokens."""
+
+    obs_groups = {"student": ["student", "student_future", "student_image"], "teacher": ["policy"]}
+    student = TokenAttentionModelCfg(
+        hidden_dims=[256, 128, 64],
+        activation="elu",
+        obs_normalization=True,
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.05),
+        query_groups=["student"],
+        token_groups={
+            **_IMAGE_TOKENS,
+            "student_future": {"tokens": 16, "features": 3, "encoder": "conv", "kernel": 3, "tau": FUTURE_TAUS},
+        },
+        attention_blocks=[["student_image"], ["student_future"]],
     )

@@ -660,6 +660,10 @@ class GraspV2StabYawStillEnvCfg(GraspV2StabYawEnvCfg):
         self.curriculum.level.params["fixed_level"] = 0
 
 
+STUDENT_FUTURE_HORIZON = 1.5
+STUDENT_FUTURE_STEP = 0.1
+"""The predictor slot's e(tau) times (tau = 0, 0.1, .., 1.5 s: 16 trajectory tokens), as the policy future term."""
+
 STUDENT_NUM_ENVS = 1024
 """Student environments: the rollout stores the images (4 x 96 x 128 floats = 197 kB per env and step; 24 steps x
 1024 envs = 4.8 GB), and the cameras render every step."""
@@ -676,7 +680,24 @@ def use_student(cfg: GraspV2EnvCfg, future: bool = False):
 
     use_wrist_camera(cfg)
     student = copy.deepcopy(cfg.observations.policy)
-    if not future:
+    n_e = 3 * (round(STUDENT_FUTURE_HORIZON / STUDENT_FUTURE_STEP) + 1)
+    if future:
+        # predictor slot split: e(tau) (16 x 3) as its own group (candidate 2 appends it to the query, candidate 3
+        # attends to it as tokens), the predicted base pose and the held flag stay in the query
+        p = cfg.observations.policy.future.params
+        assert p.get("horizon", 1.5) == STUDENT_FUTURE_HORIZON and p.get("tau_step", 0.1) == STUDENT_FUTURE_STEP
+        student.future = ObsTerm(func=mdp.policy_term, params={"cls_name": "predicted_future", "start": n_e})
+
+        @configclass
+        class FutureCfg(ObsGroup):
+            e_tau = ObsTerm(func=mdp.policy_term, params={"cls_name": "predicted_future", "stop": n_e})
+
+            def __post_init__(self):
+                self.enable_corruption = False
+                self.concatenate_terms = True
+
+        cfg.observations.student_future = FutureCfg()
+    else:
         student.future = None
     # stateful terms (marker estimate, base measurement, predictor): read the teacher's realization, not a new draw
     for name, term in list(vars(student).items()):
@@ -712,6 +733,15 @@ class GraspV2StabYawStudentEnvCfg(GraspV2StabYawEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         use_student(self)
+
+
+@configclass
+class GraspV2StabYawStudentFutureEnvCfg(GraspV2StabYawEnvCfg):
+    """Student with the predicted future on the ``-Stab-Yaw`` task (candidates 2 and 3)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_student(self, future=True)
 
 
 RESIDUAL_MAX = 0.03
