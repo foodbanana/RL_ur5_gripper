@@ -36,12 +36,15 @@ Close rules:
   speed at arrival and the largest error in the window (constraint ``<= r_c``); close when the best ``t*`` is now and
   its window meets the constraint.
 
-Status: not tuned yet (gate 0). Desktop grid, 32 per cell, warm start. (3+): mean success over the seen moving cells
-43.8 % at L1 (0.2 Hz small / mid / big 72 / 78 / 78 %, f50 1.18 / 0.67 / 0.47 Hz) and 16.4 % at L2 (the heave is
-unknown there, so once the marker is lost the held drone point misses it by centimeters). (3): 25.5 % with the
-levels mixed. (1): 3.1 % at L1 (still 53 %, small 0.2 Hz 38 %, elsewhere collisions while it waits at the drone).
-On a still base (3+) reaches only 56 %: most failures stop the fingers just below the grip angle range
-(0.44-0.49 rad) with the TCP 1-1.7 cm off along its x axis, the held drone point's error.
+Status (gate 0, desktop grid, 32 per cell, warm start), mean success over the seen moving cells / still base:
+(3+) 50.5 / 81 % at L1 (0.2 Hz small / mid / big 72 / 94 / 84 %, 0.5 Hz 91 / 81 / 59 %; f50 1.21 / 0.81 / 0.58 Hz),
+18.5 / 75 % at L2 (the heave is unknown there, so once the marker is lost the held drone point misses it by
+centimeters); (3) 51.3 / 84 % at L1, the same within the noise; (1) 3.4 / 69 % at L1 (collisions while it waits at
+the drone on a moving base). Remaining ends of the MPCs at L1: collisions and propeller strikes at 1-1.5 Hz.
+
+``grasp_dz``: on a still base the grasps failed (fingers stopping below the grip angle range) when the TCP was level
+with the grasp point as the fingers met the waist (23 of 34 succeeded) and nearly never when it was 8-12 mm below
+(25 of 26); the grid gave 0 / -4 / -8 / -12 mm: still 56 / 72 / 81 / 84 %, moving mean 43.8 / 46.4 / 50.5 / 48.7 %.
 """
 
 from __future__ import annotations
@@ -63,6 +66,7 @@ class BaselineCfg:
     r_xy: float = 0.012  # horizontal distance to go up [m]
     r_z: float = 0.03  # vertical distance to the pre-grasp point to go up [m]
     rise_time: float = 0.3  # the target moves from the pre-grasp point to the grasp point over this time [s]
+    grasp_dz: float = -0.008  # final target this far above the grasp point (base z) [m], see the module notes
     # R2
     t_c: float = 1.1  # close command to finger arrival [s]
     r_c: float = 0.012  # [m]
@@ -126,6 +130,7 @@ class _Baseline:
         self.close = torch.zeros(self.n, dtype=torch.bool, device=self.dev)
         self.r2_count = torch.zeros(self.n, dtype=torch.long, device=self.dev)
         self._below = torch.tensor([0.0, 0.0, -self.cfg.below], device=self.dev)
+        self._dz = torch.tensor([0.0, 0.0, self.cfg.grasp_dz], device=self.dev)
         self.prev_err = torch.zeros(self.n, 3, device=self.dev)
         self.g_close = torch.zeros(self.n, 3, device=self.dev)  # slot's drone point when the fingers stopped
         self.held = torch.zeros(self.n, dtype=torch.bool, device=self.dev)  # fingers stopped on something
@@ -169,7 +174,7 @@ class _Baseline:
         ``rise_time`` (a step of the reference made the plan rise at full speed and overshoot into the propellers)."""
         step = self.dt / max(self.cfg.rise_time, 1e-6)
         self.rise = torch.where(self.up, (self.rise + step).clamp(max=1.0), torch.zeros_like(self.rise))
-        return self._below[None] * (1.0 - self.rise)[:, None]
+        return self._below[None] * (1.0 - self.rise)[:, None] + self._dz[None]
 
     def _offset_plan(self, h: int) -> torch.Tensor:
         """Offsets (N, h, 3) at the plan steps 1..h: the rise goes on along the plan once started."""
@@ -177,7 +182,7 @@ class _Baseline:
         step = self.dt / max(self.cfg.rise_time, 1e-6)
         k = torch.arange(1, h + 1, device=self.dev, dtype=torch.float32)
         r = torch.where(self.up[:, None], (self.rise[:, None] + k[None] * step).clamp(max=1.0), 0.0)
-        return self._below[None, None] * (1.0 - r)[..., None]
+        return self._below[None, None] * (1.0 - r)[..., None] + self._dz[None, None]
 
     def _update_up(self, e_now: torch.Tensor):
         c = self.cfg
