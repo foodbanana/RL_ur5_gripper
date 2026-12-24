@@ -86,3 +86,23 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:TeacherPPO25HzRunnerCfg",
     },
 )
+
+gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Yaw-ResidualMPC",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2YawResidualMpcEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:TeacherPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-Hist",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2StabYawHistEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:TeacherPPORunnerCfg",
+    },
+)

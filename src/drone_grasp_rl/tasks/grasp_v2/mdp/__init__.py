@@ -54,6 +54,7 @@ from .observations import (  # noqa: F401
     tcp_target_b,
     time_left,
 )
+from .residual_mpc import ResidualMpcAction, ResidualMpcActionCfg, mpc_increment, residual_from  # noqa: F401
 from .rewards import (  # noqa: F401
     action_change,
     approach_potential,

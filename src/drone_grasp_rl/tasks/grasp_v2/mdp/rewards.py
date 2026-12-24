@@ -136,12 +136,15 @@ def grasp_quality(
     return q * j.closing_ended.float() / env.step_dt
 
 
-def grasp_success(env: ManagerBasedRLEnv, judge_term: str = "grasp_success") -> torch.Tensor:
+def grasp_success(env: ManagerBasedRLEnv, judge_term: str = "grasp_success", time_factor: bool = True) -> torch.Tensor:
     """Hold success, once: ``0.5 + 0.5 * (T_max - T_close) / T_max`` (divided by dt; weight = R_s). Faster grasps
-    get a bit more, late ones keep half (waiting for a good moment of the motion stays worth it)."""
+    get a bit more, late ones keep half (waiting for a good moment of the motion stays worth it). ``time_factor``
+    False: 1 for every success (reward ablation: the time incentive removed)."""
     j = get_judge(env, judge_term)
     t_max = env.max_episode_length_s
     factor = 0.5 + 0.5 * ((t_max - j.t_close) / t_max).clamp(0.0, 1.0)
+    if not time_factor:
+        factor = torch.ones_like(factor)
     return factor * j.success_now.float() / env.step_dt
 
 

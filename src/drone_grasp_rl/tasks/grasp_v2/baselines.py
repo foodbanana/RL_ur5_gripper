@@ -468,4 +468,44 @@ class GraspMpcQ(GraspMpcBaseline):
         return self.up & self._yaw_ok() & (self.q_now > self.cfg.q_thresh)
 
 
+class ResidualPlanner(GraspMpcBaseline):
+    """The (3+) inside (3R) (``mdp/residual_mpc.py``): plans to the grasp point plus the policy's residual; the
+    close state comes from the gripper (the policy closes), the MPC's own close rule is not used."""
+
+    name = "mpc_grasp_residual"
+
+    def __init__(self, env, cfg: BaselineCfg | None = None, **kw):
+        super().__init__(env, cfg, **kw)
+        self.res = torch.zeros(self.n, 3, device=self.dev)
+
+    def _aim(self) -> torch.Tensor:
+        return self._dz[None] + self.res
+
+    def plan_increment(self, res: torch.Tensor, closing: torch.Tensor) -> torch.Tensor:
+        self.res = res
+        self.close = closing.clone()
+        _, best, _, u = self._plan()
+        u_best = u[best, torch.arange(self.n, device=self.dev)]
+        return u_best[:, 0].clamp(-self.max_step, self.max_step)
+
+
+TUNED_MPC_GRASP = dict(
+    below=0.1011,
+    r_xy=0.0152,
+    r_z=0.0212,
+    rise_time=0.535,
+    r_c=0.0098,
+    k_steps=2,
+    v_max=0.0789,
+    horizon=0.614,
+    w_u=0.00625,
+    w_du=0.0261,
+    window_weight=9.66,
+    window=0.476,
+    w_v=0.0386,
+    t_star_max=0.531,
+)
+"""(3+) values chosen by ``scripts/tune_baselines.py`` on ``-Stab-Yaw`` (trial 4 of 41, 41.8 % over the 13 training
+cells at 64 per cell, seed 1; option (a) off)."""
+
 BASELINES = {b.name: b for b in (PidBaseline, MpcBaseline, GraspMpcBaseline, GraspMpcExplore, GraspMpcQ)}

@@ -577,6 +577,56 @@ class GraspV2StabYaw25HzEnvCfg(GraspV2StabYawEnvCfg):
         use_policy_rate(self, 25.0, 125.0)
 
 
+HISTORY_S = 0.5
+"""Teacher history window [s] (design: a fixed window of the recent arm, base and drone state with a validity
+channel; the drone estimate carries its valid flag and age)."""
+HISTORY_TERMS = ("drone", "tcp_pos", "tcp_target", "actions")
+
+
+def use_history(cfg: GraspV2EnvCfg, seconds: float = HISTORY_S):
+    """Teacher with memory (Step 1 ablation 'memory'): the actor sees the last ``seconds`` of the drone estimate (with
+    valid and age), the TCP, its target, and its own actions, stacked and flattened into the MLP input. The teacher
+    without it has only the last estimate and its age through a marker loss (the last ~4 cm and the closing)."""
+    k = max(1, round(seconds / (cfg.sim.dt * cfg.decimation)))
+    for name in HISTORY_TERMS:
+        term = getattr(cfg.observations.policy, name)
+        term.history_length = k
+        term.flatten_history_dim = True
+
+
+@configclass
+class GraspV2StabYawHistEnvCfg(GraspV2StabYawEnvCfg):
+    """The ``-Stab-Yaw`` task with the teacher history window (:func:`use_history`)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_history(self)
+
+
+RESIDUAL_MAX = 0.03
+"""(3R): largest shift of the inner MPC's target per axis [m]."""
+
+
+def use_residual_mpc(cfg: GraspV2EnvCfg):
+    """(3R) Residual MPC on the task it is given (``mdp/residual_mpc.py``): the tuned (3+) plans the arm, the policy
+    learns a residual on its target and the close command. Option (a) off, as chosen for (3+) by the tuning."""
+    from .baselines import TUNED_MPC_GRASP
+
+    arm = mdp.residual_from(cfg.actions.arm_action, residual_max=RESIDUAL_MAX, mpc_params=dict(TUNED_MPC_GRASP))
+    arm.stabilize = False
+    cfg.actions.arm_action = arm
+    cfg.observations.policy.mpc_increment = ObsTerm(func=mdp.mpc_increment)
+
+
+@configclass
+class GraspV2YawResidualMpcEnvCfg(GraspV2StabYawEnvCfg):
+    """(3R) on the ``-Stab-Yaw`` task (drone yaw, C4, leash cap; (a) off for the inner MPC)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_residual_mpc(self)
+
+
 def use_start_region_v2(cfg: GraspV2EnvCfg):
     """Start the episodes in ``GRASP_REGION_V2`` from ``START_JOINT_POS_V2_DEG``, with the workspace box lower x at
     ``WORKSPACE_X_LOWER_V2`` (reach map). Not the default yet: the runs up to ``v2_teacher_e`` used ``GRASP_REGION``."""
