@@ -112,6 +112,17 @@ class StudentCnnRunnerCfg(RslRlDistillationRunnerCfg):
     )
 
 
+def _recurrent(cfg: StudentCnnRunnerCfg) -> None:
+    """Train a recurrent student through 8 steps (``gradient_length``: the RSL-RL distillation update steps through the
+    rollout in time order and takes one optimizer step per 8 steps, 6 instead of 48 per iteration). To keep the
+    learning speed of the others (updates x learning rate 12 x 3e-4 against 48 x 1e-4): 4 epochs, learning rate 3e-4.
+    Desktop pilot (2-R+M, 256 envs, 150 iterations): behavior loss 0.0088 with the shared settings, 0.0036 with these,
+    against 0.0023 for 3+M at 100 iterations; 9 % slower."""
+    cfg.algorithm.gradient_length = 8
+    cfg.algorithm.num_learning_epochs = 4
+    cfg.algorithm.learning_rate = 3.0e-4
+
+
 @configclass
 class StudentAttnRunnerCfg(StudentCnnRunnerCfg):
     """Candidate 1: state-image cross attention."""
@@ -132,16 +143,15 @@ class StudentConcatFutureRunnerCfg(StudentCnnRunnerCfg):
 
 @configclass
 class StudentGruFutureRunnerCfg(StudentCnnRunnerCfg):
-    """Candidate 2-R: candidate 1 + a GRU over [query input, e(tau)] (its state joins the query input).
-    ``gradient_length`` 8: the GRU is trained through 8 steps (the RSL-RL distillation update steps through the
-    rollout in time order)."""
+    """Candidate 2-R: candidate 1 + a GRU over [query input, e(tau)] (its state joins the query input), trained through
+    8 steps (:func:`_recurrent`)."""
 
     obs_groups = _FUTURE_GROUPS
     student = StudentModelCfg(gru_groups=["student_future"])
 
     def __post_init__(self):
         super().__post_init__()
-        self.algorithm.gradient_length = 8
+        _recurrent(self)
 
 
 @configclass
@@ -204,10 +214,10 @@ class FrameModelCfg(StudentModelCfg):
 @configclass
 class StudentFrameAttnRunnerCfg(StudentCnnRunnerCfg):
     """Candidate 9: DQ-Net-style frame vectors with temporal self-attention over the last 8 frames; trained through 8
-    steps (``gradient_length``), as the 2-R GRU."""
+    steps as the 2-R GRU (:func:`_recurrent`)."""
 
     student = FrameModelCfg()
 
     def __post_init__(self):
         super().__post_init__()
-        self.algorithm.gradient_length = 8
+        _recurrent(self)
