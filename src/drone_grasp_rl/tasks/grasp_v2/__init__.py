@@ -179,3 +179,31 @@ gym.register(
         "rsl_rl_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnMRunnerCfg",
     },
 )
+
+# the same students distilled from the teacher without the predictor slot (v2_plan gate 1 choice)
+gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-Student-NoFutTeacher",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2StabYawStudentNoFutTeacherEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnRunnerCfg",
+        "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
+        "rsl_rl_attn_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnMRunnerCfg",
+        "rsl_rl_frames_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentFrameAttnRunnerCfg",
+    },
+)
+
+gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-StudentF-NoFutTeacher",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2StabYawStudentFutureNoFutTeacherEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnRunnerCfg",
+        "rsl_rl_concat_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentConcatFutureRunnerCfg",
+        "rsl_rl_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureRunnerCfg",
+        "rsl_rl_gru_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureMRunnerCfg",
+        "rsl_rl_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnMRunnerCfg",
+    },
+)

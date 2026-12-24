@@ -515,6 +515,8 @@ class base_measurement(_SteppedTerm):
 
 def _sensor_term(env: ManagerBasedEnv, name: str, group: str = "policy"):
     om = env.observation_manager
+    if name not in om.active_terms[group] and "predictor" in om.active_terms:
+        group = "predictor"  # student of the teacher without the predictor slot (env_cfg.use_student)
     return om._group_obs_term_cfgs[group][om.active_terms[group].index(name)].func
 
 

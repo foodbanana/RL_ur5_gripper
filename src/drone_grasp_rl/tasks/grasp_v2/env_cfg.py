@@ -669,7 +669,9 @@ STUDENT_NUM_ENVS = 1024
 1024 envs = 4.8 GB), and the cameras render every step."""
 
 
-def use_student(cfg: GraspV2EnvCfg, future: bool = False, history: bool = True, marker: bool = True):
+def use_student(
+    cfg: GraspV2EnvCfg, future: bool = False, history: bool = True, marker: bool = True, teacher_future: bool = True
+):
     """Student task (Step 2a): the wrist camera (:func:`use_wrist_camera`), the ``student`` group (the teacher's
     ``policy`` group without the predictor slot unless ``future``; the stateful terms read the teacher's own
     realization through :func:`mdp.policy_term`, so teacher and student see the same marker readings),
@@ -678,18 +680,35 @@ def use_student(cfg: GraspV2EnvCfg, future: bool = False, history: bool = True, 
     ``student_image`` (:func:`mdp.wrist_rgbd`, (N, 4, 96, 128)). The ``policy`` group stays for the teacher labels.
     Without ``marker`` (exploration of the design question in v2_plan Step 2a "해석 주의", option (c)) the student gets
     no marker estimate of the drone, neither now nor in the history, and must find the drone in the image; only for
-    candidates without the future and M, which are built from the estimate."""
+    candidates without the future and M, which are built from the estimate. Without ``teacher_future`` the teacher
+    (``policy`` group) is the one trained without the predictor slot (v2_plan gate 1 choice); the predictor still runs
+    for the student's slot, in a group of its own (``predictor``) that no network reads."""
     import copy
 
     from .mdp.sensors import _SteppedTerm
 
+    pred = cfg.observations.policy.future
+    if not teacher_future:
+        # before the student groups: their terms read this instance (the only predicted_future, so the registered
+        # one) when the manager infers their shapes, and the M tokens read its output (mdp.sensors._sensor_term)
+        _drop_future(cfg)
+
+        @configclass
+        class PredictorCfg(ObsGroup):
+            future = pred
+
+            def __post_init__(self):
+                self.enable_corruption = False
+                self.concatenate_terms = True
+
+        cfg.observations.predictor = PredictorCfg()
     use_wrist_camera(cfg)
     student = copy.deepcopy(cfg.observations.policy)
     n_e = 3 * (round(STUDENT_FUTURE_HORIZON / STUDENT_FUTURE_STEP) + 1)
     if future:
         # predictor slot split: e(tau) (16 x 3) as its own group (candidate 2 appends it to the query, candidate 3
         # attends to it as tokens), the predicted base pose and the held flag stay in the query
-        p = cfg.observations.policy.future.params
+        p = pred.params
         assert p.get("horizon", 1.5) == STUDENT_FUTURE_HORIZON and p.get("tau_step", 0.1) == STUDENT_FUTURE_STEP
         student.future = ObsTerm(func=mdp.policy_term, params={"cls_name": "predicted_future", "start": n_e})
 
@@ -794,6 +813,24 @@ class GraspV2StabYawStudentFutureEnvCfg(GraspV2StabYawEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         use_student(self, future=True)
+
+
+@configclass
+class GraspV2StabYawStudentNoFutTeacherEnvCfg(GraspV2StabYawEnvCfg):
+    """Candidates 1, 7, 9 distilled from the teacher trained without the predictor slot (``-Stab-Yaw-NoFuture``)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_student(self, teacher_future=False)
+
+
+@configclass
+class GraspV2StabYawStudentFutureNoFutTeacherEnvCfg(GraspV2StabYawEnvCfg):
+    """Candidates 2 and 3 distilled from the teacher trained without the predictor slot; the student keeps its slot."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_student(self, future=True, teacher_future=False)
 
 
 RESIDUAL_MAX = 0.03
