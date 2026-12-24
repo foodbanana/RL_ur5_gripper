@@ -138,3 +138,13 @@ gym.register(
         "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
     },
 )
+
+gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-Still",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2StabYawStillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:TeacherPPORunnerCfg",
+    },
+)

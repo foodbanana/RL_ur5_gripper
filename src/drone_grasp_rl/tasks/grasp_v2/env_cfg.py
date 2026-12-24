@@ -647,6 +647,19 @@ class GraspV2StabYawCamEnvCfg(GraspV2StabYawEnvCfg):
         use_wrist_camera(self)
 
 
+@configclass
+class GraspV2StabYawStillEnvCfg(GraspV2StabYawEnvCfg):
+    """Baseline (S) (design: still training + action-side kinematic compensation, STDArm): the ``-Stab-Yaw`` task
+    with the base at rest in every episode (curriculum fixed at C0; the drone drift, measurement models and
+    randomization stay). Evaluated on the moving grid as ``-Stab-Yaw``: option (a) re-expresses the held target with
+    the measured base pose, which is the kinematic compensation (here with the delayed current pose, not yet the
+    predictor's future pose)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.curriculum.level.params["fixed_level"] = 0
+
+
 STUDENT_NUM_ENVS = 1024
 """Student environments: the rollout stores the images (4 x 96 x 128 floats = 197 kB per env and step; 24 steps x
 1024 envs = 4.8 GB), and the cameras render every step."""
