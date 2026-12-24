@@ -34,6 +34,7 @@ from .judge import (  # noqa: F401
     grasp_failed,
     grasp_judge,
 )
+from .memory import M_CANDIDATES_MM, M_TOKEN_FEATURES, candidate_tokens  # noqa: F401
 from .observations import (  # noqa: F401
     base_ang_vel,
     base_lin_vel_w,

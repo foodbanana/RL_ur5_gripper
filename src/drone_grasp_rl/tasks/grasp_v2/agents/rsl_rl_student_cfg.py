@@ -25,6 +25,10 @@ input, e(tau) for 16 times is the ``student_future`` group):
   joins the query input (Ma et al. 2022).
 - :class:`StudentTrajAttnRunnerCfg`, candidate 3: candidate 1 plus a second block where the query attends to the 16
   trajectory tokens [e(tau_j) encoded by a length-preserving 1D convolution; tau_j].
+
++M (design candidate 10, 10-SQ): one more block where the query attends to the 9 grasp-candidate tokens
+(``student_memory``, ``mdp.memory``): :class:`StudentAttnMRunnerCfg` (1+M), :class:`StudentGruFutureMRunnerCfg`
+(2-R+M, Ours-C), :class:`StudentTrajAttnMRunnerCfg` (3+M, Ours-A).
 """
 
 from isaaclab.utils import configclass
@@ -48,6 +52,10 @@ IMAGE_TOKENS = {
     }
 }
 FUTURE_TOKENS = {"student_future": {"tokens": 16, "features": 3, "encoder": "conv", "kernel": 3, "tau": FUTURE_TAUS}}
+MEMORY_TOKENS = {
+    # tau: the candidate index scaled to [0, 1] (an identity, the tokens have no time)
+    "student_memory": {"tokens": 9, "features": 7, "encoder": "linear", "tau": [round(i / 8, 6) for i in range(9)]}
+}
 
 
 @configclass
@@ -143,3 +151,38 @@ class StudentTrajAttnRunnerCfg(StudentCnnRunnerCfg):
         attention_blocks=[["student_image"], ["student_future"]],
         block_modes=["attn", "attn"],
     )
+
+
+def _with_memory(cfg: StudentCnnRunnerCfg) -> None:
+    """Add M: the ``student_memory`` group and an attention block over its tokens."""
+    cfg.obs_groups = {**cfg.obs_groups, "student": cfg.obs_groups["student"] + ["student_memory"]}
+    cfg.student.token_groups = {**cfg.student.token_groups, **MEMORY_TOKENS}
+    cfg.student.attention_blocks = cfg.student.attention_blocks + [["student_memory"]]
+    cfg.student.block_modes = cfg.student.block_modes + ["attn"]
+
+
+@configclass
+class StudentAttnMRunnerCfg(StudentAttnRunnerCfg):
+    """Candidate 1 + M."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _with_memory(self)
+
+
+@configclass
+class StudentGruFutureMRunnerCfg(StudentGruFutureRunnerCfg):
+    """Candidate 2-R + M (Ours-C)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _with_memory(self)
+
+
+@configclass
+class StudentTrajAttnMRunnerCfg(StudentTrajAttnRunnerCfg):
+    """Candidate 3 + M (Ours-A)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _with_memory(self)

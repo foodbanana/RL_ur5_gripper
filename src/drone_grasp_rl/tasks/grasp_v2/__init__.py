@@ -136,6 +136,7 @@ gym.register(
         # candidate 7 (CNN + MLP); --agent rsl_rl_attn_cfg_entry_point for candidate 1 (cross attention)
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnRunnerCfg",
         "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
+        "rsl_rl_attn_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnMRunnerCfg",
     },
 )
 
@@ -160,5 +161,7 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnRunnerCfg",
         "rsl_rl_concat_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentConcatFutureRunnerCfg",
         "rsl_rl_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureRunnerCfg",
+        "rsl_rl_gru_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureMRunnerCfg",
+        "rsl_rl_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnMRunnerCfg",
     },
 )
