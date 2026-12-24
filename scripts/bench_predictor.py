@@ -38,6 +38,12 @@ parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--strides", type=int, nargs="+", default=[2, 3, 4], help="policy steps per predictor sample")
 parser.add_argument("--orders", type=int, nargs="+", default=[6, 8, 12])
 parser.add_argument("--windows", type=float, nargs="+", default=[2.0, 3.0, 5.0], help="fit window [s]")
+parser.add_argument(
+    "--clamp",
+    type=float,
+    default=None,
+    help="OnlineAR clamp (the predictor slot uses 0.5 from 2026-12-25); default off",
+)
 args = parser.parse_args()
 STRIDES, ORDERS, WINDOWS_S = tuple(args.strides), tuple(args.orders), tuple(args.windows)
 
@@ -113,7 +119,7 @@ def main():
             window = int(round(win_s / (stride * DT)))
             if window <= order + 4:
                 continue
-            ar = OnlineAR(n * 6, order, window, stride, device=dev)
+            ar = OnlineAR(n * 6, order, window, stride, device=dev, clamp=args.clamp)
             seq_hist = hist[:, -ar.length :, :].permute(0, 2, 1).reshape(n * 6, ar.length)
             ar.reset(torch.arange(n * 6, device=dev), seq_hist)
             steps = int(math.ceil((max(TAUS) + LAG_NOMINAL) / (stride * DT))) + 1
