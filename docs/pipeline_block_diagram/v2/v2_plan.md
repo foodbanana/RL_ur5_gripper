@@ -130,6 +130,7 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
     - 조정된 (3⁺): 37.0 / 48.8 / 81.0 / 43.5 % / 0 % / 0.91 cm. 두 teacher 모두 (3⁺)를 넘지만 g_nofut가 모든 조건에서 앞섬. g는 1500회 f_nofut(52.7 %)보다도 낮음.
     - **결정: student의 teacher = g_nofut** (`-NoFutTeacher` 과제, 094a690. 후보 2·3은 예측기를 student 쪽 슬롯에만 받음). teacher ablation도 g_nofut 설정(`policy.future=null critic.true_future=null`)으로 돌리고 g_nofut model_1500과 비교. g를 teacher로 시작된 v2_s3m은 44회에서 멈춤.
     - 서버 대기열 `queue_h.txt`(07:36 시작): student 6개 → (3R) → 이력·속도 → seed 2·3 → 보상 6개 → (S). (3R)은 MPC가 예측을 쓰므로 그대로.
+    - **미래 입력을 나중에 넣으면?**(데스크탑, b612c75 `expand_obs_checkpoint.py`): g_nofut model_2999 첫 층에 예측 슬롯 85칸(critic은 참 미래 84칸 더)을 가중치 0으로 붙여 -Stab-Yaw에서 400회 이어 학습(env 1024) 대 슬롯 없이 400회 이어 학습. 학습 곡선 같음(평균 단계 3.62 대 3.61, 성공 0.56 대 0.58). seed 2 전체 격자 보이는 칸: 원본 55.5(서버 55.3과 같음), 슬롯 없이 이어 51.9, 슬롯 붙여 이어 51.5 %. → 다 배운 teacher도 미래 입력에서 얻는 것이 없음(둘 다 떨어진 4점은 env 1024로 이어 학습한 영향, 같은 조건이라 비교에는 상관없음). teacher에서 슬롯을 뺀 결정을 뒷받침.
     - 남은 관문 1: (3R) 끝나면 같은 인자로 평가.
   - teacher f가 끝나면 같은 인자로 서버에서 평가(`eval.sh v2_teacher_f --task DroneGraspRl-V2-Grasp-RB10-Stab-Yaw --seed 2` + `--motion narrowband`, `--motion replay`, `--sweep loss --ref_cell mid:0.5`).
 - 끝나는 조건 (관문 1): teacher 대 (3)·(3⁺)·(3R)을 같은 격자에서 비교해 논문 주장의 방향을 정한다.
