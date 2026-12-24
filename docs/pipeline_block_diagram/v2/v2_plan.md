@@ -121,6 +121,7 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
 ### Step 2a. 관문 2 (서버, seed 1, 2–3개씩 동시에)
 
 - 할 일
+  - 준비(2026-12-24): student 손목 카메라 `use_wrist_camera`(D456 내부 파라미터, 128×96, RGB + 광축 거리, 조립체의 `wrist_camera_color_optical_frame` 아래 tiled camera), 작업 `-Stab-Yaw-Cam`, 확인 스크립트 `scripts/check_v2_wrist_camera.py`. 데스크톱 256 env에서 렌더링 포함 초당 약 2,900 env-step, 0.5 m 안 화소 비율 평균 0.68(조정된 (3⁺)로 접근하는 동안). 영상에 드론 몸통·팔·프로펠러가 보임. 남은 것: student 정책(CNN 인코더) 설정, 서버에서 4096 env 속도 확인.
   - [ ] 짧은 student 후보: 3+M(Ours-A), 2-R+M(Ours-C), 1+M, 1, 7, 9
   - [ ] A/C 결정: 3이 빠른 흔들림이나 예측 오차 개입에서 확실히 나을 때만 A, 비슷하면 더 단순한 C
   - [ ] 이긴 구조의 e(τ) 변형 하나를 짧게 더 돌려 미래 표현을 정함

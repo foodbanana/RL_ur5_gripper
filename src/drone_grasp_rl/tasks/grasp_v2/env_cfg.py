@@ -613,6 +613,40 @@ class GraspV2StabYawNoVelEnvCfg(GraspV2StabYawEnvCfg):
         self.observations.policy.drone.params["zero_rate"] = True
 
 
+WRIST_CAM_SIZE = (128, 96)
+"""Student wrist image size [px] (D456 intrinsics scaled from 640 x 480; same field of view)."""
+
+
+def use_wrist_camera(cfg: GraspV2EnvCfg, width: int = WRIST_CAM_SIZE[0], height: int = WRIST_CAM_SIZE[1]):
+    """Student input (Step 2a): the wrist D456 as a tiled camera, RGB and depth along the optical axis, below the
+    assembly's ``wrist_camera_color_optical_frame`` (ROS convention, no offset; intrinsics from ``assets/cameras.py``).
+    Isaac Lab turns camera rendering on by itself when the scene has a camera."""
+    from isaaclab.sensors import TiledCameraCfg
+
+    from drone_grasp_rl.assets.arms import RB10_1300E_RH_P12_D456_PRIM_PATHS
+    from drone_grasp_rl.assets.cameras import D456, pinhole_spawn_cfg
+
+    cfg.scene.wrist_cam = TiledCameraCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/"
+        + RB10_1300E_RH_P12_D456_PRIM_PATHS["wrist_camera_color_optical_frame"]
+        + "/cam",
+        offset=TiledCameraCfg.OffsetCfg(convention="ros"),
+        spawn=pinhole_spawn_cfg(D456),
+        data_types=["rgb", "distance_to_image_plane"],
+        width=width,
+        height=height,
+    )
+
+
+@configclass
+class GraspV2StabYawCamEnvCfg(GraspV2StabYawEnvCfg):
+    """The ``-Stab-Yaw`` task with the student's wrist camera (:func:`use_wrist_camera`)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_wrist_camera(self)
+
+
 RESIDUAL_MAX = 0.03
 """(3R): largest shift of the inner MPC's target per axis [m]."""
 
