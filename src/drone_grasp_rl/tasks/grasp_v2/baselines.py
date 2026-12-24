@@ -43,8 +43,10 @@ centimeters); (3) 51.3 / 84 % at L1, the same within the noise; (1) 3.4 / 69 % a
 the drone on a moving base). Remaining ends of the MPCs at L1: collisions and propeller strikes at 1-1.5 Hz.
 
 ``grasp_dz``: on a still base the grasps failed (fingers stopping below the grip angle range) when the TCP was level
-with the grasp point as the fingers met the waist (23 of 34 succeeded) and nearly never when it was 8-12 mm below
-(25 of 26); the grid gave 0 / -4 / -8 / -12 mm: still 56 / 72 / 81 / 84 %, moving mean 43.8 / 46.4 / 50.5 / 48.7 %.
+with the waist middle as the fingers met it (23 of 34 succeeded) and nearly never when it was 8-12 mm below (25 of
+26); the grid gave 0 / -4 / -8 / -12 mm: still 56 / 72 / 81 / 84 %, moving mean 43.8 / 46.4 / 50.5 / 48.7 %. The
+pad geometry explains it (``env_cfg.PAD_ABOVE_TCP``, 7.8 mm), and the task's grasp point now includes it, so the
+default is 0 (the numbers above were taken with the waist middle as the grasp point and ``grasp_dz`` -8 mm).
 """
 
 from __future__ import annotations
@@ -66,7 +68,7 @@ class BaselineCfg:
     r_xy: float = 0.012  # horizontal distance to go up [m]
     r_z: float = 0.03  # vertical distance to the pre-grasp point to go up [m]
     rise_time: float = 0.3  # the target moves from the pre-grasp point to the grasp point over this time [s]
-    grasp_dz: float = -0.008  # final target this far above the grasp point (base z) [m], see the module notes
+    grasp_dz: float = 0.0  # final target this far above the grasp point (base z) [m], see the module notes
     # R2
     t_c: float = 1.1  # close command to finger arrival [s]
     r_c: float = 0.012  # [m]

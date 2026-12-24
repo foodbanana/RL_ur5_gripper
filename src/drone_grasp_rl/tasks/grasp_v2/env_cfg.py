@@ -86,8 +86,17 @@ GRASP_REGION = ((0.45, -0.20, 0.70), (0.65, 0.20, 0.80))
 """Box of the drone grasp point at reset, in ``link0`` [m]: x 0.45-0.65, z 0.70-0.80 (the RB10 asset notes) and the v1
 lateral +-0.20. Revisit with the RB10 reach map."""
 
-SPRY_GRASP_OFFSET = (sum(spry_plus.GRASP_X) / 2000.0, 0.0, sum(spry_plus.GRASP_Z) / 2000.0)
-"""SPRY+ grasp point in its body frame [m]: middle of the straight waist section (x -20..12 mm, z -10..9 mm)."""
+PAD_ABOVE_TCP = 0.0078
+"""Middle of the finger pad faces above the TCP along the gripper axis at the grip angle 0.59 rad [m]: the parallel
+linkage lifts the pads as they close (URDF + ``r2.stl``: faces 96.5-139.1 mm from the gripper base at 0.59 rad,
+73.9-116.5 mm open; TCP at 110 mm). With the TCP level with the waist middle the pads met the waist off-centre and the
+fingers stopped below the grip angle range (gate 0 baselines on a still base: 23 of 34 succeeded; 8-12 mm lower:
+25 of 26)."""
+
+SPRY_GRASP_OFFSET = (sum(spry_plus.GRASP_X) / 2000.0, 0.0, sum(spry_plus.GRASP_Z) / 2000.0 - PAD_ABOVE_TCP)
+"""SPRY+ grasp point in its body frame [m], the TCP target: under the middle of the straight waist section (x -20..12
+mm, z -10..9 mm) by :data:`PAD_ABOVE_TCP`, so the pads center on the waist when they close (from ``v2_teacher_e``
+on; b, c and d had the waist middle)."""
 SPRY_PROP_HUBS = [(x / 1000.0, y / 1000.0, z / 1000.0) for x, y, z in spry_plus.PROP_HUBS.values()]
 """SPRY+ propeller hubs in its body frame [m]."""
 PROP_KEEPOUT_RADIUS = spry_plus.PROP_RADIUS / 1000.0 + 0.03
