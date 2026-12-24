@@ -70,6 +70,12 @@ parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--task", default="DroneGraspRl-V2-Grasp-RB10")
 parser.add_argument("--checkpoint", default=None, help="RSL-RL checkpoint (model_<it>.pt), for --controller policy")
 parser.add_argument(
+    "--agent",
+    default="rsl_rl_cfg_entry_point",
+    help="agent entry point of the task (students: rsl_rl_attn_cfg_entry_point for candidate 1); a distilled "
+    "student checkpoint is evaluated with its student model (it acts)",
+)
+parser.add_argument(
     "--controller",
     choices=("policy", "pid", "mpc", "mpc_grasp", "mpc_grasp_explore", "mpc_grasp_q"),
     default="policy",
@@ -381,7 +387,7 @@ def main():
             cells = [(a, -1.0) for a in AMPS]  # freq -1: replayed recording
     k = args_cli.envs_per_cell
     n = k * len(cells)
-    env_cfg, agent_cfg = resolve_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
+    env_cfg, agent_cfg = resolve_task_config(args_cli.task, args_cli.agent)
     env_cfg.scene.num_envs = n
     env_cfg.seed = args_cli.seed
     env_cfg.curriculum.level.params["fixed_level"] = 2  # drone drift preset, no gusts, T_hold 1 s; base set below

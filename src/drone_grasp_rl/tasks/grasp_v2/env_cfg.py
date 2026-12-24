@@ -647,6 +647,44 @@ class GraspV2StabYawCamEnvCfg(GraspV2StabYawEnvCfg):
         use_wrist_camera(self)
 
 
+STUDENT_NUM_ENVS = 1024
+"""Student environments: the rollout stores the images (4 x 96 x 128 floats = 197 kB per env and step; 24 steps x
+1024 envs = 4.8 GB), and the cameras render every step."""
+
+
+def use_student(cfg: GraspV2EnvCfg, future: bool = False):
+    """Student task (Step 2a): the wrist camera (:func:`use_wrist_camera`), the ``student`` group (the teacher's
+    ``policy`` group, same noisy marker estimate and measurements, without the predictor slot unless ``future``) and
+    ``student_image`` (:func:`mdp.wrist_rgbd`, (N, 4, 96, 128)). The ``policy`` group stays for the teacher labels."""
+    import copy
+
+    use_wrist_camera(cfg)
+    student = copy.deepcopy(cfg.observations.policy)
+    if not future:
+        student.future = None
+    cfg.observations.student = student
+
+    @configclass
+    class ImageCfg(ObsGroup):
+        image = ObsTerm(func=mdp.wrist_rgbd)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    cfg.observations.student_image = ImageCfg()
+    cfg.scene.num_envs = STUDENT_NUM_ENVS
+
+
+@configclass
+class GraspV2StabYawStudentEnvCfg(GraspV2StabYawEnvCfg):
+    """Student on the ``-Stab-Yaw`` task (candidates 1 and 7; the agent entry point picks the model)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_student(self)
+
+
 RESIDUAL_MAX = 0.03
 """(3R): largest shift of the inner MPC's target per axis [m]."""
 

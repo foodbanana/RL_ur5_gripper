@@ -73,6 +73,7 @@ from .sensors import (  # noqa: F401
     marker_stats,
     measurement_params,
 )
+from .student_obs import STUDENT_DEPTH_MAX, wrist_rgbd  # noqa: F401
 from .terminations import (  # noqa: F401
     drone_collision,
     drone_lost,

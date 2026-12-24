@@ -126,3 +126,15 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:TeacherPPORunnerCfg",
     },
 )
+
+gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-Student",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2StabYawStudentEnvCfg",
+        # candidate 7 (CNN + MLP); --agent rsl_rl_attn_cfg_entry_point for candidate 1 (cross attention)
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnRunnerCfg",
+        "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
+    },
+)
