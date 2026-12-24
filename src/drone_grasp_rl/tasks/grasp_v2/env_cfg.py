@@ -179,7 +179,8 @@ class ObservationsCfg:
     class PolicyCfg(ObsGroup):
         """Actor: what the student can measure or infer. The drone estimate and the base state go through the
         measurement models (``mdp/sensors.py``: marker noise, delay and losses; L1 motion capture or L2 IMU/AHRS with
-        the sensor mode); the predictor outputs and the grasp candidate tokens come with those modules."""
+        the sensor mode); the predictor slot's future (``mdp/future.py``) after them; the grasp candidate tokens come
+        with that module."""
 
         arm_joint_pos = ObsTerm(func=mdp.joint_pos, params={"asset_cfg": _ARM})
         arm_joint_vel = ObsTerm(func=mdp.joint_vel, params={"asset_cfg": _ARM})
@@ -193,6 +194,9 @@ class ObservationsCfg:
         drone = ObsTerm(func=mdp.drone_estimate)
         # gravity, yaw, position, velocity, angular velocity, sensor mode (14)
         base = ObsTerm(func=mdp.base_measurement)
+        # predictor slot (design (B)): e(tau) for tau = 0 .. 1.5 s, the predicted base pose, drone held flag (85);
+        # reads the two terms above, so it comes after them
+        future = ObsTerm(func=mdp.predicted_future)
         actions = ObsTerm(func=mdp.last_action)
         phase = ObsTerm(func=mdp.judge_phase)
 
@@ -202,8 +206,8 @@ class ObservationsCfg:
 
     @configclass
     class CriticCfg(ObsGroup):
-        """Critic extras (with the actor input): true drone and base state, the drawn measurement errors, contact
-        force, time left, level."""
+        """Critic extras (with the actor input): true drone and base state, the true future, the drawn measurement
+        errors, contact force, time left, level."""
 
         drone_pos = ObsTerm(func=mdp.drone_pos_b)
         drone_vel = ObsTerm(func=mdp.drone_lin_vel_b)
@@ -216,6 +220,7 @@ class ObservationsCfg:
         drone_ang_vel = ObsTerm(func=mdp.drone_ang_vel_b)
         base_lin_vel = ObsTerm(func=mdp.base_lin_vel_w)
         base_motion = ObsTerm(func=mdp.base_motion_state)
+        true_future = ObsTerm(func=mdp.true_future)
         drone_contact = ObsTerm(func=mdp.drone_contact_force, scale=0.1)
         time_left = ObsTerm(func=mdp.time_left)
         level = ObsTerm(func=mdp.curriculum_level)

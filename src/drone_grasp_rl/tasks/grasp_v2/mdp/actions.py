@@ -405,9 +405,13 @@ class StewartV2Motion(ActionTerm):
     multiplies it. :meth:`command_at` gives the command ``h`` s ahead (the predictor's oracle future).
 
     ``warm_start`` (sim version): each episode starts inside the motion instead of ramping in from rest. The reset
-    draws the motion without a ramp, writes the platform joints at the pose and velocity of ``t = 0``, and moves the
-    drone (placed by the reset event relative to the zero pose) with the arm base: position by the full base pose,
-    orientation by its yaw only (the drone hovers level). The ramp let a policy close while the base was still calm:
+    draws the motion without a ramp and writes the platform joints at the pose and velocity of ``t = 0``. The drone
+    stays where the reset event put it, relative to the zero pose (the rest frame): a hovering drone does not know the
+    base, and the drone-to-TCP offset then swings about the sampled one as after a ramp. Moving it with the arm base
+    (``drone_asset_name``) keeps the sampled offset at ``t = 0`` but shifts the swing by the base pose of that moment:
+    with the arm standing still 10 % of the C3 episodes ended within 1.5 s (drone collision, propeller strike)
+    against 5.9 % with the drone left in place and 2.4 % with the ramp. The ramp let a policy close while the base
+    was still calm:
     with a 1 s ramp the v2 teachers closed 0.5 s into every episode, at half the amplitude. Action terms reset in
     their cfg order and after the reset events, so this term goes first: the arm's reset (``stabilize``) reads
     :attr:`command` of the new episode. :meth:`set_level` from outside (checks) still ramps in from rest by default;
@@ -502,7 +506,8 @@ class StewartV2Motion(ActionTerm):
             self._warm_start(ids)
 
     def _warm_start(self, ids: torch.Tensor) -> None:
-        """Platform joints at the motion's pose and velocity of t = 0, the drone moved with the arm base."""
+        """Platform joints at the motion's pose and velocity of t = 0 (and the drone moved with the arm base if
+        ``drone_asset_name`` is set)."""
         cmd = (self.motion.pose(self.time) * self.amplitude_scale)[ids]
         vel = (self.motion.velocity(self.time) * self.amplitude_scale)[ids]
         self.command[ids] = cmd
@@ -547,8 +552,9 @@ class StewartV2MotionCfg(ActionTermCfg):
     """Start each episode inside the motion (class docstring); sim version only."""
     arm_base_zero: tuple[float, float, float] = (0.0, 0.0, 0.0)
     """Arm base (top plate origin) above the env origin at the zero pose [m]; used by ``warm_start``."""
-    drone_asset_name: str | None = "drone"
-    """Drone moved with the base by ``warm_start`` (None: no drone)."""
+    drone_asset_name: str | None = None
+    """Drone moved with the arm base by ``warm_start`` (class docstring); None (default): it stays in the rest
+    frame."""
 
 
 class GripperCloseAction(ProfiledBinaryJointPositionAction):

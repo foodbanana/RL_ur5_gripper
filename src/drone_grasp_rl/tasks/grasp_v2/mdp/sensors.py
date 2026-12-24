@@ -394,6 +394,8 @@ class base_measurement(_SteppedTerm):
         self.calib_rot = torch.zeros(n, 3, device=dev)
         self.drop_prob = torch.zeros(n, device=dev)
         self.held = torch.zeros(n, 7, device=dev)  # L1 position 3 + quat 4
+        self.q_ahrs = torch.zeros(n, 4, device=dev)  # L2 attitude in the rest frame (the predictor reads it)
+        self.q_ahrs[:, 3] = 1.0
         self.has_pose = torch.zeros(n, dtype=torch.bool, device=dev)
         self.prev_pos = torch.zeros(n, 3, device=dev)
         self.vel = torch.zeros(n, 3, device=dev)
@@ -475,6 +477,7 @@ class base_measurement(_SteppedTerm):
         q_imu = torch.nn.functional.normalize(y[:, 3:7], dim=-1)
         q_ahrs = self.ahrs(math_utils.quat_mul(self.q_rest, q_imu), self.dt)
         q_ahrs = math_utils.quat_mul(math_utils.quat_conjugate(self.q_rest), q_ahrs)
+        self.q_ahrs = q_ahrs
         gyro = self.gyro(torch.cat([y[:, 7:10], torch.zeros(n, 3, device=dev)], dim=-1), self.dt)[:, :3]
 
         l2 = self.l2[:, None]

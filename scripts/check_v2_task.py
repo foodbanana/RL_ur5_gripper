@@ -408,7 +408,8 @@ def main():
             )
         )
 
-        # 8. warm start: episodes start inside the C3 motion, the drone moved with the arm base
+        # 8. warm start: episodes start inside the C3 motion; the drone stays at its sampled point of the rest frame
+        # (or moves with the arm base, drone_asset_name)
         if base.cfg.warm_start:
             cm = env.curriculum_manager
             cm._term_cfgs[cm.active_terms.index("level")].params["fixed_level"] = mdp.MAX_LEVEL
@@ -420,7 +421,10 @@ def main():
             e_bp = float((bpos - zero_w - t_rest).norm(dim=-1).max())
             e_bq = math.degrees(float(math_utils.quat_error_magnitude(bq, q_rest).max()))
             grasp_b0 = env.event_manager.get_term_cfg("reset_drone").func.grasp_pos_b
-            g_b = math_utils.quat_apply_inverse(bq, judge.grasp_point_w() - bpos)
+            if base.cfg.drone_asset_name:
+                g_frame, g_b = "base frame", math_utils.quat_apply_inverse(bq, judge.grasp_point_w() - bpos)
+            else:
+                g_frame, g_b = "rest frame", judge.grasp_point_w() - zero_w
             e_g = float((g_b - grasp_b0).norm(dim=-1).max())
             tr = torch.zeros(6, device=dev)
             for _ in range(15):
@@ -431,10 +435,70 @@ def main():
                     "warm",
                     e_bp < 2e-3 and e_bq < 0.2 and e_g < 5e-3 and speed0 > 1e-3 and bool((tr < 0.95).all()),
                     f"C3 reset: arm base vs the command's pose {e_bp * 1000:.2f} mm {e_bq:.3f} deg, drone grasp point "
-                    f"vs the sampled start (base frame) {e_g * 1000:.2f} mm, slowest plate speed at t = 0 "
+                    f"vs the sampled start ({g_frame}) {e_g * 1000:.2f} mm, slowest plate speed at t = 0 "
                     f"{speed0 * 100:.1f} cm/s, torque/max over 0.5 s {fmt_tr(tr)}",
                 )
             )
+
+        # 9. predictor slot: e(tau) against the true future at C2 (warm start), the TCP first 8 cm below the grasp
+        # point (marker in view), then at it (marker out of view); baseline: the held relative estimate e^B. Pass 1
+        # without the drone's hover drift (the base part: PASS / FAIL), pass 2 with the C2 drift (INFO: the held
+        # drone point does not follow the drone's own drift while the marker is lost)
+        if "future" in names:
+            fut_m = om._group_obs_term_cfgs["policy"][names.index("future")].func
+            hover = env.action_manager.get_term("drone_hover")
+            cm = env.curriculum_manager
+            cm._term_cfgs[cm.active_terms.index("level")].params["fixed_level"] = 2
+            ev.params["lower"], ev.params["upper"] = GRASP_REGION
+            tau_ids = {0.0: 0, 0.5: 5, 1.0: 10}
+            zero3 = torch.zeros(3, device=dev)
+            finite = True
+            for drift in (False, True):
+                env.reset()
+                if not drift:
+                    hover._amp.zero_()
+                acc = collections.defaultdict(list)
+                alive = torch.ones(n, dtype=torch.bool, device=dev)  # no reset since the start (scored envs)
+                ended.clear()
+                for k in range(240):
+                    at_grasp = k >= 150
+                    track(lambda at_grasp=at_grasp: grasp_b() + (zero3 if at_grasp else below))
+                    alive &= ~tm.dones
+                    if k < 60 or 150 <= k < 180:
+                        continue
+                    fo = fut_m.out
+                    finite &= bool(torch.isfinite(fo).all())
+                    e_p = fo[:, :48].view(n, 16, 3)
+                    e_t = mdp.true_future(env)[:, :48].view(n, 16, 3)
+                    e_h = drone_m.out[:, :3]
+                    l2 = base_m.l2
+                    where = "grasp" if at_grasp else "below"
+                    for tau, j in tau_ids.items():
+                        for lvl, mask in (("L1", ~l2 & alive), ("L2", l2 & alive)):
+                            acc[(where, lvl, tau, "pred")].append((e_p[:, j] - e_t[:, j]).norm(dim=-1)[mask])
+                            acc[(where, lvl, tau, "hold")].append((e_h - e_t[:, j]).norm(dim=-1)[mask])
+
+                def mm(key, acc=acc):
+                    return rms(acc[key]) * 1000
+
+                parts = []
+                for where in ("below", "grasp"):
+                    for lvl in ("L1", "L2"):
+                        cells = " ".join(
+                            f"{tau:.1f}s {mm((where, lvl, tau, 'pred')):.0f}/{mm((where, lvl, tau, 'hold')):.0f}"
+                            for tau in tau_ids
+                        )
+                        parts.append(f"{where} {lvl} {cells}")
+                msg = (
+                    f"C2 {'with' if drift else 'without'} drone drift ({int(alive.sum())}/{n} envs without a reset, "
+                    f"ends {dict(ended) or 'none'}), e(tau) error RMS [mm] predicted / held e^B: "
+                )
+                if drift:
+                    results.append(("INFO", None, msg + "; ".join(parts)))
+                    continue
+                ok = all(mm((w, "L1", 1.0, "pred")) < min(30.0, mm((w, "L1", 1.0, "hold"))) for w in ("below", "grasp"))
+                ok &= mm(("grasp", "L1", 0.0, "pred")) < mm(("grasp", "L1", 0.0, "hold"))
+                results.append(("future", finite and ok, msg + "; ".join(parts)))
 
         # print before leaving the launch context: closing the app ends the process
         print("\n==== check_v2_task ====")
