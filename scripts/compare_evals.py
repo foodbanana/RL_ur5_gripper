@@ -8,7 +8,10 @@
 Each argument is ``label=folder`` (an ``outputs/eval/<name>`` folder with ``cells.csv``) or a folder alone (its name is
 the label). Columns: success on the still cell, the mean over the seen moving cells, over the slow cells (0.2 and
 0.5 Hz, which the arm can follow at every amplitude), over the fast seen cells (1.0 and 1.5 Hz), and over the unseen
-2 Hz cells; then per amplitude the 0.2 / 0.5 / 1.0 / 1.5 / 2.0 Hz rates, and the three most frequent failure ends.
+2 Hz cells; e_close [cm]: the distance when the closing ends (``close_end_error_mm``, median per cell) averaged over
+the seven cells the arm can follow (0.2 and 0.5 Hz at every amplitude, small 1.0 Hz; failed closings in the other cells
+end 0.2-0.3 m away and would swamp it); then per amplitude the 0.2 / 0.5 / 1.0 / 1.5 / 2.0 Hz rates, and the three most
+frequent failure ends.
 ``--markdown`` prints a Markdown table (for the plan and the paper notes). No simulator.
 
     uv run --no-sync python scripts/compare_evals.py \
@@ -27,6 +30,7 @@ parser.add_argument("--markdown", action="store_true")
 args = parser.parse_args()
 
 SLOW, FAST, UNSEEN = (0.2, 0.5), (1.0, 1.5), (2.0,)
+FOLLOWABLE = {("small", 0.2), ("small", 0.5), ("small", 1.0), ("mid", 0.2), ("mid", 0.5), ("big", 0.2), ("big", 0.5)}
 
 
 def load(folder: str) -> list[dict]:
@@ -40,6 +44,12 @@ def load(folder: str) -> list[dict]:
 def mean(rows, freqs) -> float:
     sel = [float(r["success_rate"]) for r in rows if r["amplitude"] != "still" and float(r["freq_hz"]) in freqs]
     return sum(sel) / len(sel) * 100 if sel else float("nan")
+
+
+def e_close(rows) -> float:
+    sel = [float(r["close_end_error_mm"]) for r in rows if (r["amplitude"], float(r["freq_hz"])) in FOLLOWABLE]
+    sel = [v for v in sel if v == v]  # cells without a closed episode give nan
+    return sum(sel) / len(sel) / 10 if sel else float("nan")
 
 
 def main():
@@ -64,24 +74,33 @@ def main():
                 "slow": mean(rows, SLOW),
                 "fast": mean(rows, FAST),
                 "unseen": mean(rows, UNSEEN),
+                "e_close": e_close(rows),
                 **per_amp,
                 "ends": top,
             }
         )
-    cols = ("label", "still", "seen", "slow", "fast", "unseen", "small", "mid", "big", "ends")
+    cols = ("label", "still", "seen", "slow", "fast", "unseen", "e_close", "small", "mid", "big", "ends")
     if args.markdown:
         print("| " + " | ".join(cols) + " |")
         print("|" + "---|" * len(cols))
         for t in table:
-            print("| " + " | ".join(f"{t[c]:.1f}" if isinstance(t[c], float) else str(t[c]) for c in cols) + " |")
+            print(
+                "| "
+                + " | ".join(
+                    f"{t[c]:.2f}" if c == "e_close" else f"{t[c]:.1f}" if isinstance(t[c], float) else str(t[c])
+                    for c in cols
+                )
+                + " |"
+            )
         return
     print(
-        f"{'':16s} {'still':>6s} {'seen':>6s} {'slow':>6s} {'fast':>6s} {'2 Hz':>6s}   small / mid / big (0.2-2.0 Hz)"
+        f"{'':16s} {'still':>6s} {'seen':>6s} {'slow':>6s} {'fast':>6s} {'2 Hz':>6s} {'e_cl cm':>7s}"
+        "   small / mid / big (0.2-2.0 Hz)"
     )
     for t in table:
         print(
             f"{t['label'][:16]:16s} {t['still']:6.1f} {t['seen']:6.1f} {t['slow']:6.1f} {t['fast']:6.1f} "
-            f"{t['unseen']:6.1f}   {t['small']} | {t['mid']} | {t['big']}   ({t['ends']})"
+            f"{t['unseen']:6.1f} {t['e_close']:7.2f}   {t['small']} | {t['mid']} | {t['big']}   ({t['ends']})"
         )
 
 
