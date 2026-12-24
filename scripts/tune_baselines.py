@@ -4,13 +4,16 @@ appendix). Random search over ``BaselineCfg`` parameters and option (a) (``stabi
 2 Hz, no evaluation-only conditions), ``--envs_per_cell`` episodes each, tuning seed ``--seed``. Selection metric: mean
 success over those 13 cells. Trial 0 is the current defaults. Every trial is appended to
 ``outputs/tune_baselines/<name>/trials.jsonl`` (a rerun continues after the trials already there); the best is printed.
-Evaluate the chosen values afterwards on the full grid with another seed (selection bias).
+Evaluate the chosen values afterwards on the full grid with another seed (selection bias): ``--confirm`` runs the
+defaults and ``best.json`` on all 16 cells with ``--confirm_seed`` and ``--confirm_envs`` per cell and writes
+``confirm.json`` (no new trials).
 
 Fixed (not tuned): ``t_c`` (finger travel, measured) and ``alpha`` (arm response, identified).
 
 Usage (from the repository root; on the server after ``source scripts/server/env.sh <gpu>``, add
 ``--kit_args "$DGR_KIT_ARGS"``):
     uv run --no-sync python scripts/tune_baselines.py --controller mpc_grasp --trials 40
+    uv run --no-sync python scripts/tune_baselines.py --controller mpc_grasp --confirm
 """
 
 from __future__ import annotations
@@ -56,6 +59,9 @@ parser.add_argument("--seed", type=int, default=1, help="evaluation seed of ever
 parser.add_argument("--search_seed", type=int, default=0, help="seed of the parameter draws")
 parser.add_argument("--name", default=None, help="default: <controller>_<task suffix>")
 parser.add_argument("--kit_args", default=None)
+parser.add_argument("--confirm", action="store_true", help="evaluate the defaults and best.json on the full grid")
+parser.add_argument("--confirm_seed", type=int, default=2)
+parser.add_argument("--confirm_envs", type=int, default=256)
 args = parser.parse_args()
 
 
@@ -72,16 +78,46 @@ def draw(rng: random.Random, space: dict) -> dict:
     return out
 
 
-def run_trial(i: int, params: dict, out_dir: str) -> float | None:
+def eval_cmd(params: dict, grid: str, envs: int, seed: int, name: str) -> list[str]:
     bp = [f"{k}={v:.6g}" if isinstance(v, float) else f"{k}={v}" for k, v in params.items() if k != "stabilize"]
     cmd = [sys.executable, "scripts/eval_v2.py", "--controller", args.controller, "--task", args.task]
-    cmd += ["--grid", "train", "--envs_per_cell", str(args.envs_per_cell), "--seed", str(args.seed)]
-    cmd += ["--name", f"tune/{os.path.basename(out_dir)}/t{i:03d}"]
+    cmd += ["--grid", grid, "--envs_per_cell", str(envs), "--seed", str(seed), "--name", name]
     if bp:
         cmd += ["--baseline_params", *bp]
     cmd += ["--arm", f"stabilize={params.get('stabilize', False)}"]
     if args.kit_args:
         cmd += ["--kit_args", args.kit_args]
+    return cmd
+
+
+def confirm(out_dir: str) -> None:
+    with open(os.path.join(out_dir, "best.json")) as fh:
+        best = json.load(fh)
+    res = {}
+    for label, params in (("default", {"stabilize": False}), ("best", best["params"])):
+        name = f"tune/{os.path.basename(out_dir)}/confirm_{label}_s{args.confirm_seed}"
+        out = subprocess.run(
+            eval_cmd(params, "full", args.confirm_envs, args.confirm_seed, name), capture_output=True, text=True
+        )
+        m = re.search(r"mean success seen ([0-9.]+) %, unseen \(2 Hz, \*\) ([0-9.]+) %", out.stdout)
+        a80 = re.search(r"A80 ([0-9.]+) %", out.stdout)
+        if m is None:
+            print(f"{label}: failed (exit {out.returncode}); last output:\n{(out.stdout + out.stderr)[-1500:]}")
+            continue
+        res[label] = {
+            "params": params,
+            "seen": float(m.group(1)) / 100.0,
+            "unseen": float(m.group(2)) / 100.0,
+            "a80": float(a80.group(1)) / 100.0 if a80 else None,
+            "eval": f"outputs/eval/{name}*",
+        }
+        print(f"{args.controller} {label}: seen {m.group(1)} %, unseen {m.group(2)} % (seed {args.confirm_seed})")
+    with open(os.path.join(out_dir, "confirm.json"), "w") as fh:
+        json.dump({"seed": args.confirm_seed, "envs_per_cell": args.confirm_envs, **res}, fh, indent=1)
+
+
+def run_trial(i: int, params: dict, out_dir: str) -> float | None:
+    cmd = eval_cmd(params, "train", args.envs_per_cell, args.seed, f"tune/{os.path.basename(out_dir)}/t{i:03d}")
     t0 = time.time()
     res = subprocess.run(cmd, capture_output=True, text=True)
     m = re.search(r"mean success over the \d+ training cells ([0-9.]+) %", res.stdout)
@@ -97,6 +133,9 @@ def main():
     name = args.name or f"{args.controller}_{args.task.split('RB10')[-1].strip('-').lower() or 'base'}"
     out_dir = os.path.join("outputs", "tune_baselines", name)
     os.makedirs(out_dir, exist_ok=True)
+    if args.confirm:
+        confirm(out_dir)
+        return
     path = os.path.join(out_dir, "trials.jsonl")
     done = []
     if os.path.exists(path):
