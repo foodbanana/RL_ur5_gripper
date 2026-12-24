@@ -288,6 +288,7 @@ class drone_estimate(_SteppedTerm):
         drop_prob: tuple[float, float] = (0.0, 0.01),
         drop_steps: tuple[int, int] = (1, 10),
         max_age: float = 1.0,
+        zero_rate: bool = False,
         camera: str = "d456",
         drone_marker: str = "spry_plus",
         view_depth: tuple[float, float] = (0.08, 1.5),
@@ -337,6 +338,8 @@ class drone_estimate(_SteppedTerm):
         self.out = torch.cat([self.held, valid.float()[:, None], self.age.clamp(max=max_age)[:, None]], dim=-1)
         # order: e^B, e^T, rate, valid, age, yaw sin/cos
         self.out = torch.cat([self.out[:, :9], self.out[:, 11:13], self.out[:, 9:11]], dim=-1)
+        if zero_rate:  # teacher ablation 'drone velocity': the rate of e^B is not given
+            self.out[:, 6:9] = 0.0
         return self.out
 
 

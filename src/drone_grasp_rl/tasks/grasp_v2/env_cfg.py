@@ -603,6 +603,16 @@ class GraspV2StabYawHistEnvCfg(GraspV2StabYawEnvCfg):
         use_history(self)
 
 
+@configclass
+class GraspV2StabYawNoVelEnvCfg(GraspV2StabYawEnvCfg):
+    """The ``-Stab-Yaw`` task without the measured rate of ``e^B`` in the actor (teacher ablation 'drone velocity';
+    the critic keeps the true velocity)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.policy.drone.params["zero_rate"] = True
+
+
 RESIDUAL_MAX = 0.03
 """(3R): largest shift of the inner MPC's target per axis [m]."""
 
