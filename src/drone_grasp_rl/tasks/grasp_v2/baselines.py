@@ -34,10 +34,11 @@ Close rules:
   speed at arrival and the largest error in the window (constraint ``<= r_c``); close when the best ``t*`` is now and
   its window meets the constraint.
 
-Status: not tuned yet (gate 0). Desktop grid, 32 per cell, warm start, alpha 0.58: mean success over the seen
-moving cells (1) 0.5 %, (3) 25.5 %, (3+) 28.4 % (teacher c: 31.2 % with the ramp start); (3+) small / mid / big at
-0.2 Hz 72 / 62 / 44 %, still 50 % (the fingers stop above the waist when the held drone point is off vertically).
-Remaining ends: drone collisions and propeller strikes on the way up, pushes while closing.
+Status: not tuned yet (gate 0). Desktop grid, 32 per cell, warm start: (3+) mean success over the seen moving cells
+43.8 % at L1 (0.2 Hz small / mid / big 72 / 78 / 78 %, f50 1.18 / 0.67 / 0.47 Hz) and 16.4 % at L2 (the heave is
+unknown there, so once the marker is lost the held drone point misses it by centimeters); (3) 25.5 % and (1) 0.5 %
+with the levels mixed. On a still base only 56 %: most failures stop the fingers just below the grip angle range
+(0.44-0.49 rad) with the TCP 1-1.7 cm off along its x axis, the held drone point's error.
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ class BaselineCfg:
     below: float = 0.08  # pre-grasp point under the grasp point [m]
     r_xy: float = 0.012  # horizontal distance to go up [m]
     r_z: float = 0.03  # vertical distance to the pre-grasp point to go up [m]
+    rise_time: float = 0.3  # the target moves from the pre-grasp point to the grasp point over this time [s]
     # R2
     t_c: float = 1.1  # close command to finger arrival [s]
     r_c: float = 0.012  # [m]
@@ -117,6 +119,7 @@ class _Baseline:
         self.close_low = float(self.grip.cfg.close_threshold) - 1.0
         self.max_step = float(self.arm.cfg.max_step)
         self.up = torch.zeros(self.n, dtype=torch.bool, device=self.dev)
+        self.rise = torch.zeros(self.n, device=self.dev)  # 0 at the pre-grasp point .. 1 at the grasp point
         self.close = torch.zeros(self.n, dtype=torch.bool, device=self.dev)
         self.r2_count = torch.zeros(self.n, dtype=torch.long, device=self.dev)
         self._below = torch.tensor([0.0, 0.0, -self.cfg.below], device=self.dev)
@@ -159,8 +162,19 @@ class _Baseline:
         return grid, has
 
     def _offset(self) -> torch.Tensor:
-        """Approach offset added to the grasp point: ``below`` until the TCP may go up."""
-        return torch.where(self.up[:, None], torch.zeros_like(self._below), self._below.expand(self.n, 3))
+        """Approach offset added to the grasp point: ``below`` until the TCP may go up, then shrinking to zero over
+        ``rise_time`` (a step of the reference made the plan rise at full speed and overshoot into the propellers)."""
+        step = self.dt / max(self.cfg.rise_time, 1e-6)
+        self.rise = torch.where(self.up, (self.rise + step).clamp(max=1.0), torch.zeros_like(self.rise))
+        return self._below[None] * (1.0 - self.rise)[:, None]
+
+    def _offset_plan(self, h: int) -> torch.Tensor:
+        """Offsets (N, h, 3) at the plan steps 1..h: the rise goes on along the plan once started."""
+        self._offset()
+        step = self.dt / max(self.cfg.rise_time, 1e-6)
+        k = torch.arange(1, h + 1, device=self.dev, dtype=torch.float32)
+        r = torch.where(self.up[:, None], (self.rise[:, None] + k[None] * step).clamp(max=1.0), 0.0)
+        return self._below[None, None] * (1.0 - r)[..., None]
 
     def _update_up(self, e_now: torch.Tensor):
         c = self.cfg
@@ -192,6 +206,7 @@ class _Baseline:
     def reset(self, dones: torch.Tensor | None = None):
         ids = slice(None) if dones is None else dones.bool()
         self.up[ids] = False
+        self.rise[ids] = 0.0
         self.close[ids] = False
         self.r2_count[ids] = 0
         self.fresh[ids] = True
@@ -262,7 +277,7 @@ class MpcBaseline(_Baseline):
         q0 = self.arm.pos_target
         grid, _ = self._future()
         self._update_up(grid[:, 0])
-        ref = tcp[:, None] + _interp_grid(grid, self.taus) + self._offset()[:, None]  # (N, H, 3)
+        ref = tcp[:, None] + _interp_grid(grid, self.taus) + self._offset_plan(self.h)  # (N, H, 3)
         free = self._free(q0, tcp)
         u = torch.einsum("hk,nkc->nhc", self.gain, ref - free)  # (N, H, 3)
         err = ref - (free + torch.einsum("hk,nkc->nhc", self.g, u))  # plan error at steps 1..H
@@ -299,7 +314,7 @@ class GraspMpcBaseline(MpcBaseline):
         q0 = self.arm.pos_target
         grid, _ = self._future()
         self._update_up(grid[:, 0])
-        ref = tcp[:, None] + _interp_grid(grid, self.taus_p) + self._offset()[:, None]  # (N, Hp, 3)
+        ref = tcp[:, None] + _interp_grid(grid, self.taus_p) + self._offset_plan(self.hp)  # (N, Hp, 3)
         free = q0[:, None] + self.decay_p[None, :, None] * (tcp - q0)[:, None]
         u = torch.einsum("shk,nkc->snhc", self.gains, ref - free)  # (S, N, Hp, 3)
         plan = free[None] + torch.einsum("hk,snkc->snhc", self.gp, u)  # TCP at steps 1..Hp
