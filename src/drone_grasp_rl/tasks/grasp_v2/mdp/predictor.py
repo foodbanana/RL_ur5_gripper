@@ -32,12 +32,26 @@ class OnlineAR:
         stride: Policy steps between two samples of the fit.
         ridge: Ridge weight relative to the mean diagonal of the normal matrix (scale free).
         device: Torch device.
+        clamp: If set, every rolled-forward step is clamped to the fit window's range widened by ``clamp`` times its
+            span on each side, inside the recursion. A fitted AR(20) rolled 17 steps ahead can be unstable: on the
+            training motion 0.1 % of the predictor slot's env-steps reached |x| > 5 (base roll and pitch at
+            tau = 1.25-1.5 s up to 50 rad, C4) while a sum of sines stays inside its range.
     """
 
-    def __init__(self, num_series: int, order: int, window: int, stride: int, ridge: float = 1e-4, device="cpu"):
+    def __init__(
+        self,
+        num_series: int,
+        order: int,
+        window: int,
+        stride: int,
+        ridge: float = 1e-4,
+        device="cpu",
+        clamp: float | None = None,
+    ):
         if window <= order + 1:
             raise ValueError(f"window ({window}) must exceed order + 1 ({order + 1})")
         self.order, self.window, self.stride, self.ridge = order, window, stride, ridge
+        self.clamp = clamp
         self.length = (window - 1) * stride + 1  # policy-rate samples kept
         self.buf = torch.zeros(num_series, self.length, device=device)  # oldest -> newest
         self._eye = torch.eye(order + 1, device=device)
@@ -68,8 +82,14 @@ class OnlineAR:
         coef = torch.linalg.solve(a + lam[:, None, None] * self._eye, (x.transpose(1, 2) @ target[..., None]))[..., 0]
         hist = y[:, -p:].flip(-1)  # newest first
         out = [y[:, -1]]
+        if self.clamp is not None:
+            lo, hi = y.min(-1).values, y.max(-1).values
+            margin = self.clamp * (hi - lo)
+            lo, hi = lo - margin, hi + margin
         for _ in range(steps):
             nxt = coef[:, 0] + (coef[:, 1:] * hist).sum(-1)
+            if self.clamp is not None:
+                nxt = torch.minimum(torch.maximum(nxt, lo), hi)
             out.append(nxt)
             hist = torch.cat([nxt[:, None], hist[:, :-1]], dim=-1)
         return torch.stack(out, dim=-1)

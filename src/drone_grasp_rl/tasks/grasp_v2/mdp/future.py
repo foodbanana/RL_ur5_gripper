@@ -60,7 +60,9 @@ class predicted_future(_SteppedTerm):
     the AHRS attitude (translation and yaw unknown: predicted as 0, so ``e(tau)`` then carries only the tilt). The
     model (``interval``, ``order``, ``window``) was chosen by ``scripts/bench_predictor.py``: AR(20) at 10 Hz on an
     8 s window predicts the drone point of the training motion 1 s ahead to 6.6 / 4.7 / 9.5 mm RMS at C1 / C2 / C3
-    (holding the last value: 40 / 70 / 92 mm). The newest base sample is about ``base_lag`` old (motion capture
+    (holding the last value: 40 / 70 / 92 mm). ``clamp`` (from 2026-12-25, after ``v2_teacher_f`` started) keeps the
+    rolled-forward base inside the window's range widened by half its span (:class:`OnlineAR`): without it the slot
+    reached 50-150 rad in rare env-steps at C4. The newest base sample is about ``base_lag`` old (motion capture
     latency), so the future is read at ``tau + base_lag``.
 
     Drone: each fresh marker estimate (valid) becomes a point in the rest frame at its capture time (age of the
@@ -86,7 +88,7 @@ class predicted_future(_SteppedTerm):
         self.stride = max(1, round(p["interval"] / self.dt))
         self.interval = self.stride * self.dt
         window = int(round(p["window"] / self.interval))
-        self.ar = OnlineAR(n * 6, p["order"], window, self.stride, p["ridge"], dev)
+        self.ar = OnlineAR(n * 6, p["order"], window, self.stride, p["ridge"], dev, clamp=p["clamp"])
         self.taus = torch.tensor(_taus(p["horizon"], p["tau_step"]), device=dev)
         self.base_taus = torch.tensor(p["base_taus"], device=dev)
         reach = max(p["horizon"], max(p["base_taus"], default=0.0)) + p["base_lag"]
@@ -183,6 +185,7 @@ class predicted_future(_SteppedTerm):
         order: int = 20,
         window: float = 8.0,
         ridge: float = 1e-4,
+        clamp: float | None = 0.5,
         horizon: float = 1.5,
         tau_step: float = 0.1,
         base_taus: tuple[float, ...] = BASE_TAUS,
