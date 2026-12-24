@@ -162,10 +162,10 @@ class predicted_future(_SteppedTerm):
         hist = torch.zeros(k, 6, length, device=self.device)
         motion = env.action_manager._terms.get(motion_term)
         if motion is not None and getattr(motion.cfg, "warm_start", False):
-            m = motion.motion
             t = motion.time[ids][:, None] - base_lag - self.dt * torch.arange(length - 1, -1, -1, device=self.device)
-            arg = m.w[ids][:, :, :, None] * t[:, None, None, :] + m.phase[ids][:, :, :, None]
-            hist = (m.a[ids][:, :, :, None] * torch.sin(arg)).sum(2) * motion.amplitude_scale  # (k, 6, L)
+            # sines and, at C4, the replayed roll / pitch / yaw (before 2026-12-25 the sines only: a replay episode
+            # started from a history that was not its motion)
+            hist = motion.motion.past_pose(ids, t) * motion.amplitude_scale  # (k, 6, L)
             noise = torch.randn_like(hist)
             noise[:, :3] *= b.pos_noise[ids][:, None, None]
             noise[:, 3:] *= b.rot_noise[ids][:, None, None]
@@ -197,6 +197,7 @@ class predicted_future(_SteppedTerm):
         base_term: str = "base",
         action_name: str = "arm_action",
         motion_term: str = "base_motion",
+        zero_part: str | None = None,
     ) -> torch.Tensor:
         n, dev = env.num_envs, env.device
         if not hasattr(env, "termination_manager"):  # shape probe while the managers are built
@@ -266,6 +267,10 @@ class predicted_future(_SteppedTerm):
         p_b = (_rot(pose[..., 3:]).transpose(-1, -2) @ rel[..., None])[..., 0]
         e = torch.where(self.has_drone[:, None, None], p_b - tcp[:, None], 0.0)
         base_f = self._forecast(seq, self.base_taus, base_lag, n)
+        if zero_part == "e":  # experiment: which part of the slot the teacher uses (same input size, no information)
+            e = torch.zeros_like(e)
+        elif zero_part == "base":
+            base_f = torch.zeros_like(base_f)
         self.out = torch.cat([e.flatten(1), base_f.flatten(1), self.has_drone.float()[:, None]], dim=-1)
         return self.out
 

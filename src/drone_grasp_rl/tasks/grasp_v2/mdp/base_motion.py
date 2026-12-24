@@ -200,6 +200,23 @@ class LevelSineMotion:
         on = self.replay_on[:, None]
         return torch.where(on, val, 0.0), torch.where(on, rate, 0.0)
 
+    def past_pose(self, env_ids: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        """Pose command of ``env_ids`` at times ``t`` (num, L) [s] since the reset, negative before it, as (num, 6, L)
+        without the ramp: the sines and the replayed roll / pitch / yaw (the recording keeps ``REPLAY_HISTORY`` s
+        before each window for this), no shocks (they start 0.5 s into the episode). For the predictor's history
+        before a warm-started episode."""
+        arg = self.w[env_ids][:, :, :, None] * t[:, None, None, :] + self.phase[env_ids][:, :, :, None]
+        s = (self.a[env_ids][:, :, :, None] * torch.sin(arg)).sum(2)  # (num, 6, L)
+        on = self.replay_on[env_ids]
+        if self._rp is not None and bool(on.any()):
+            x = (self.rp_start[env_ids].double()[:, None] + t.double() * self._rp_fs).clamp(0, self._rp.shape[0] - 2)
+            i = x.floor().long()
+            f = (x - i).float()[..., None]
+            y = (1 - f) * self._rp[i] + f * self._rp[i + 1]  # (num, L, 3)
+            val = (y - self.rp_mean[env_ids][:, None]) * self.rp_scale[env_ids][:, None]
+            s[:, 3:] = s[:, 3:] + torch.where(on[:, None, None], val.transpose(1, 2), 0.0)
+        return s
+
     def _shock(self, t: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Sum of the shock pulses (N, 6) and its rate at ``t``."""
         u = (t[:, None] - self.sh_t) / self.sh_d  # (N, K)
