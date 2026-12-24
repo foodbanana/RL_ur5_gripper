@@ -124,7 +124,13 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
   - 마커 끊김 sweep(중간 0.5 Hz, 0.2–0.5 s에 강제로 끊김 시작): 0 / 0.25 / 0.5 / 1 s → (3⁺) 52.3 / 48.0 / 44.5 / 28.9 %, (3) 53.5 / 45.7 / 43.0 / 27.7 %.
   - 조정된 (1) PID: narrowband 19.6 %(2 Hz 3.1), replay 3칸 평균 35.2 %, 마커 끊김 sweep 1.6 / 0.0 / 0.8 / 1.6 %(중간 0.5 Hz에서 이미 거의 0).
   - **f_nofut**(2026-12-25 2시, 예측기 없는 teacher, 1500회 = 예산의 절반, 서버 seed 2): 보이는 칸 52.7 %(정지 98.0, 느린 칸 76.6, 빠른 칸 28.8, 2 Hz 0.4, A80 27 %, e_close 0.62 cm), narrowband 68.6 %(2 Hz 11.3), 마커 끊김 76.2 / 69.1 / 50.4 / 30.1 %(평균 56.4). 조정된 (3⁺)보다 보이는 칸 +15.7 %p, narrowband +19.8, 끊김 평균 +12.9. 실패 1위는 닫는 중 밀림(789).
-  - 남은 관문 1: g·g_nofut(3000회)와 (3R)을 같은 인자로. 평가 명령은 `eval.sh <run> --task <과제> --seed 2 [--motion narrowband | --sweep loss --ref_cell mid:0.5]`(f 대신 g).
+  - **관문 1 결과(2026-12-25 07:30, 서버 seed 2, 3000회)**: 보이는 칸 / narrowband / 배 기록 재생 3칸 / 마커 끊김 평균 / A80 / e_close
+    - g(예측 입력 있음, 클램프 + 재생 이력): 44.8 / 59.7 / 93.6 / 45.4 % / 13 % / 0.76 cm (정지 93.4)
+    - **g_nofut(예측 입력 없음)**: 55.3 / 72.0 / 95.4 / 67.5 % / 33 % / 0.59 cm (정지 96.1)
+    - 조정된 (3⁺): 37.0 / 48.8 / 81.0 / 43.5 % / 0 % / 0.91 cm. 두 teacher 모두 (3⁺)를 넘지만 g_nofut가 모든 조건에서 앞섬. g는 1500회 f_nofut(52.7 %)보다도 낮음.
+    - **결정: student의 teacher = g_nofut** (`-NoFutTeacher` 과제, 094a690. 후보 2·3은 예측기를 student 쪽 슬롯에만 받음). teacher ablation도 g_nofut 설정(`policy.future=null critic.true_future=null`)으로 돌리고 g_nofut model_1500과 비교. g를 teacher로 시작된 v2_s3m은 44회에서 멈춤.
+    - 서버 대기열 `queue_h.txt`(07:36 시작): student 6개 → (3R) → 이력·속도 → seed 2·3 → 보상 6개 → (S). (3R)은 MPC가 예측을 쓰므로 그대로.
+    - 남은 관문 1: (3R) 끝나면 같은 인자로 평가.
   - teacher f가 끝나면 같은 인자로 서버에서 평가(`eval.sh v2_teacher_f --task DroneGraspRl-V2-Grasp-RB10-Stab-Yaw --seed 2` + `--motion narrowband`, `--motion replay`, `--sweep loss --ref_cell mid:0.5`).
 - 끝나는 조건 (관문 1): teacher 대 (3)·(3⁺)·(3R)을 같은 격자에서 비교해 논문 주장의 방향을 정한다.
   - 어려운 조건에서 teacher가 앞서면 진행
@@ -208,6 +214,7 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
 
 | 항목 | 설계 문서 | 지금 코드 | 이유 | 상태 |
 |---|---|---|---|---|
+| teacher 입력의 예측 슬롯 | teacher actor가 예측기 출력(e(τ)와 베이스 예측)을 받고 critic이 참 미래를 받음 | **teacher는 예측 슬롯 없음**(actor·critic 모두). 예측기는 student 후보 2·3의 슬롯에만 들어감 | 관문 1에서 슬롯 없는 teacher가 모든 조건에서 앞섬(보이는 칸 55.3 대 44.8 %, 끊김 평균 67.5 대 45.4). yaw 과제에서 actor에 미래 정보(참 미래 포함)가 있으면 PPO 학습이 느려짐(시험 학습). -Stab에서는 차이 없음(55.2 대 57.1) | 확정(2026-12-25). 논문의 'when' 주장과 정보 원칙 문단 다시 써야 함 |
 | 정밀 정렬 보상 | 매 step 지급 | 접근 단계에서만 쌓는 potential 차이, 닫기 명령 뒤 고정 | 매 step 형태는 드론 밑에 머물며 보상만 모음(서버 `v2_teacher_a`, 시간 초과 98 %) | 확인됨(`v2_teacher_b`) |
 | shaping 반환 | 없음 | 실패 종료 시 접근·정렬 potential을 에피소드 시작 값으로 되돌림(실패한 에피소드의 shaping 합 0) | 반환이 없으면 빨리 닫고 드론을 밀어 일찍 끝냄(`drone_pushed` 98 %) | 확인됨(`v2_teacher_b`) |
 | 접근 potential 부호 | Φ = −min(d, d_max) | Φ = d_max − min(d, d_max) ≥ 0 | Φ < 0이면 멀리 가만히 있어도 (γ−1)Φ > 0 보상(시간 초과 99.8 %) | 확인됨(`v2_teacher_b`) |
