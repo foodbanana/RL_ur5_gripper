@@ -172,3 +172,77 @@ class StudentModel(TokenAttentionModel):
     def detach_hidden_state(self, dones: torch.Tensor | None = None) -> None:
         if self.gru_groups:
             self.rnn.detach_hidden_state(dones)
+
+
+class FrameAttentionModel(StudentModel):
+    """Candidate 9 (DQ-Net style, Liang et al. 2026): per frame, the image stem's pooled vector plus a token of the
+    query input; a self-attention layer over the last ``frames`` such tokens (with a learned time embedding, padded
+    steps masked after a reset) and their mean go to the head in place of the image block's output. The past tokens
+    are the recurrent state (no stored image history: the rollout keeps one image per step), so the distillation
+    update trains through ``gradient_length`` steps. Use with ``attention_blocks=[["student_image"]]`` and
+    ``block_modes=["pool"]``."""
+
+    def __init__(self, *args, frames: int = 8, frame_heads: int = 4, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        assert self.block_modes == ["pool"], "FrameAttentionModel expects one pooled image block"
+        self.is_recurrent = True
+        d = self.d_model
+        self.frames = frames
+        q_dim = self.obs_dim + self.history_dim + self.gru_hidden
+        self.state_token = nn.Linear(q_dim, d)
+        self.time_embed = nn.Parameter(torch.zeros(1, frames, d))
+        self.norm1, self.norm2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.frame_attn = nn.MultiheadAttention(d, frame_heads, batch_first=True)
+        self.ffn = nn.Sequential(nn.Linear(d, 2 * d), nn.ELU(), nn.Linear(2 * d, d))
+        self.buf: torch.Tensor | None = None  # (N, K, d) past tokens, oldest first
+        self.valid: torch.Tensor | None = None  # (N, K) bool
+        self.last_frame_attention: torch.Tensor | None = None
+
+    def _ensure(self, n: int, ref: torch.Tensor) -> None:
+        if self.buf is None or self.buf.shape[0] != n:
+            self.buf = torch.zeros(n, self.frames, self.d_model, device=ref.device, dtype=ref.dtype)
+            self.valid = torch.zeros(n, self.frames, dtype=torch.bool, device=ref.device)
+
+    def get_latent(
+        self, obs: TensorDict, masks: torch.Tensor | None = None, hidden_state: HiddenState = None
+    ) -> torch.Tensor:
+        lat = super().get_latent(obs, masks, hidden_state)  # [query input ; pooled frame vector]
+        d = self.d_model
+        qi, f = lat[:, :-d], lat[:, -d:]
+        tok = f + self.state_token(qi)
+        self._ensure(tok.shape[0], tok)
+        buf = torch.cat([self.buf[:, 1:], tok[:, None]], dim=1)
+        valid = torch.cat([self.valid[:, 1:], torch.ones_like(self.valid[:, :1])], dim=1)
+        x = buf + self.time_embed
+        h = self.norm1(x)
+        a, w = self.frame_attn(h, h, h, key_padding_mask=~valid, need_weights=True, average_attn_weights=True)
+        x = x + a
+        x = x + self.ffn(self.norm2(x))
+        vm = valid.unsqueeze(-1).to(x.dtype)
+        z = (x * vm).sum(dim=1) / vm.sum(dim=1).clamp(min=1.0)
+        self.buf, self.valid = buf, valid
+        self.last_frame_attention = w[:, -1].detach()
+        return torch.cat([qi, z], dim=-1)
+
+    def reset(self, dones: torch.Tensor | None = None, hidden_state: HiddenState = None) -> None:
+        super().reset(dones, hidden_state)
+        if hidden_state is not None and isinstance(hidden_state, tuple) and len(hidden_state) == 2:
+            self.buf, self.valid = hidden_state
+        elif dones is None:
+            self.buf, self.valid = None, None
+        elif self.buf is not None:
+            m = dones.bool().view(-1)
+            self.buf = torch.where(m[:, None, None], torch.zeros_like(self.buf), self.buf)
+            self.valid = self.valid & ~m[:, None]
+
+    def get_hidden_state(self) -> HiddenState:
+        return None if self.buf is None else (self.buf, self.valid)  # type: ignore
+
+    def detach_hidden_state(self, dones: torch.Tensor | None = None) -> None:
+        super().detach_hidden_state(dones)
+        if self.buf is not None:
+            if dones is None:
+                self.buf = self.buf.detach()
+            else:
+                m = dones.bool().view(-1)
+                self.buf = torch.where(m[:, None, None], self.buf.detach(), self.buf)

@@ -26,6 +26,9 @@ input, e(tau) for 16 times is the ``student_future`` group):
 - :class:`StudentTrajAttnRunnerCfg`, candidate 3: candidate 1 plus a second block where the query attends to the 16
   trajectory tokens [e(tau_j) encoded by a length-preserving 1D convolution; tau_j].
 
+- :class:`StudentFrameAttnRunnerCfg`, candidate 9 (DQ-Net style): per frame the pooled image vector plus a state
+  token, self-attention over the last 8 frames, their mean (``rl.student_models.FrameAttentionModel``).
+
 +M (design candidate 10, 10-SQ): one more block where the query attends to the 9 grasp-candidate tokens
 (``student_memory``, ``mdp.memory``): :class:`StudentAttnMRunnerCfg` (1+M), :class:`StudentGruFutureMRunnerCfg`
 (2-R+M, Ours-C), :class:`StudentTrajAttnMRunnerCfg` (3+M, Ours-A).
@@ -186,3 +189,25 @@ class StudentTrajAttnMRunnerCfg(StudentTrajAttnRunnerCfg):
     def __post_init__(self):
         super().__post_init__()
         _with_memory(self)
+
+
+@configclass
+class FrameModelCfg(StudentModelCfg):
+    """``drone_grasp_rl.rl.student_models.FrameAttentionModel`` arguments."""
+
+    class_name: str = "drone_grasp_rl.rl.student_models:FrameAttentionModel"
+    block_modes: list[str] = ["pool"]
+    frames: int = 8
+    frame_heads: int = 4
+
+
+@configclass
+class StudentFrameAttnRunnerCfg(StudentCnnRunnerCfg):
+    """Candidate 9: DQ-Net-style frame vectors with temporal self-attention over the last 8 frames; trained through 8
+    steps (``gradient_length``), as the 2-R GRU."""
+
+    student = FrameModelCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.algorithm.gradient_length = 8

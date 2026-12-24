@@ -137,6 +137,7 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnRunnerCfg",
         "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
         "rsl_rl_attn_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnMRunnerCfg",
+        "rsl_rl_frames_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentFrameAttnRunnerCfg",
     },
 )
 
