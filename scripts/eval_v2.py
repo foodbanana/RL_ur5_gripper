@@ -54,6 +54,17 @@ import drone_grasp_rl.tasks  # noqa: F401
 FREQS = (0.2, 0.5, 1.0, 1.5, 2.0)
 AMPS = ("small", "mid", "big")
 TRAIN_MAX_HZ = 1.5
+# one-axis sweeps (design "한 축 스윕", "예측 오차 개입"): levels, unit shown in the table
+SWEEPS = {
+    "delay": ((0.0, 0.04, 0.08, 0.12), "s", "marker estimate delay"),
+    "loss": ((0.0, 0.25, 0.5, 1.0), "s", "forced marker loss starting 0.2-0.5 s into the episode"),
+    "drift": ((0.01, 0.02, 0.04), "m", "drone hover drift std, horizontal (vertical half)"),
+    "pred_noise": ((0.0, 0.01, 0.02, 0.04, 0.08), "m", "predicted base position noise std at tau = 1.5 s"),
+    "pred_bias": ((0.0, 0.01, 0.02, 0.04, 0.08), "m", "predicted base position bias at tau = 1.5 s"),
+    "pred_scale": ((0.5, 0.75, 1.0, 1.25, 1.5), "x", "predicted base motion scale"),
+    "pred_delay": ((0, 1, 2, 3), "steps", "forecast delay in policy steps (33 ms each)"),
+}
+TRACK_T0 = 3.0  # tracking test: error statistics from this episode time on [s]
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--task", default="DroneGraspRl-V2-Grasp-RB10")
@@ -102,6 +113,28 @@ parser.add_argument(
     nargs="*",
     default=[],
     help="arm action (TcpIncrementActionCfg) overrides key=value, e.g. leash_mode=cap ik_seed=goal",
+)
+parser.add_argument(
+    "--sweep",
+    choices=tuple(SWEEPS),
+    default=None,
+    help="one-axis sweep at --ref_cell instead of the grid: one cell per level (see SWEEPS); pred_* change the "
+    "predictor slot's forecast (policy and baselines alike)",
+)
+parser.add_argument(
+    "--grid",
+    choices=("full", "train"),
+    default="full",
+    help="'train': only the still cell and the moving cells up to 1.5 Hz (baseline tuning, scripts/tune_baselines.py)",
+)
+parser.add_argument("--ref_cell", default="mid:0.5", help="sweep reference cell amplitude:freq (default mid:0.5)")
+parser.add_argument(
+    "--track",
+    action="store_true",
+    help="layer-1 tracking test on the grid: the gripper never closes, drone drift off, no ending but the time limit; "
+    "TCP-to-grasp-point error RMS "
+    "/ max, share within 12 mm, attenuation r (error fluctuation over the grasp point's motion in the base frame) and "
+    f"the TCP's phase lag at the cell frequency, from {TRACK_T0:g} s on",
 )
 parser.add_argument(
     "--drone_yaw",
@@ -175,7 +208,140 @@ def f50(rates: list[float]) -> float:
     return math.inf
 
 
+def phase_stats(ph: torch.Tensor) -> dict:
+    """Spread of the base heave phase at the close command: mean resultant length R (1: always the same phase, 0:
+    uniform) and the mean phase [deg] (0: heave at its middle going up, 90: at its top)."""
+    ph = ph[~torch.isnan(ph)]
+    if ph.numel() == 0:
+        return {"close_phase_R": float("nan"), "close_phase_deg": float("nan"), "close_phase_n": 0}
+    z = torch.complex(torch.cos(ph), torch.sin(ph)).mean()
+    return {
+        "close_phase_R": float(z.abs()),
+        "close_phase_deg": math.degrees(float(torch.angle(z))),
+        "close_phase_n": int(ph.numel()),
+    }
+
+
+def _save(rows: list[dict], summary: dict, out_dir: str) -> None:
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "cells.csv"), "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        for row in rows:
+            w.writerow({**row, "ends": json.dumps(row["ends"])} if "ends" in row else row)
+    with open(os.path.join(out_dir, "summary.json"), "w") as fh:
+        json.dump(summary, fh, indent=2)
+    print(f"saved {out_dir}/cells.csv, summary.json", flush=True)
+
+
+def report_sweep(rows, rate, levels, k, args_cli, name, out_dir) -> None:
+    """Success curve over the sweep levels and its mean (the area under the curve over the level index)."""
+    lv, unit, what = SWEEPS[args_cli.sweep]
+    curve = [rate[c] for c in range(len(levels))]
+    auc = sum(curve) / len(curve)
+    print(
+        f"sweep {args_cli.sweep} ({what}) at {args_cli.ref_cell}: "
+        + ", ".join(f"{v:g} {unit} {r * 100:.1f} %" for v, r in zip(levels, curve, strict=True))
+        + f"; mean over levels {auc * 100:.1f} %"
+    )
+    summary = {
+        "checkpoint": os.path.abspath(args_cli.checkpoint) if args_cli.checkpoint else None,
+        "controller": args_cli.controller,
+        "task": args_cli.task,
+        "level": args_cli.level,
+        "episodes_per_cell": k,
+        "sweep": args_cli.sweep,
+        "ref_cell": args_cli.ref_cell,
+        "levels": list(levels),
+        "success": curve,
+        "mean_over_levels": auc,
+    }
+    _save(rows, summary, out_dir)
+
+
+def report_track(trk, cells, k, dt, name, out_dir, args_cli) -> None:
+    """Layer-1 tracking statistics per env, medians per cell (envs whose episode covered at least half the window)."""
+    ok = trk["ok"].float()  # (T, N)
+    cnt = ok.sum(0).clamp(min=1.0)
+    t_n = ok.shape[0]
+    e, g, tcp = trk["e"], trk["g"], trk["tcp"]
+    en = e.norm(dim=-1)
+    rms = ((en.pow(2) * ok).sum(0) / cnt).sqrt()
+    emax = torch.where(ok > 0, en, torch.zeros_like(en)).amax(0)
+    within = ((en < 0.012).float() * ok).sum(0) / cnt
+
+    def fluct(x):
+        mean = (x * ok[..., None]).sum(0) / cnt[:, None]
+        return (((x - mean).pow(2).sum(-1) * ok).sum(0) / cnt).sqrt(), mean
+
+    fe, e_mean = fluct(e)
+    bias = e_mean.norm(dim=-1)
+    fg, g_mean = fluct(g)
+    r_att = fe / fg.clamp(min=1e-6)
+    gvar = ((g - g_mean).pow(2) * ok[..., None]).sum(0)  # (N, 3)
+    ax = gvar.argmax(-1)
+    freq = torch.tensor([f for (_, f) in cells], device=e.device).repeat_interleave(k)
+    t = TRACK_T0 + dt * torch.arange(t_n, device=e.device, dtype=torch.float32)
+    wt = 2.0 * math.pi * freq[None, :] * t[:, None]  # (T, N)
+    idx = torch.arange(e.shape[1], device=e.device)
+    g_ax = g[:, idx, ax] - g_mean[idx, ax]
+    tcp_mean = (tcp * ok[..., None]).sum(0) / cnt[:, None]
+    c_ax = tcp[:, idx, ax] - tcp_mean[idx, ax]
+    rot = torch.complex(torch.cos(wt), -torch.sin(wt)) * ok
+    zg, zc = (g_ax * rot).sum(0), (c_ax * rot).sum(0)
+    lag = torch.angle(zg) - torch.angle(zc)
+    lag = torch.rad2deg(torch.atan2(torch.sin(lag), torch.cos(lag)))
+    gain = zc.abs() / zg.abs().clamp(min=1e-9)
+    full = ok.sum(0) >= 0.5 * t_n
+    print(
+        f"\n==== eval_v2 tracking test {name} ({args_cli.task}, level {args_cli.level}, gripper kept open, drift off, "
+        f"from {TRACK_T0:g} s, {k} episodes per cell) ===="
+    )
+    head = ("cell", "RMS mm", "max mm", "bias mm", "<=12mm", "r", "gain", "lag deg", "early")
+    print("{:12s} {:>7s} {:>7s} {:>7s} {:>7s} {:>5s} {:>5s} {:>8s} {:>6s}".format(*head))
+    rows = []
+    for c, (a, f) in enumerate(cells):
+        sl = slice(c * k, (c + 1) * k)
+        sel = full[sl]
+
+        def med(x, sl=sl, sel=sel):
+            return median(x[sl][sel]) if bool(sel.any()) else float("nan")
+
+        row = {
+            "amplitude": a,
+            "freq_hz": f,
+            "episodes": int(sel.sum()),
+            "ended_early_share": float(1.0 - sel.float().mean()),
+            "err_rms_mm": med(rms) * 1000,
+            "err_max_mm": med(emax) * 1000,
+            "bias_mm": med(bias) * 1000,
+            "within_12mm": med(within),
+            "attenuation_r": med(r_att) if f > 0 else float("nan"),
+            "gain": med(gain) if f > 0 else float("nan"),
+            "phase_lag_deg": med(lag) if f > 0 else float("nan"),
+        }
+        rows.append(row)
+        label = "still" if a == "still" else f"{a} {f:.1f}Hz" + ("*" if f > TRAIN_MAX_HZ else "")
+        print(
+            f"{label:12s} {row['err_rms_mm']:7.1f} {row['err_max_mm']:7.1f} {row['bias_mm']:7.1f} "
+            f"{row['within_12mm'] * 100:6.1f}% "
+            f"{row['attenuation_r']:5.2f} {row['gain']:5.2f} {row['phase_lag_deg']:8.1f} "
+            f"{row['ended_early_share'] * 100:5.1f}%"
+        )
+    summary = {
+        "checkpoint": os.path.abspath(args_cli.checkpoint) if args_cli.checkpoint else None,
+        "controller": args_cli.controller,
+        "task": args_cli.task,
+        "level": args_cli.level,
+        "episodes_per_cell": k,
+        "track_t0_s": TRACK_T0,
+    }
+    _save(rows, summary, out_dir)
+
+
 def main():
+    import isaaclab.utils.math as math_utils
+
     from isaaclab_rl.rsl_rl import (
         RslRlVecEnvWrapper,
         check_rsl_rl_version,
@@ -185,7 +351,17 @@ def main():
 
     from drone_grasp_rl.tasks.grasp_v2 import mdp
 
-    cells = [("still", 0.0)] + [(a, f) for a in AMPS for f in FREQS]
+    if args_cli.sweep and args_cli.track:
+        raise SystemExit("--sweep and --track are separate runs")
+    levels = None
+    if args_cli.sweep:
+        ra, rf = args_cli.ref_cell.split(":")
+        levels = SWEEPS[args_cli.sweep][0]
+        cells = [(ra, float(rf))] * len(levels)
+    else:
+        cells = [("still", 0.0)] + [(a, f) for a in AMPS for f in FREQS]
+        if args_cli.grid == "train":
+            cells = [(a, f) for (a, f) in cells if f <= TRAIN_MAX_HZ]
     k = args_cli.envs_per_cell
     n = k * len(cells)
     env_cfg, agent_cfg = resolve_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
@@ -205,6 +381,14 @@ def main():
         key, val = kv.split("=", 1)
         old = getattr(env_cfg.actions.arm_action, key)
         setattr(env_cfg.actions.arm_action, key, val == "True" if isinstance(old, bool) else type(old)(val))
+    if args_cli.sweep == "delay":
+        env_cfg.observations.policy.drone.params["delay"] = (0.0, max(levels))  # delay line capacity
+    if args_cli.track:  # the episode runs to its time limit: no task ending (the judge's timeouts, contacts)
+        for t_name in list(vars(env_cfg.terminations)):
+            if not t_name.startswith("_") and t_name not in ("time_out", "grasp_success"):  # the judge lives there
+                setattr(env_cfg.terminations, t_name, None)
+    if args_cli.sweep and args_cli.sweep.startswith("pred_") and args_cli.no_future:
+        raise SystemExit("prediction-error sweeps need the predictor slot")
     if args_cli.drone_yaw is not None:
         y = math.radians(args_cli.drone_yaw)
         env_cfg.events.reset_drone.params["yaw_range"] = (-y, y)
@@ -244,6 +428,12 @@ def main():
         name = f"{name}_start{args_cli.start_region}"
     if args_cli.drone_yaw is not None:
         name = f"{name}_yaw{args_cli.drone_yaw:g}"
+    if args_cli.grid == "train":
+        name = f"{name}_gridtrain"
+    if args_cli.sweep:
+        name = f"{name}_sweep-{args_cli.sweep}-{args_cli.ref_cell.replace(':', '')}"
+    if args_cli.track:
+        name = f"{name}_track"
     for kv in args_cli.arm:
         name = f"{name}_{kv.replace('=', '-')}"
     if args_cli.grasp_point == "waist":
@@ -288,6 +478,35 @@ def main():
         # platform starts moving, else it ramps in from rest)
         base.keep_motion = True
         env.reset()
+        # sweep / track overrides of the first episode (drawn at the reset above; later episodes are not counted)
+        from drone_grasp_rl.tasks.grasp_v2.mdp.sensors import _sensor_term
+
+        hover = u.action_manager.get_term("drone_hover")
+        if levels is not None:
+            lv = torch.tensor(levels, dtype=torch.float32, device=dev).repeat_interleave(k)
+            sw = args_cli.sweep
+            if sw == "delay":
+                dterm = _sensor_term(u, "drone")
+                dterm.delay[:] = lv / dterm.dt
+            elif sw == "loss":
+                dterm = _sensor_term(u, "drone")
+                start = 0.2 + 0.3 * torch.rand(n, device=dev)
+                dterm.forced_loss[:, 0] = torch.where(lv > 0, start, math.inf)
+                dterm.forced_loss[:, 1] = torch.where(lv > 0, start + lv, math.inf)
+            elif sw == "drift":
+                hover._amp[:] = torch.stack([2.0 * lv, 2.0 * lv, lv], dim=-1)[..., None]  # two sines of A/2: std A/2
+            else:
+                d = torch.randn(n, 3, device=dev)
+                d = d / d.norm(dim=-1, keepdim=True)
+                kw = {
+                    "pred_noise": {"noise": lv},
+                    "pred_bias": {"bias": d * lv[:, None]},
+                    "pred_scale": {"scale": lv},
+                    "pred_delay": {"delay": lv},
+                }[sw]
+                _sensor_term(u, "future").set_intervention(**kw)
+        if args_cli.track:
+            hover._amp.zero_()
 
         judge = mdp.get_judge(u)
         tm = u.termination_manager
@@ -303,12 +522,70 @@ def main():
         held_tilt = mdp.HeldTilt(u)
         gp_flag = torch.zeros(n, dtype=torch.bool, device=dev)  # gp_log: the gripped push condition was met
         heave = torch.zeros(n, device=dev)  # peak commanded heave per env (shows the cell motion took effect)
+        arm = u.action_manager.get_term("arm_action")
+        grip = u.action_manager.get_term("gripper_action")
+        robot = u.scene["robot"]
+        # logs at the close command: true yaw error, base heave phase; safety filter activity until the close
+        at_close = {key: torch.full((n,), math.nan, device=dev) for key in ("yaw_err", "phase")}
+        was_closing = torch.zeros(n, dtype=torch.bool, device=dev)
+        clip_steps = torch.zeros(n, device=dev)
+        pre_steps = torch.zeros(n, device=dev)
+        peak_qd = torch.zeros(n, device=dev)
+        peak_qdd = torch.zeros(n, device=dev)
+        qd_prev = robot.data.joint_vel.torch[:, arm._joint_ids_t].clone()
+        z_prev = base.command[:, 2].clone()
+        w_z = m.w[:, 2, 0]
+        a_z = m.a[:, 2, 0]
+        trk = None
+        if args_cli.track:
+            t_steps = int(round((env_cfg.episode_length_s - TRACK_T0) / u.step_dt)) + 1
+            trk = {
+                "e": torch.zeros(t_steps, n, 3, device=dev),
+                "g": torch.zeros(t_steps, n, 3, device=dev),
+                "tcp": torch.zeros(t_steps, n, 3, device=dev),
+                "ok": torch.zeros(t_steps, n, dtype=torch.bool, device=dev),
+            }
         obs = env.get_observations()
         max_steps = int(u.max_episode_length) + 5
         with torch.inference_mode():
-            for _ in range(max_steps):
-                obs, _, dones, _ = env.step(policy(obs))
+            for step_i in range(max_steps):
+                act = policy(obs)
+                if args_cli.track:
+                    act = act.clone()
+                    act[:, 3] = 1.0  # gripper stays open
+                obs, _, dones, _ = env.step(act)
                 policy.reset(dones)
+                live = ~done & ~dones.bool()  # this episode still running (ended envs were reset already)
+                qd = robot.data.joint_vel.torch[:, arm._joint_ids_t]
+                z = base.command[:, 2]
+                pre = live & ~grip.closing
+                pre_steps += pre.float()
+                clip_steps += (pre & (arm.cartesian_clip > 1e-4)).float()
+                peak_qd = torch.where(pre, torch.maximum(peak_qd, qd.abs().max(dim=-1).values), peak_qd)
+                qdd = ((qd - qd_prev) / u.step_dt).abs().max(dim=-1).values
+                peak_qdd = torch.where(pre & (step_i > 0), torch.maximum(peak_qdd, qdd), peak_qdd)
+                first_close = live & grip.closing & ~was_closing
+                if bool(first_close.any()):
+                    yd = mdp.drone_yaw_rel(u)
+                    psi = 0.5 * torch.atan2(yd[:, 0], yd[:, 1])
+                    _, rot = arm.tcp_pose_b()
+                    r = rot @ arm.rot_start.transpose(1, 2)
+                    ye = psi - torch.atan2(r[:, 1, 0], r[:, 0, 0])
+                    ye = ye - math.pi * torch.round(ye / math.pi)
+                    at_close["yaw_err"] = torch.where(first_close, ye.abs(), at_close["yaw_err"])
+                    zd = (z - z_prev) / u.step_dt
+                    ph = torch.atan2(z / a_z.clamp(min=1e-6), zd / (a_z * w_z).clamp(min=1e-6))
+                    at_close["phase"] = torch.where(first_close & (a_z > 0), ph, at_close["phase"])
+                was_closing = torch.where(live, grip.closing, was_closing)
+                qd_prev, z_prev = qd.clone(), z.clone()
+                if trk is not None:
+                    ti = step_i + 1 - int(round(TRACK_T0 / u.step_dt))
+                    if 0 <= ti < trk["e"].shape[0]:
+                        bp, bq = arm.base_pose_w()
+                        g_b = math_utils.quat_apply_inverse(bq, judge.grasp_point_w() - bp)
+                        tcp_b, _ = arm.tcp_pose_b()
+                        trk["g"][ti], trk["tcp"][ti], trk["e"][ti] = g_b, tcp_b, g_b - tcp_b
+                        trk["ok"][ti] = live
                 held_tilt.update(dones)
                 heave = torch.where(done, heave, torch.maximum(heave, base.command[:, 2].abs()))
                 new = dones.bool() & ~done
@@ -335,6 +612,10 @@ def main():
                     done |= new
                 if bool(done.all()):
                     break
+
+        if trk is not None:
+            report_track(trk, cells, k, u.step_dt, name, out_dir, args_cli)
+            return
 
         rows = []
         print(
@@ -385,10 +666,23 @@ def main():
                 "held_pivot_med_deg": math.degrees(median(rec["hold_pivot_med"][sl][fin][succ])),
                 "peak_heave_cm": float(heave[sl].max()) * 100,
                 "ends": ends,
+                # at the close command (episodes that closed): true yaw error, base heave phase spread
+                "yaw_err_close_deg": math.degrees(median(at_close["yaw_err"][sl])),
+                **phase_stats(at_close["phase"][sl]),
+                # until the close command: share of steps the safety filter clipped the Cartesian target, peak arm
+                # joint speed and acceleration (30 Hz differences), medians over episodes
+                "filter_clip_share": float(clip_steps[sl].sum() / pre_steps[sl].sum().clamp(min=1.0)),
+                "peak_qd_rads": median(peak_qd[sl]),
+                "peak_qdd_rads2": median(peak_qdd[sl]),
             }
+            if levels is not None:
+                row["sweep"] = args_cli.sweep
+                row["sweep_level"] = levels[c]
             rows.append(row)
-            rate[(a, f)] = row["success_rate"]
+            rate[c if levels is not None else (a, f)] = row["success_rate"]
             label = "still" if a == "still" else f"{a} {f:.1f}Hz" + ("*" if f > TRAIN_MAX_HZ else "")
+            if levels is not None:
+                label = f"{args_cli.sweep}={levels[c]:g}"
             top = ", ".join(f"{t} {v}" for t, v in sorted(ends.items(), key=lambda x: -x[1])[:3])
             print(
                 f"{label:12s} {row['peak_heave_cm']:5.1f} {row['success_rate'] * 100:7.1f} "
@@ -405,6 +699,23 @@ def main():
                 for r in rows
             )
         )
+        closed_all = rec["closed"] > 0
+        print(
+            "at the close command (median over episodes): true yaw error "
+            f"{math.degrees(median(at_close['yaw_err'][done & closed_all])):.1f} deg; heave phase spread R (1 = always "
+            "the same phase, 0 = any) per cell "
+            + " ".join(f"{r['close_phase_R']:.2f}" for r in rows if r["amplitude"] != "still")
+            + f"; until the close: Cartesian clip {float(clip_steps.sum() / pre_steps.sum().clamp(min=1.0)) * 100:.1f} "
+            f"% of steps, peak joint speed {median(peak_qd):.2f} rad/s, acceleration {median(peak_qdd):.1f} rad/s^2"
+        )
+        if levels is not None:
+            report_sweep(rows, rate, levels, k, args_cli, name, out_dir)
+            return
+        if args_cli.grid == "train":
+            mean = sum(rate.values()) / len(rate)
+            print(f"mean success over the {len(rate)} training cells {mean * 100:.1f} %")
+            _save(rows, {"task": args_cli.task, "grid": "train", "episodes_per_cell": k, "mean_success": mean}, out_dir)
+            return
         moving = [rate[(a, f)] for a in AMPS for f in FREQS]
         a80 = sum(r >= 0.8 for r in moving) / len(moving)
         f50s = {a: f50([rate[(a, f)] for f in FREQS]) for a in AMPS}

@@ -1,0 +1,126 @@
+"""Fixed-budget tuning of a gate 0 baseline (design: the baselines get a recorded tuning budget, reported in the
+appendix). Random search over ``BaselineCfg`` parameters and option (a) (``stabilize``), each trial one
+``scripts/eval_v2.py --grid train`` run: the still cell and the moving cells up to 1.5 Hz (the training conditions; no
+2 Hz, no evaluation-only conditions), ``--envs_per_cell`` episodes each, tuning seed ``--seed``. Selection metric: mean
+success over those 13 cells. Trial 0 is the current defaults. Every trial is appended to
+``outputs/tune_baselines/<name>/trials.jsonl`` (a rerun continues after the trials already there); the best is printed.
+Evaluate the chosen values afterwards on the full grid with another seed (selection bias).
+
+Fixed (not tuned): ``t_c`` (finger travel, measured) and ``alpha`` (arm response, identified).
+
+Usage (from the repository root; on the server after ``source scripts/server/env.sh <gpu>``, add
+``--kit_args "$DGR_KIT_ARGS"``):
+    uv run --no-sync python scripts/tune_baselines.py --controller mpc_grasp --trials 40
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+
+# (low, high, kind): "log" log-uniform, "lin" uniform, "int" integer, "bool"
+COMMON = {
+    "below": (0.05, 0.12, "lin"),
+    "r_xy": (0.008, 0.02, "log"),
+    "r_z": (0.02, 0.05, "log"),
+    "rise_time": (0.15, 0.6, "log"),
+    "r_c": (0.008, 0.02, "log"),
+    "k_steps": (1, 5, "int"),
+    "v_max": (0.03, 0.10, "log"),
+}
+SPACES = {
+    "pid": {**COMMON, "kp": (2.0, 8.0, "log"), "ki": (0.0, 1.5, "lin"), "kd": (0.0, 0.3, "lin")},
+    "mpc": {**COMMON, "horizon": (0.3, 1.0, "lin"), "w_u": (0.005, 0.08, "log"), "w_du": (0.01, 0.2, "log")},
+}
+SPACES["mpc_grasp"] = {
+    **SPACES["mpc"],
+    "window_weight": (3.0, 30.0, "log"),
+    "window": (0.15, 0.5, "lin"),
+    "w_v": (0.03, 0.3, "log"),
+    "t_star_max": (0.2, 0.8, "lin"),
+}
+
+parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+parser.add_argument("--controller", choices=tuple(SPACES), required=True)
+parser.add_argument("--task", default="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw")
+parser.add_argument("--trials", type=int, default=40, help="random trials after trial 0 (the defaults)")
+parser.add_argument("--envs_per_cell", type=int, default=64)
+parser.add_argument("--seed", type=int, default=1, help="evaluation seed of every trial")
+parser.add_argument("--search_seed", type=int, default=0, help="seed of the parameter draws")
+parser.add_argument("--name", default=None, help="default: <controller>_<task suffix>")
+parser.add_argument("--kit_args", default=None)
+args = parser.parse_args()
+
+
+def draw(rng: random.Random, space: dict) -> dict:
+    out = {}
+    for key, (lo, hi, kind) in space.items():
+        if kind == "log":
+            out[key] = math.exp(rng.uniform(math.log(lo), math.log(hi)))
+        elif kind == "int":
+            out[key] = rng.randint(lo, hi)
+        else:
+            out[key] = rng.uniform(lo, hi)
+    out["stabilize"] = rng.random() < 0.5
+    return out
+
+
+def run_trial(i: int, params: dict, out_dir: str) -> float | None:
+    bp = [f"{k}={v:.6g}" if isinstance(v, float) else f"{k}={v}" for k, v in params.items() if k != "stabilize"]
+    cmd = [sys.executable, "scripts/eval_v2.py", "--controller", args.controller, "--task", args.task]
+    cmd += ["--grid", "train", "--envs_per_cell", str(args.envs_per_cell), "--seed", str(args.seed)]
+    cmd += ["--name", f"tune/{os.path.basename(out_dir)}/t{i:03d}"]
+    if bp:
+        cmd += ["--baseline_params", *bp]
+    cmd += ["--arm", f"stabilize={params.get('stabilize', False)}"]
+    if args.kit_args:
+        cmd += ["--kit_args", args.kit_args]
+    t0 = time.time()
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    m = re.search(r"mean success over the \d+ training cells ([0-9.]+) %", res.stdout)
+    if m is None:
+        print(f"trial {i}: failed (exit {res.returncode}); last output:\n{(res.stdout + res.stderr)[-1500:]}")
+        return None
+    print(f"trial {i}: {float(m.group(1)):.1f} % ({time.time() - t0:.0f} s) {params}", flush=True)
+    return float(m.group(1)) / 100.0
+
+
+def main():
+    space = SPACES[args.controller]
+    name = args.name or f"{args.controller}_{args.task.split('RB10')[-1].strip('-').lower() or 'base'}"
+    out_dir = os.path.join("outputs", "tune_baselines", name)
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, "trials.jsonl")
+    done = []
+    if os.path.exists(path):
+        with open(path) as fh:
+            done = [json.loads(line) for line in fh if line.strip()]
+    rng = random.Random(args.search_seed)
+    draws = [{"stabilize": False}] + [draw(rng, space) for _ in range(args.trials)]  # trial 0: the defaults
+    with open(os.path.join(out_dir, "space.json"), "w") as fh:
+        json.dump({"controller": args.controller, "task": args.task, "space": space, "args": vars(args)}, fh, indent=1)
+    for i, params in enumerate(draws):
+        if i < len(done):
+            continue
+        score = run_trial(i, params, out_dir)
+        with open(path, "a") as fh:
+            fh.write(json.dumps({"trial": i, "params": params, "mean_success": score}) + "\n")
+        done.append({"trial": i, "params": params, "mean_success": score})
+    ok = [d for d in done if d["mean_success"] is not None]
+    ok.sort(key=lambda d: -d["mean_success"])
+    print(f"\n{args.controller}: {len(ok)} of {len(done)} trials ran; default {done[0]['mean_success']}")
+    for d in ok[:5]:
+        print(f"  trial {d['trial']}: {d['mean_success'] * 100:.1f} %  {d['params']}")
+    with open(os.path.join(out_dir, "best.json"), "w") as fh:
+        json.dump(ok[0] if ok else {}, fh, indent=1)
+
+
+if __name__ == "__main__":
+    main()

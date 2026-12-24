@@ -201,6 +201,8 @@ class drone_estimate(_SteppedTerm):
         self.drop_prob = torch.zeros(n, device=dev)
         self.held = torch.zeros(n, 11, device=dev)  # e^B, e^T, rate, yaw sin/cos
         self.age = torch.zeros(n, device=dev)
+        # evaluation-time forced marker loss: no estimate while start <= episode time < end [s] (never by default)
+        self.forced_loss = torch.full((n, 2), math.inf, device=dev)
         self.reset()
 
     def reset(self, env_ids=None):
@@ -325,6 +327,8 @@ class drone_estimate(_SteppedTerm):
 
         first = env.episode_length_buf == 0
         valid = (seen > 0.5) & self.drops.step(self.drop_prob, drop_steps) & ~first
+        t_ep = env.episode_length_buf.float() * env.step_dt
+        valid &= ~((t_ep >= self.forced_loss[:, 0]) & (t_ep < self.forced_loss[:, 1]))
         self.visible_share = (seen > 0.5).float().mean()
         self.stat_sums[2] += valid.sum()
         self.held = torch.where(valid[:, None], meas, torch.where(first[:, None], torch.zeros_like(meas), self.held))

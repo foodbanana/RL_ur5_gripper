@@ -62,7 +62,7 @@ TAU_STEP = 0.1  # predictor e(tau) grid [s] (mdp.predicted_future default)
 
 @dataclass
 class BaselineCfg:
-    """Parameters shared by the baselines; the tuning grid of ``scripts/tune_baselines.py`` overrides them."""
+    """Parameters shared by the baselines; ``scripts/tune_baselines.py`` searches them (fixed budget, recorded)."""
 
     below: float = 0.08  # pre-grasp point under the grasp point [m]
     r_xy: float = 0.012  # horizontal distance to go up [m]
