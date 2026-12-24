@@ -491,9 +491,10 @@ grip, every heading."""
 
 def use_drone_yaw(cfg: GraspV2EnvCfg):
     """Task revision of the ``-Yaw`` variants (teacher series f on): random drone yaw, the yaw rule layer turning the
-    fingers across the waist (2 rad/s; the wrist joint's 1.5 rad/s limit binds first), and the measured gripper-drone
-    yaw error in the actor input. Also the safety filter fixes found by ``scripts/hold_feasibility.py``: the leash
-    caps the target instead of pulling it to the TCP, and the policy-step IK starts from the last goal."""
+    fingers across the waist (2 rad/s; the wrist joint's 1.5 rad/s limit binds first), the measured gripper-drone yaw
+    error in the actor input, and the curriculum up to C4 (recorded ship-motion replay, base shocks, gusts). Also the
+    safety filter fixes found by ``scripts/hold_feasibility.py``: the leash caps the target instead of pulling it to
+    the TCP, and the policy-step IK starts from the last goal."""
     y = math.radians(DRONE_YAW_RANGE_DEG)
     cfg.events.reset_drone.params["yaw_range"] = (-y, y)
     arm = cfg.actions.arm_action
@@ -502,6 +503,7 @@ def use_drone_yaw(cfg: GraspV2EnvCfg):
     arm.leash_mode = "cap"
     arm.ik_seed = "goal"
     cfg.observations.policy.gripper_yaw = ObsTerm(func=mdp.gripper_yaw_error)
+    cfg.curriculum.level.params["max_level"] = 4  # C4: recorded replay, base shocks, gusts
 
 
 @configclass

@@ -127,6 +127,15 @@ parser.add_argument(
     default="full",
     help="'train': only the still cell and the moving cells up to 1.5 Hz (baseline tuning, scripts/tune_baselines.py)",
 )
+parser.add_argument(
+    "--motion",
+    choices=("sine", "narrowband", "replay"),
+    default="sine",
+    help="unseen base motion (design '처음 보는 운동'): 'narrowband' 12 sines in +-15 %% of each cell's frequency "
+    "(random amplitudes and phases, scaled per axis to the sine cell's peak over the episode); 'replay' the recorded "
+    "ship roll / pitch / yaw of the replay's test split at each amplitude's peak, no translation (cells: small / mid / "
+    "big)",
+)
 parser.add_argument("--ref_cell", default="mid:0.5", help="sweep reference cell amplitude:freq (default mid:0.5)")
 parser.add_argument(
     "--track",
@@ -362,6 +371,8 @@ def main():
         cells = [("still", 0.0)] + [(a, f) for a in AMPS for f in FREQS]
         if args_cli.grid == "train":
             cells = [(a, f) for (a, f) in cells if f <= TRAIN_MAX_HZ]
+        if args_cli.motion == "replay":
+            cells = [(a, -1.0) for a in AMPS]  # freq -1: replayed recording
     k = args_cli.envs_per_cell
     n = k * len(cells)
     env_cfg, agent_cfg = resolve_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
@@ -430,6 +441,8 @@ def main():
         name = f"{name}_yaw{args_cli.drone_yaw:g}"
     if args_cli.grid == "train":
         name = f"{name}_gridtrain"
+    if args_cli.motion != "sine":
+        name = f"{name}_{args_cli.motion}"
     if args_cli.sweep:
         name = f"{name}_sweep-{args_cli.sweep}-{args_cli.ref_cell.replace(':', '')}"
     if args_cli.track:
@@ -468,12 +481,22 @@ def main():
         for c, (a, f) in enumerate(cells):
             if a != "still":
                 amp[c * k : (c + 1) * k] = torch.tensor(mdp.curriculum.BASE_AMPLITUDE[level_of[a]], device=dev)
-                freq[c * k : (c + 1) * k] = f
+                freq[c * k : (c + 1) * k] = max(f, 0.0)
         m.a.zero_()
         m.a[:, :, 0] = amp
         m.w.zero_()
         m.w[:, :, 0] = 2.0 * math.pi * freq[:, None]
         m.phase[:, :, 0] = 2.0 * math.pi * torch.rand(n, 6, device=dev)
+        if args_cli.motion == "narrowband":
+            mv = freq > 0
+            ids_nb = mv.nonzero().flatten()
+            m.set_narrowband(ids_nb, amp[ids_nb], freq[ids_nb])
+        elif args_cli.motion == "replay":
+            m.a.zero_()
+            for c, (a, _) in enumerate(cells):
+                ids_c = torch.arange(c * k, (c + 1) * k, device=dev)
+                peak = torch.tensor(mdp.curriculum.BASE_AMPLITUDE[level_of[a]][3:], device=dev).expand(k, 3)
+                m.set_replay(ids_c, peak, split="test")
         # restart every env inside its cell motion (the reset keeps these sines; with the task's warm start the
         # platform starts moving, else it ramps in from rest)
         base.keep_motion = True
@@ -681,6 +704,8 @@ def main():
             rows.append(row)
             rate[c if levels is not None else (a, f)] = row["success_rate"]
             label = "still" if a == "still" else f"{a} {f:.1f}Hz" + ("*" if f > TRAIN_MAX_HZ else "")
+            if f < 0:
+                label = f"{a} replay"
             if levels is not None:
                 label = f"{args_cli.sweep}={levels[c]:g}"
             top = ", ".join(f"{t} {v}" for t, v in sorted(ends.items(), key=lambda x: -x[1])[:3])
@@ -711,9 +736,10 @@ def main():
         if levels is not None:
             report_sweep(rows, rate, levels, k, args_cli, name, out_dir)
             return
-        if args_cli.grid == "train":
+        if args_cli.grid == "train" or args_cli.motion == "replay":
             mean = sum(rate.values()) / len(rate)
-            print(f"mean success over the {len(rate)} training cells {mean * 100:.1f} %")
+            what = "training cells" if args_cli.grid == "train" else "cells"  # tune_baselines.py reads the first
+            print(f"mean success over the {len(rate)} {what} {mean * 100:.1f} %")
             _save(rows, {"task": args_cli.task, "grid": "train", "episodes_per_cell": k, "mean_success": mean}, out_dir)
             return
         moving = [rate[(a, f)] for a in AMPS for f in FREQS]

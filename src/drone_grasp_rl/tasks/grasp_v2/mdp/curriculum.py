@@ -21,8 +21,9 @@ C4      C3 + recorded replay + base shocks          as C3 + 0-2 gusts        1.0
 
 Amplitudes small / mid / big follow the evaluation grid (heave 3 / 6 / 10 cm, roll and pitch 2 / 4 / 6 deg) with
 surge and sway at a third of the heave and yaw at half the roll; each env draws a scale U(0.5, 1) per axis, so a level
-also covers the amplitudes below it. C4 needs the replay and shock generators (Step 0 list), so ``max_level`` is 3
-until they exist. The evaluation grid's cells outside the training distribution (2 Hz) are never in the curriculum.
+also covers the amplitudes below it. C4 (replay and shocks in ``base_motion``) is on in the ``-Yaw`` tasks; the
+default ``max_level`` stays 3. The evaluation grid's cells outside the training distribution (2 Hz) are never in the
+curriculum.
 
 The level terms (base motion, drone hover, judge) read :func:`played_level`; without a curriculum term they fall back
 to their own config (``fallback_levels``).
@@ -45,7 +46,7 @@ if TYPE_CHECKING:
 
 LEVEL_NAMES = ("C0", "C1", "C2", "C3", "C4")
 MAX_LEVEL = 3
-"""Highest level that exists now (C4 waits for the replay and shock generators)."""
+"""Default highest level (the runs up to ``v2_teacher_e``); the ``-Yaw`` tasks set ``max_level`` 4 (C4)."""
 
 _DEG = math.pi / 180.0
 _AMP_SMALL = (0.010, 0.010, 0.030, 2 * _DEG, 2 * _DEG, 1 * _DEG)
@@ -57,6 +58,10 @@ BASE_BAND_HZ = ((0.0, 0.0), (0.2, 0.5), (0.2, 1.0), (0.2, 1.5), (0.2, 1.5))
 """Per level: frequency range of each sine [Hz]."""
 BASE_SINES = (2, 2, 2, 3, 3)
 """Per level: sines per axis (3 = the irregular mix of C3)."""
+BASE_REPLAY_PROB = (0.0, 0.0, 0.0, 0.0, 0.5)
+"""Per level: share of episodes whose roll / pitch / yaw replay the recorded ship motion (``base_motion``)."""
+BASE_SHOCKS = (0, 0, 0, 0, 2)
+"""Per level: base shocks per episode are drawn from 0 .. this (``base_motion``)."""
 HOVER_PRESET = ("static", "small", "mid", "big", "big")
 """Per level: hover target drift (``drone_control.HOVER_PRESETS``)."""
 MAX_GUSTS = (0, 0, 0, 0, 2)
