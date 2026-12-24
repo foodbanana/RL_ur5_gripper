@@ -147,6 +147,7 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
     - (c) 시험(2026-12-24, 과제 `-Stab-Yaw-StudentNoMarker`, `use_student(marker=False)`: student 묶음과 이력에서 마커 추정을 뺌, 미래·M 없는 후보만): 후보 1, env 512, 150회, 같은 teacher. 손실 0.052(후보 1 0.033), 학습 조건 13칸 16.7 %(흔들리는 칸 13.9, 정지 50.0) 대 마커 있는 후보 1 19.0 %(15.1, 65.6), teacher 20.7 %(15.4, 84.4). 이미지만으로도 흔들리는 칸 성공의 90 %를 180만 step 만에 따라옴, 정지 칸이 가장 떨어짐. (c)는 가능한 길. 같은 시험에서 순환 보정 2-R+M 19.2 %, 후보 9 손실 0.034(후보 1과 같음).
   - [ ] 짧은 student 후보: 3+M(Ours-A), 2-R+M(Ours-C), 1+M, 1, 7, 9
   - [ ] A/C 결정: 3이 빠른 흔들림이나 예측 오차 개입에서 확실히 나을 때만 A, 비슷하면 더 단순한 C
+    - 평가 순서(2026-12-25 정함, 관문 1과 같은 seed 2·256/칸): 전체 격자 → narrowband → 마커 끊김 sweep(중간 0.5 Hz) → 미래 후보(3+M, 2-R+M)만 예측 오차 sweep(pred_scale·pred_bias·pred_delay, 기준 칸 중간 1.0 Hz). 서버 `eval.sh <run> --task <student 과제> --agent <entry point> --seed 2 [--motion narrowband | --sweep ...]`. '확실히 나음' = 빠른 칸 평균 또는 예측 오차 sweep 평균에서 차이가 두 후보 신뢰구간 밖(칸 평균은 3 %p 정도가 표본 잡음, e sweep에서 확인).
   - [ ] 이긴 구조의 e(τ) 변형 하나를 짧게 더 돌려 미래 표현을 정함
 - 끝나는 조건: Ours 동결. 이후 구조는 바꾸지 않는다.
 - 논문: IV-B Ours 구조, 그림 2.
