@@ -29,6 +29,7 @@ from .judge import (  # noqa: F401
     FAILED,
     HOLDING,
     SUCCESS,
+    HeldTilt,
     get_judge,
     grasp_failed,
     grasp_judge,

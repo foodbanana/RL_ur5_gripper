@@ -143,6 +143,10 @@ class grasp_judge(ManagerTermBase):
         d = math_utils.quat_apply(self._drone.data.body_link_pose_w.torch[:, self._dbody, 3:7], z)
         return torch.stack([torch.acos(a[:, 2].clamp(-1.0, 1.0)), torch.acos((a * d).sum(-1).clamp(-1.0, 1.0))], -1)
 
+    def drone_quat_w(self) -> torch.Tensor:
+        """Drone body orientation in the world, (N, 4)."""
+        return self._drone.data.body_link_pose_w.torch[:, self._dbody, 3:7]
+
     def grasp_point_w(self) -> torch.Tensor:
         pose = self._drone.data.body_link_pose_w.torch[:, self._dbody]
         q = pose[:, 3:7]
@@ -287,3 +291,50 @@ class grasp_judge(ManagerTermBase):
 def grasp_failed(env: ManagerBasedRLEnv, judge_term: str = "grasp_success") -> torch.Tensor:
     """Termination: the judge failed the grasp at this step (missed, timeout, slip, opened)."""
     return get_judge(env, judge_term).failed_now
+
+
+class HeldTilt:
+    """Tilt of the held drone while the judge holds it (motors off), for the logs (no judge condition yet): (i) the
+    drone's +z axis from the world vertical (is the held drone stable), (ii) the drone's rotation relative to the
+    gripper since the confirmation (does it pivot in the grip; the slip check follows only the grasp point's position,
+    so a drone turning about it passes). Per env: max and median over the holding steps, read by :meth:`pop` when the
+    episode ends. Call :meth:`update` after every env step with that step's dones."""
+
+    def __init__(self, env: ManagerBasedRLEnv, judge_term: str = "grasp_success", max_steps: int = 128):
+        self.j = get_judge(env, judge_term)
+        n, dev = env.num_envs, env.device
+        self.max_steps = max_steps
+        self.buf_w = torch.full((n, max_steps), float("nan"), device=dev)
+        self.buf_p = torch.full((n, max_steps), float("nan"), device=dev)
+        self.k = torch.zeros(n, dtype=torch.long, device=dev)
+        self.q0 = torch.zeros(n, 4, device=dev)
+        self.prev = torch.zeros(n, dtype=torch.bool, device=dev)
+        self._ar = torch.arange(n, device=dev)
+        self._z = torch.tensor([0.0, 0.0, 1.0], device=dev)
+
+    def update(self, dones: torch.Tensor):
+        holding = (self.j.phase == HOLDING) & ~dones.bool()
+        qd = self.j.drone_quat_w()
+        _, qt = self.j.tcp_pose_w()
+        q_rel = math_utils.quat_mul(math_utils.quat_inv(qt), qd)
+        self.q0 = torch.where((holding & ~self.prev)[:, None], q_rel, self.q0)
+        up = math_utils.quat_apply(qd, self._z.expand(qd.shape[0], 3))
+        tilt = torch.acos(up[:, 2].clamp(-1.0, 1.0))
+        pivot = 2.0 * torch.acos((q_rel * self.q0).sum(-1).abs().clamp(max=1.0))
+        idx = self.k.clamp(max=self.max_steps - 1)
+        self.buf_w[self._ar, idx] = torch.where(holding, tilt, self.buf_w[self._ar, idx])
+        self.buf_p[self._ar, idx] = torch.where(holding, pivot, self.buf_p[self._ar, idx])
+        self.k += holding.long()
+        self.prev = holding
+
+    def pop(self, ids: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Max and median [rad] of the world tilt and the pivot for envs ``ids`` (NaN if never held); clears them."""
+        out = {}
+        for key, buf in (("world", self.buf_w), ("pivot", self.buf_p)):
+            b = buf[ids]
+            out[f"{key}_max"] = torch.where(b.isnan().all(dim=1), float("nan"), b.nan_to_num(-1.0).amax(dim=1))
+            out[f"{key}_med"] = b.nanmedian(dim=1).values
+            buf[ids] = float("nan")
+        self.k[ids] = 0
+        self.prev[ids] = False
+        return out

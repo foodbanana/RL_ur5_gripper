@@ -13,12 +13,13 @@
 # slows that run for those minutes. Paste back the table printed at the end.
 # Split a measured-input run's gap (evaluation-time changes of the drone estimate, see eval_v2.py):
 #   for v in no_view no_delay no_noise no_calib perfect; do bash scripts/server/eval.sh v2_teacher_c --drone_meas $v; done
-# Runs trained before the predictor slot (up to v2_teacher_d) need --no_future; --ramp_start starts the episodes from
-# rest as those runs were trained (default: the warm start):
-#   bash scripts/server/eval.sh v2_teacher_d --task DroneGraspRl-V2-Grasp-RB10-Stab --no_future --ramp_start
+# Runs trained before the predictor slot (up to v2_teacher_d) need --no_future and --grasp_point waist (their grasp
+# point, 7.8 mm above the current one); --ramp_start starts the episodes from rest as those runs were trained
+# (default: the warm start):
+#   bash scripts/server/eval.sh v2_teacher_d --task DroneGraspRl-V2-Grasp-RB10-Stab --no_future --grasp_point waist --ramp_start
 # Gate 0 baselines (no run name needed, the name is the folder): bash scripts/server/eval.sh baseline_pid --controller pid
 # How the episodes cut by drone_pushed_gripped would end (log only, no termination; one more line at the end):
-#   bash scripts/server/eval.sh v2_teacher_d --task DroneGraspRl-V2-Grasp-RB10-Stab --no_future --ramp_start --gripped_push_log
+#   bash scripts/server/eval.sh v2_teacher_d --task DroneGraspRl-V2-Grasp-RB10-Stab --no_future --grasp_point waist --ramp_start --gripped_push_log
 # Files: outputs/eval/<name>/cells.csv, summary.json; all output in outputs/eval/<name>.log.
 set -euo pipefail
 
@@ -43,6 +44,7 @@ tag=""; prev=""   # --drone_meas <variant>, --ramp_start -> their own log, as ev
 for a in "$@"; do [[ "$prev" == --drone_meas && "$a" != default ]] && tag="_$a"; prev="$a"; done
 [[ " $* " == *" --ramp_start "* ]] && tag="${tag}_ramp"
 [[ " $* " == *" --gripped_push_log "* ]] && tag="${tag}_gplog"
+[[ " $* " == *" --grasp_point waist "* ]] && tag="${tag}_waistgp"
 log="outputs/eval/$name$tag.log"
 echo "running on GPU $DGR_GPU (watch: tail -f $log) ..."
 status=0

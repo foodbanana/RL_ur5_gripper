@@ -3,7 +3,11 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Offline trials of grasp candidates over the drone body (Step 0: grasp-candidate memory M).
+"""Offline trials of grasp candidates (Step 0: grasp-candidate memory M).
+
+Candidates come only from the regions the user allows on the drone (SPRY+: the waist; the rear bottom pad, second in
+the first map over the body, is not realistic to grasp on the real drone); the sim trials rank the details inside them
+(x along the straight part, TCP height, yaw), they do not choose the region. The default grid covers the waist.
 
 A candidate is a TCP target in the drone body frame ``(x, y, z)`` and the yaw ``psi`` of the drone about the vertical
 relative to the gripper (0: the fingers close along the body y axis, across the waist; the gripper yaw is not an action,
@@ -16,6 +20,9 @@ The judge's grip angle range is opened to (``--angle_lo``, ``--angle_hi``): a gr
 body and the drone stays in the hand with its motors off for T_hold, wherever on the body. Each trial records its end,
 the angle the fingers stopped at, and the slip, so the judge range of a chosen candidate comes from its own trials.
 The propeller and collision terminations stay: a candidate whose approach touches the body or the propellers fails.
+While the drone is held (motors off) each trial also records its tilt (``mdp.HeldTilt``): the drone's +z from the world
+vertical and its rotation relative to the gripper since the confirmation (a pivot in the grip, which the slip check of
+the grasp point's position does not see), max and median; a grasp that holds but lets the drone tilt far is not stable.
 
 Usage (desktop, a few minutes per yaw):
 
@@ -33,11 +40,12 @@ from isaaclab.app import add_launcher_args, launch_simulation
 parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 parser.add_argument("--task", default="DroneGraspRl-V2-Grasp-RB10")
 parser.add_argument("--name", default="candidates")
-parser.add_argument("--x", type=float, nargs=3, default=(-0.10, 0.11, 0.01), help="start stop step, body x [m]")
+# default: the straight part of the waist (spry_plus.GRASP_X -20..12 mm), TCP heights around the grasp point (z -8.3)
+parser.add_argument("--x", type=float, nargs=3, default=(-0.020, 0.0121, 0.004), help="start stop step, body x [m]")
 parser.add_argument("--y", type=float, nargs="+", default=[0.0], help="body y values [m]")
-parser.add_argument("--z", type=float, nargs=3, default=(-0.04, 0.011, 0.01), help="start stop step, body z [m]")
-parser.add_argument("--psi_deg", type=float, nargs="+", default=[0.0, 30.0, 60.0, 90.0, 120.0, 150.0])
-parser.add_argument("--trials", type=int, default=8)
+parser.add_argument("--z", type=float, nargs=3, default=(-0.030, 0.0101, 0.005), help="start stop step, body z [m]")
+parser.add_argument("--psi_deg", type=float, nargs="+", default=[-20.0, -10.0, 0.0, 10.0, 20.0])
+parser.add_argument("--trials", type=int, default=32)
 parser.add_argument("--jitter", type=float, default=0.005, help="largest horizontal aiming error per trial [m]")
 parser.add_argument("--angle_lo", type=float, default=0.05)
 parser.add_argument("--angle_hi", type=float, default=1.0)
@@ -104,6 +112,7 @@ def main():
         tm = u.termination_manager
         names = list(tm.active_terms)
         gen = torch.Generator(device=dev).manual_seed(args_cli.seed)
+        held_tilt = mdp.HeldTilt(u)
 
         def act(arm_a, close):
             a = torch.zeros(n, 4, device=dev)
@@ -143,6 +152,8 @@ def main():
                 stop_angle = torch.full((n,), float("nan"), device=dev)
                 success = torch.zeros(n, dtype=torch.bool, device=dev)
                 slip = torch.zeros(n, device=dev)
+                tilt = {key: torch.full((n,), float("nan"), device=dev) for key in ("world_max", "pivot_max")}
+                held_tilt.pop(torch.arange(n, device=dev))
                 closed = torch.zeros(n, dtype=torch.bool, device=dev)
                 live = torch.ones(n, dtype=torch.bool, device=dev)
                 prev = judge.gripper_angle().clone()
@@ -163,8 +174,12 @@ def main():
                         stop_angle = torch.where(first_stop, angle, stop_angle)
                         closed |= live & close
                         dn = tm.terminated | tm.time_outs
+                        held_tilt.update(dn)
                         new = live & dn
                         if bool(new.any()):
+                            ht = held_tilt.pop(new.nonzero().flatten())
+                            for key in tilt:
+                                tilt[key][new] = ht[key]
                             for i, t in enumerate(names):
                                 hit = new & tm.get_term(t).bool() & (end < 0)
                                 end = torch.where(hit, i, end)
@@ -190,6 +205,8 @@ def main():
                             "end": names[int(end[j])] if int(end[j]) >= 0 else "unfinished",
                             "stop_angle": round(float(stop_angle[j]), 4),
                             "slip_mm": round(float(slip[j]) * 1000, 2),
+                            "held_tilt_max_deg": round(math.degrees(float(tilt["world_max"][j])), 2),
+                            "held_pivot_max_deg": round(math.degrees(float(tilt["pivot_max"][j])), 2),
                         }
                     )
                 done_now = sum(r["psi_deg"] == psi_deg for r in rows)
@@ -206,6 +223,8 @@ def main():
             ks = sum(r["success"] for r in rs)
             lo, hi = wilson(ks, len(rs))
             ang = [r["stop_angle"] for r in rs if r["success"] and not math.isnan(r["stop_angle"])]
+            tw = [r["held_tilt_max_deg"] for r in rs if r["success"] and not math.isnan(r["held_tilt_max_deg"])]
+            tp = [r["held_pivot_max_deg"] for r in rs if r["success"] and not math.isnan(r["held_pivot_max_deg"])]
             ends: dict[str, int] = {}
             for r in rs:
                 if not r["success"]:
@@ -222,6 +241,11 @@ def main():
                     "ci_hi": round(hi, 3),
                     "stop_angle_median": round(statistics.median(ang), 4) if ang else float("nan"),
                     "stop_angle_spread": round(max(ang) - min(ang), 4) if ang else float("nan"),
+                    # held drone (successes): median and largest of the per-trial max tilt / pivot [deg]
+                    "held_tilt_max_median": round(statistics.median(tw), 2) if tw else float("nan"),
+                    "held_tilt_max_worst": round(max(tw), 2) if tw else float("nan"),
+                    "held_pivot_max_median": round(statistics.median(tp), 2) if tp else float("nan"),
+                    "held_pivot_max_worst": round(max(tp), 2) if tp else float("nan"),
                     "ends": ";".join(f"{e}:{v}" for e, v in sorted(ends.items(), key=lambda x: -x[1])),
                 }
             )
@@ -235,7 +259,9 @@ def main():
             print(
                 f"x {s['x_mm']:6.1f} y {s['y_mm']:5.1f} z {s['z_mm']:5.1f} mm psi {s['psi_deg']:5.1f}: "
                 f"{s['success_rate'] * 100:5.1f} % [{s['ci_lo'] * 100:4.1f}, {s['ci_hi'] * 100:4.1f}] stop angle "
-                f"{s['stop_angle_median']:.3f} (spread {s['stop_angle_spread']:.3f}) {s['ends']}"
+                f"{s['stop_angle_median']:.3f} (spread {s['stop_angle_spread']:.3f}) held tilt "
+                f"{s['held_tilt_max_median']:.1f}/{s['held_tilt_max_worst']:.1f} pivot "
+                f"{s['held_pivot_max_median']:.1f}/{s['held_pivot_max_worst']:.1f} deg {s['ends']}"
             )
         print(f"saved {out_dir}/trials.csv, candidates.csv")
         env.close()

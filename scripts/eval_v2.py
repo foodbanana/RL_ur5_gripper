@@ -83,6 +83,14 @@ parser.add_argument(
     "trained this way) instead of the task's warm start",
 )
 parser.add_argument(
+    "--grasp_point",
+    choices=("pad", "waist"),
+    default="pad",
+    help="grasp point (TCP target, also what the drone estimate measures): 'pad' the task's, 7.8 mm under the waist "
+    "middle (env_cfg.PAD_ABOVE_TCP, from v2_teacher_e on); 'waist' the waist middle the runs up to v2_teacher_d were "
+    "trained with",
+)
+parser.add_argument(
     "--gripped_push_log",
     action="store_true",
     help="drone_pushed_gripped only logged, not ending the episode: shows how the episodes it would cut end",
@@ -130,6 +138,7 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 
 def median(x: torch.Tensor) -> float:
+    x = x[~torch.isnan(x)]
     return float(x.median()) if x.numel() else float("nan")
 
 
@@ -167,6 +176,12 @@ def main():
         env_cfg.actions.base_motion.warm_start = False
     if args_cli.gripped_push_log:
         env_cfg.terminations.drone_pushed_gripped = None
+    if args_cli.grasp_point == "waist":
+        from drone_grasp_rl.tasks.grasp_v2.env_cfg import PAD_ABOVE_TCP, SPRY_GRASP_OFFSET
+
+        waist = (SPRY_GRASP_OFFSET[0], SPRY_GRASP_OFFSET[1], SPRY_GRASP_OFFSET[2] + PAD_ABOVE_TCP)
+        env_cfg.terminations.grasp_success.params["grasp_offset"] = waist
+        env_cfg.events.reset_drone.params["grasp_offset"] = waist
     if args_cli.no_future:
         if args_cli.controller != "policy":
             raise SystemExit("the baselines read the predictor slot; drop --no_future")
@@ -189,6 +204,8 @@ def main():
         name = f"{name}_ramp"
     if args_cli.gripped_push_log:
         name = f"{name}_gplog"
+    if args_cli.grasp_point == "waist":
+        name = f"{name}_waistgp"
     out_dir = os.path.join("outputs", "eval", name)
 
     with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
@@ -237,10 +254,11 @@ def main():
         rec = {
             key: torch.zeros(n, device=dev)
             for key in ("success", "close_error", "close_end_error", "contact_speed", "slip", "t_close", "closed")
-            + ("tilt_w", "tilt_d")
+            + ("tilt_w", "tilt_d", "hold_world_max", "hold_world_med", "hold_pivot_max", "hold_pivot_med")
         }
         end_term = torch.full((n,), -1, dtype=torch.long, device=dev)
         fail_reason = torch.zeros(n, dtype=torch.long, device=dev)
+        held_tilt = mdp.HeldTilt(u)
         gp_flag = torch.zeros(n, dtype=torch.bool, device=dev)  # --gripped_push_log: the push condition was met
         heave = torch.zeros(n, device=dev)  # peak commanded heave per env (shows the cell motion took effect)
         obs = env.get_observations()
@@ -249,6 +267,7 @@ def main():
             for _ in range(max_steps):
                 obs, _, dones, _ = env.step(policy(obs))
                 policy.reset(dones)
+                held_tilt.update(dones)
                 heave = torch.where(done, heave, torch.maximum(heave, base.command[:, 2].abs()))
                 new = dones.bool() & ~done
                 if args_cli.gripped_push_log:  # this episode's state (envs ended now were reset already)
@@ -264,6 +283,9 @@ def main():
                     rec["closed"][ids] = (judge.last_t_close[ids] > 0).float()
                     rec["tilt_w"][ids] = judge.last_tilt_close[ids, 0]
                     rec["tilt_d"][ids] = judge.last_tilt_close[ids, 1]
+                    ht = held_tilt.pop(ids)
+                    for key in ("world_max", "world_med", "pivot_max", "pivot_med"):
+                        rec[f"hold_{key}"][ids] = ht[key]
                     fail_reason[ids] = judge.last_fail_reason[ids]
                     for t_i, t in enumerate(names):
                         hit = tm.get_term(t)[ids].bool() & (end_term[ids] < 0)
@@ -314,6 +336,11 @@ def main():
                 "t_close_s": median(rec["t_close"][sl][fin][closed]),
                 "tilt_world_deg": math.degrees(median(rec["tilt_w"][sl][fin][closed])),
                 "tilt_drone_deg": math.degrees(median(rec["tilt_d"][sl][fin][closed])),
+                # held drone (successes, motors off): per-episode max / median over the hold, median over episodes
+                "held_world_max_deg": math.degrees(median(rec["hold_world_max"][sl][fin][succ])),
+                "held_world_med_deg": math.degrees(median(rec["hold_world_med"][sl][fin][succ])),
+                "held_pivot_max_deg": math.degrees(median(rec["hold_pivot_max"][sl][fin][succ])),
+                "held_pivot_med_deg": math.degrees(median(rec["hold_pivot_med"][sl][fin][succ])),
                 "peak_heave_cm": float(heave[sl].max()) * 100,
                 "ends": ends,
             }
@@ -327,6 +354,15 @@ def main():
                 f"{row['contact_speed_cms']:8.1f} {row['t_close_s']:6.2f} "
                 f"{row['tilt_world_deg']:5.1f} /{row['tilt_drone_deg']:5.1f}  {top}"
             )
+        print(
+            "held drone, successes, motors off (median over episodes of each hold's max / median) [deg]: "
+            + "; ".join(
+                ("still" if r["amplitude"] == "still" else f"{r['amplitude']} {r['freq_hz']:.1f}")
+                + f" tilt {r['held_world_max_deg']:.1f}/{r['held_world_med_deg']:.1f}"
+                f" pivot {r['held_pivot_max_deg']:.1f}/{r['held_pivot_med_deg']:.1f}"
+                for r in rows
+            )
+        )
         moving = [rate[(a, f)] for a in AMPS for f in FREQS]
         a80 = sum(r >= 0.8 for r in moving) / len(moving)
         f50s = {a: f50([rate[(a, f)] for f in FREQS]) for a in AMPS}
