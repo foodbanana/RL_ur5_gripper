@@ -12,6 +12,7 @@ robot runs it at 125 Hz) turn it into joint targets for the arm's position drive
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import MISSING
 from typing import TYPE_CHECKING
@@ -73,6 +74,11 @@ class TcpIncrementAction(ActionTerm):
     ``stabilize_delay`` old (mocap / AHRS latency). Per env, as the base measurement's input level
     (``stabilize_mode_term``): L1 (motion capture) uses the full pose, L2 (IMU / AHRS) only the tilt (roll, pitch from
     gravity), so heave, sway, surge and yaw still carry the TCP. Without that term every env is L1.
+
+    Yaw rule layer (``yaw_follow``): the TCP target turns about the vertical (base z, or the rest frame's with
+    ``stabilize``) by ``yaw_cmd`` from its reset orientation, which follows the drone yaw of the drone estimate modulo
+    180 deg (the waist grip is symmetric) at most ``yaw_rate``, and holds once the gripper closes. The waist candidate
+    trials (``scripts/grasp_candidates.py``) dropped from 78 % at yaw 0 to 64-68 % at +-10 deg and 25-27 % at +-20 deg.
     """
 
     cfg: TcpIncrementActionCfg
@@ -118,6 +124,9 @@ class TcpIncrementAction(ActionTerm):
             self._drone_body = self._drone.body_names.index(cfg.drone_body_name)
             self._hubs = torch.tensor(cfg.prop_hubs, device=dev)
         self._base_body = self._asset.body_names.index(cfg.base_link)
+        self.yaw_cmd = torch.zeros(n, device=dev)
+        """Yaw rule layer: commanded gripper turn about the vertical from the reset orientation [rad], (N,)."""
+        self._yaw_term = None
         # control-cycle gap (a): rest pose (the managers are built after the first reset, platform at rest), delayed
         # base poses, targets in the rest frame
         if cfg.stabilize:
@@ -213,12 +222,38 @@ class TcpIncrementAction(ActionTerm):
             t = torch.where(l2[:, None], 0.0, t)
         return t, math_utils.matrix_from_quat(q_rel)
 
+    # -- yaw rule layer --
+    def _follow_yaw(self):
+        """Turn the orientation target toward the drone yaw estimate (mod 180 deg), at most ``yaw_rate``; hold once
+        the gripper closes."""
+        if self._yaw_term is None:
+            om = self._env.observation_manager
+            names = om.active_terms["policy"]
+            self._yaw_term = om._group_obs_term_cfgs["policy"][names.index(self.cfg.yaw_term)].func
+        out = self._yaw_term.out  # ..., yaw sin 2psi, cos 2psi last (zeros before the first detection: psi 0)
+        psi = 0.5 * torch.atan2(out[:, -2], out[:, -1])
+        d = psi - self.yaw_cmd
+        d = d - math.pi * torch.round(d / math.pi)  # nearest of the two grips, (-90, 90] deg
+        step = self.cfg.yaw_rate * self._step_dt
+        closing = self._env.action_manager.get_term(self.cfg.gripper_action).closing
+        d = torch.where(closing, 0.0, d.clamp(-step, step))
+        self.yaw_cmd = self.yaw_cmd + d
+        c, s = torch.cos(d), torch.sin(d)
+        rz = torch.zeros(d.shape[0], 3, 3, device=self.device)
+        rz[:, 0, 0], rz[:, 0, 1], rz[:, 1, 0], rz[:, 1, 1], rz[:, 2, 2] = c, -s, s, c, 1.0
+        if self.cfg.stabilize:
+            self.rot_target_s = rz @ self.rot_target_s
+        else:
+            self.rot_target = rz @ self.rot_target
+
     # -- policy step --
     def process_actions(self, actions: torch.Tensor):
         cfg = self.cfg
         self._raw[:] = actions
         a = actions.clamp(-1.0, 1.0)
         self._processed[:] = a
+        if cfg.yaw_follow:
+            self._follow_yaw()
         if cfg.stabilize:  # the held target as the base sees it now
             t, rot = self._base_in_rest()
             rot_t = rot.transpose(1, 2)
@@ -311,6 +346,7 @@ class TcpIncrementAction(ActionTerm):
         self.qd_cmd[ids] = 0.0
         self.pos_target[ids] = pos
         self.rot_target[ids] = rot
+        self.yaw_cmd[ids] = 0.0
         if self.cfg.stabilize:
             # base pose of the new episode relative to the rest frame: the motion term's command with a warm start
             # (it resets first), else the rest pose (the platform ramps in from zero)
@@ -393,6 +429,15 @@ class TcpIncrementActionCfg(ActionTermCfg):
     """Policy observation term with the per-env L1/L2 flag (``mdp.base_measurement``)."""
     stabilize_motion_term: str = "base_motion"
     """Base motion action term whose command gives the base pose at a warm-started reset."""
+    yaw_follow: bool = False
+    """Yaw rule layer (no action, no reward): the gripper turns about the vertical so its fingers close across the
+    drone's waist, following the drone yaw of the policy's drone estimate (held during marker losses), at most
+    ``yaw_rate`` [rad/s], and stops turning once the close command is given (class docstring)."""
+    yaw_rate: float = 1.0
+    yaw_term: str = "drone"
+    """Policy observation term with the drone yaw (``mdp.drone_estimate``: sin 2psi, cos 2psi of the drone yaw relative
+    to the base)."""
+    gripper_action: str = "gripper_action"
 
 
 class StewartV2Motion(ActionTerm):

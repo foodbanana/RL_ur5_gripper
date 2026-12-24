@@ -50,6 +50,7 @@ parser.add_argument("--jitter", type=float, default=0.005, help="largest horizon
 parser.add_argument("--angle_lo", type=float, default=0.05)
 parser.add_argument("--angle_hi", type=float, default=1.0)
 parser.add_argument("--max_envs", type=int, default=1024, help="envs per batch (one yaw per batch)")
+parser.add_argument("--yaw_follow", action="store_true", help="the arm's yaw rule layer turns the gripper to the drone")
 parser.add_argument("--seed", type=int, default=1)
 add_launcher_args(parser)
 args_cli, rest = parser.parse_known_args()
@@ -97,6 +98,7 @@ def main():
     env_cfg.curriculum.level.params["fixed_level"] = 0
     env_cfg.terminations.grasp_success.params["angle_range"] = (args_cli.angle_lo, args_cli.angle_hi)
     env_cfg.episode_length_s = 30.0
+    env_cfg.actions.arm_action.yaw_follow = args_cli.yaw_follow
     ev = env_cfg.events.reset_drone
     rows = []
     out_dir = os.path.join("outputs", "grasp_candidates", args_cli.name)

@@ -432,3 +432,27 @@ class GraspV2StabEnvCfg(GraspV2EnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.actions.arm_action.stabilize = True
+
+
+def _drop_future(cfg: GraspV2EnvCfg):
+    """Teacher ablation without the predictor slot: no predicted future in the actor, no true future in the critic."""
+    cfg.observations.policy.future = None
+    cfg.observations.critic.true_future = None
+
+
+@configclass
+class GraspV2NoFutureEnvCfg(GraspV2EnvCfg):
+    """The v2 env without the predictor slot (teacher ablation '-future'; everything else as the task)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _drop_future(self)
+
+
+@configclass
+class GraspV2StabNoFutureEnvCfg(GraspV2StabEnvCfg):
+    """Option (a) without the predictor slot (teacher ablation '-future' of the ``-Stab`` task)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _drop_future(self)
