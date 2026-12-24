@@ -267,9 +267,9 @@ class predicted_future(_SteppedTerm):
         p_b = (_rot(pose[..., 3:]).transpose(-1, -2) @ rel[..., None])[..., 0]
         e = torch.where(self.has_drone[:, None, None], p_b - tcp[:, None], 0.0)
         base_f = self._forecast(seq, self.base_taus, base_lag, n)
-        if zero_part == "e":  # experiment: which part of the slot the teacher uses (same input size, no information)
+        if zero_part in ("e", "all"):  # experiment: which part of the slot the teacher uses (same size, no information)
             e = torch.zeros_like(e)
-        elif zero_part == "base":
+        if zero_part in ("base", "all"):
             base_f = torch.zeros_like(base_f)
         self.out = torch.cat([e.flatten(1), base_f.flatten(1), self.has_drone.float()[:, None]], dim=-1)
         return self.out
