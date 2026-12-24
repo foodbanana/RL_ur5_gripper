@@ -18,8 +18,9 @@
 # (default: the warm start):
 #   bash scripts/server/eval.sh v2_teacher_d --task DroneGraspRl-V2-Grasp-RB10-Stab --no_future --grasp_point waist --ramp_start
 # Gate 0 baselines (no run name needed, the name is the folder): bash scripts/server/eval.sh baseline_pid --controller pid
-# How the episodes cut by drone_pushed_gripped would end (log only, no termination; one more line at the end):
-#   bash scripts/server/eval.sh v2_teacher_d --task DroneGraspRl-V2-Grasp-RB10-Stab --no_future --grasp_point waist --ramp_start --gripped_push_log
+# From v2_teacher_e on drone_pushed_gripped only logs (one more line at the end: how the episodes it would cut end).
+# The runs up to v2_teacher_d were trained with it ending the episode; their numbers with that end:
+#   bash scripts/server/eval.sh v2_teacher_d --task DroneGraspRl-V2-Grasp-RB10-Stab --no_future --grasp_point waist --ramp_start --gripped_push_end
 # Files: outputs/eval/<name>/cells.csv, summary.json; all output in outputs/eval/<name>.log.
 set -euo pipefail
 
@@ -43,7 +44,7 @@ mkdir -p outputs/eval
 tag=""; prev=""   # --drone_meas <variant>, --ramp_start -> their own log, as eval_v2 names its output folder
 for a in "$@"; do [[ "$prev" == --drone_meas && "$a" != default ]] && tag="_$a"; prev="$a"; done
 [[ " $* " == *" --ramp_start "* ]] && tag="${tag}_ramp"
-[[ " $* " == *" --gripped_push_log "* ]] && tag="${tag}_gplog"
+[[ " $* " == *" --gripped_push_end "* ]] && tag="${tag}_gpend"
 [[ " $* " == *" --grasp_point waist "* ]] && tag="${tag}_waistgp"
 log="outputs/eval/$name$tag.log"
 echo "running on GPU $DGR_GPU (watch: tail -f $log) ..."

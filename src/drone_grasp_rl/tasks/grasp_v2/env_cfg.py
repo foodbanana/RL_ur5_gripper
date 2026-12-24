@@ -364,9 +364,14 @@ class TerminationsCfg:
     )
     grasp_failed = DoneTerm(func=mdp.grasp_failed)
     drone_collision = DoneTerm(func=mdp.drone_collision)
-    # one end, logged in two parts: before the fingers stop inside the grip range / after it (waiting to confirm)
+    # the arm shoves the flying drone before the fingers stop inside the grip range (an off-centre or mistimed close)
     drone_pushed_closing = DoneTerm(func=mdp.drone_pushed, params={"stage": "closing"})
-    drone_pushed_gripped = DoneTerm(func=mdp.drone_pushed, params={"stage": "gripped"})
+    # After the fingers stop inside the grip range the same condition (the base drags the held drone while its hover
+    # controller still fights) ends nothing from v2_teacher_e on: the judge's slip and timeout checks decide. In the
+    # v2_teacher_d counterfactual (eval_v2 --gripped_push_log, 256 per cell) 263 of the 328 episodes it would have cut
+    # succeeded (judge failures among them: timeout 54, slip 6). eval_v2 logs it; --gripped_push_end restores the end
+    # for the runs up to v2_teacher_d.
+    drone_pushed_gripped: DoneTerm | None = None
     propeller_strike = DoneTerm(
         func=mdp.propeller_strike,
         params={

@@ -91,10 +91,12 @@ parser.add_argument(
     "trained with",
 )
 parser.add_argument(
-    "--gripped_push_log",
+    "--gripped_push_end",
     action="store_true",
-    help="drone_pushed_gripped only logged, not ending the episode: shows how the episodes it would cut end",
+    help="drone_pushed_gripped ends the episode, as in the runs up to v2_teacher_d (from v2_teacher_e on the task only "
+    "logs it: how the episodes it would cut end, one more line at the end)",
 )
+parser.add_argument("--gripped_push_log", action="store_true", help="the default now (kept for old commands)")
 parser.add_argument(
     "--no_future",
     action="store_true",
@@ -174,8 +176,11 @@ def main():
         env_cfg.observations.policy.base.params["l2_prob"] = {"mixed": 0.5, "L1": 0.0, "L2": 1.0}[args_cli.level]
     if args_cli.ramp_start:
         env_cfg.actions.base_motion.warm_start = False
-    if args_cli.gripped_push_log:
-        env_cfg.terminations.drone_pushed_gripped = None
+    if args_cli.gripped_push_end:
+        from isaaclab.managers import TerminationTermCfg as DoneTerm
+
+        env_cfg.terminations.drone_pushed_gripped = DoneTerm(func=mdp.drone_pushed, params={"stage": "gripped"})
+    gp_log = env_cfg.terminations.drone_pushed_gripped is None  # log how the episodes it would cut end
     if args_cli.grasp_point == "waist":
         from drone_grasp_rl.tasks.grasp_v2.env_cfg import PAD_ABOVE_TCP, SPRY_GRASP_OFFSET
 
@@ -202,8 +207,8 @@ def main():
         name = f"{name}_{args_cli.drone_meas}"
     if args_cli.ramp_start:
         name = f"{name}_ramp"
-    if args_cli.gripped_push_log:
-        name = f"{name}_gplog"
+    if args_cli.gripped_push_end:
+        name = f"{name}_gpend"
     if args_cli.grasp_point == "waist":
         name = f"{name}_waistgp"
     out_dir = os.path.join("outputs", "eval", name)
@@ -259,7 +264,7 @@ def main():
         end_term = torch.full((n,), -1, dtype=torch.long, device=dev)
         fail_reason = torch.zeros(n, dtype=torch.long, device=dev)
         held_tilt = mdp.HeldTilt(u)
-        gp_flag = torch.zeros(n, dtype=torch.bool, device=dev)  # --gripped_push_log: the push condition was met
+        gp_flag = torch.zeros(n, dtype=torch.bool, device=dev)  # gp_log: the gripped push condition was met
         heave = torch.zeros(n, device=dev)  # peak commanded heave per env (shows the cell motion took effect)
         obs = env.get_observations()
         max_steps = int(u.max_episode_length) + 5
@@ -270,7 +275,7 @@ def main():
                 held_tilt.update(dones)
                 heave = torch.where(done, heave, torch.maximum(heave, base.command[:, 2].abs()))
                 new = dones.bool() & ~done
-                if args_cli.gripped_push_log:  # this episode's state (envs ended now were reset already)
+                if gp_log:  # this episode's state (envs ended now were reset already)
                     gp_flag |= mdp.drone_pushed(u, stage="gripped") & ~done & ~dones.bool()
                 if bool(new.any()):
                     ids = new.nonzero().flatten()
@@ -402,7 +407,7 @@ def main():
             f"{summary['success_unseen'] * 100:.1f} %"
         )
         print(f"failure ends: {total_ends}; judge failures after the close: {judge_fails}")
-        if args_cli.gripped_push_log:
+        if gp_log:
             gp = gp_flag & done
             gp_succ = int((gp & (rec["success"] > 0)).sum())
             gp_fr = fail_reason[gp & (rec["success"] == 0)]
