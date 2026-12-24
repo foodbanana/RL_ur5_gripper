@@ -11,6 +11,9 @@
 # Queue file (read again every cycle, so jobs can be appended while it runs): one job per line,
 # "<name> <task> [isaaclab train arguments ...]"; '#' starts a comment. A job whose outputs/server_runs/<name>.pid
 # exists was started before and is skipped (no automatic restart after a crash).
+# Dependencies (queue-only words, removed before train.sh): "--after <run>" holds the job until that run was started
+# and has ended (jobs below it may start meanwhile); "@last:<run>" is replaced by that run's last checkpoint
+# (logs/rsl_rl/*/<date>_<run>/model_<largest>.pt), e.g. a student: "--after v2_teacher_f --checkpoint @last:v2_teacher_f".
 # Before each start the queue checks that every compute process on the GPU belongs to one of our runs (the process
 # groups recorded in outputs/server_runs/*.pid); while anyone else uses the GPU it starts nothing and waits.
 # Log: outputs/server_runs/_queue.log.
@@ -52,12 +55,46 @@ gpu_ours() {  # true if every compute process on our GPU is in one of our groups
 
 jobs_of() { sed 's/#.*//' "$1" | awk 'NF'; }
 
+run_active() {  # true while run $1 runs (its recorded process group leader is that run)
+  local f="$OUT/$1.pid" pg
+  [[ -f "$f" ]] || return 1
+  pg="$(cat "$f")"
+  [[ -r "/proc/$pg/cmdline" ]] && tr '\0' ' ' < "/proc/$pg/cmdline" | grep -q -- "--name $1 "
+}
+
+last_ckpt() {  # newest run folder of run $1, its model with the largest iteration
+  local run_dir last
+  run_dir="$(ls -d logs/rsl_rl/*/*_"$1" 2> /dev/null | sort | tail -1)"
+  [[ -n "$run_dir" ]] || return 1
+  last="$(ls "$run_dir"/model_*.pt 2> /dev/null | sed 's/.*model_\([0-9]*\)\.pt$/\1 &/' | sort -n | tail -1 | cut -d' ' -f2-)"
+  [[ -n "$last" ]] && echo "$last"
+}
+
+resolve_args() {  # $1: the job's arguments -> the train.sh arguments, or status 1 while a dependency is pending
+  local out=() a prev="" ck
+  for a in $1; do
+    if [[ "$prev" == --after ]]; then
+      prev=""
+      [[ -f "$OUT/$a.pid" ]] && ! run_active "$a" || return 1
+      continue
+    fi
+    [[ "$a" == --after ]] && { prev=--after; continue; }
+    if [[ "$a" == @last:* ]]; then
+      ck="$(last_ckpt "${a#@last:}")" || return 1
+      a="$ck"
+    fi
+    out+=("$a")
+  done
+  echo "${out[*]}"
+}
+
 loop() {
   local qfile="$1" max="$2" name task args n all
   echo "$(stamp) queue on GPU $DGR_GPU: $qfile, at most $max at once"
   while true; do
     while read -r name task args; do
       [[ -f "$OUT/$name.pid" ]] && continue
+      args="$(resolve_args "$args")" || continue # a dependency has not ended yet
       n="$(our_groups | wc -l)"
       ((n < max)) || break
       if ! gpu_ours; then
