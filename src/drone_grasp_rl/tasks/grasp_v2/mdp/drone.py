@@ -95,6 +95,14 @@ class DroneHoverControllerV2(DroneHoverController):
         self._disturbance = self._disturbance + (fire.unsqueeze(-1) * self._gust_kick).sum(1)
         super().apply_actions()
 
+    def reference_shift(self, taus: list[float]) -> torch.Tensor:
+        """(N, len(taus), 3): how far the hover target's drift moves over each ``tau`` [s] from now, in the world
+        (the future oracle's drone part). The drift path is fixed per episode, so this part of the future is known; the
+        tracking error, the OU disturbance and the gusts are not. Zero where the motors are off."""
+        now = self._reference(self._time)[0]
+        shift = torch.stack([self._reference(self._time + t)[0] for t in taus], dim=1) - now[:, None]
+        return torch.where(self._motors_off()[:, None, None], 0.0, shift)
+
     def _base_planar(self) -> torch.Tensor:
         pose = self._follow.data.body_link_pose_w.torch[:, self._follow_body]
         yaw = math_utils.euler_xyz_from_quat(pose[:, 3:7])[2]

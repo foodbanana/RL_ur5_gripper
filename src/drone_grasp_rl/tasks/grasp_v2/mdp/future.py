@@ -301,9 +301,18 @@ def true_future(
     action_name: str = "arm_action",
     motion_term: str = "base_motion",
     judge_term: str = "grasp_success",
+    relative_to: str = "tcp_now",
+    drone_future: bool = False,
+    drone_term: str = "drone_hover",
 ) -> torch.Tensor:
     """Critic: the same future from the motion command and the true drone grasp point held where it is now, (N, 84)
-    with the defaults (``e(tau)`` 16 x 3, base pose 6 x 6)."""
+    with the defaults (``e(tau)`` 16 x 3, base pose 6 x 6). ``relative_to`` as in :class:`predicted_future`, with the
+    true base pose of now in place of the measured one: ``"tcp_now"`` (the critic's, kept for the trained runs) or
+    ``"held"`` (the future oracle L0 of the design, actor and critic; with option (a) the TCP stays where it is now in
+    the rest frame, so ``e(tau) = R(t+tau)^T (p_drone - t(t) - R(t) p_tcp^B(t))``). The drone point is held where it is
+    now in both (its drift, OU and gusts are not given), or with ``drone_future`` moved by the hover target's drift
+    over tau (:meth:`DroneHoverControllerV2.reference_shift`; the drift path is known, the OU disturbance and gusts
+    are not)."""
     n, dev = env.num_envs, env.device
     if not hasattr(env, "termination_manager"):  # shape probe while the managers are built
         return torch.zeros(n, future_dim(horizon, tau_step, base_taus), device=dev)
@@ -312,7 +321,19 @@ def true_future(
     zero = env.scene.env_origins + torch.tensor(motion.cfg.arm_base_zero, device=dev)
     drone_r = get_judge(env, judge_term).grasp_point_w() - zero
     tcp, _ = arm.tcp_pose_b()
-    pose = torch.stack([motion.command_at(t) for t in _taus(horizon, tau_step)], dim=1)  # (N, J, 6)
-    p_b = (_rot(pose[..., 3:]).transpose(-1, -2) @ (drone_r[:, None] - pose[..., :3])[..., None])[..., 0]
+    taus = _taus(horizon, tau_step)
+    pose = torch.stack([motion.command_at(t) for t in taus], dim=1)  # (N, J, 6)
+    drone_f = drone_r[:, None].expand(-1, len(taus), -1)
+    if drone_future:
+        drone_f = drone_f + env.action_manager.get_term(drone_term).reference_shift(taus)
+    if relative_to == "held" and arm.cfg.stabilize:
+        now = pose[:, 0]
+        tcp_s = now[:, :3] + (_rot(now[:, 3:]) @ tcp[..., None])[..., 0]
+        rel = drone_f - tcp_s[:, None]
+        e = (_rot(pose[..., 3:]).transpose(-1, -2) @ rel[..., None])[..., 0]
+    else:
+        assert relative_to in ("tcp_now", "held"), relative_to
+        p_b = (_rot(pose[..., 3:]).transpose(-1, -2) @ (drone_f - pose[..., :3])[..., None])[..., 0]
+        e = p_b - tcp[:, None]
     base_f = torch.stack([motion.command_at(t) for t in base_taus], dim=1)
-    return torch.cat([(p_b - tcp[:, None]).flatten(1), base_f.flatten(1)], dim=-1)
+    return torch.cat([e.flatten(1), base_f.flatten(1)], dim=-1)

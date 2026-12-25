@@ -531,6 +531,23 @@ class GraspV2StabYawNoFutureEnvCfg(GraspV2StabYawEnvCfg):
 
 
 @configclass
+class GraspV2StabYawOracleEnvCfg(GraspV2StabYawNoFutureEnvCfg):
+    """Future oracle L0 (design input level, analysis only: an upper bound on what the future is worth, never a
+    student's teacher, never deployed). The teacher without the predictor slot plus the true future in the actor:
+    ``e(tau)`` (held definition, true base pose) for tau = 0 .. 1.5 s and the true base pose at 0 .. 1.5 s from the
+    motion command (84). The critic reads the policy group, so it gets it too. The drone point moves with the hover
+    target's drift (known per episode); its OU disturbance and gusts are not given. Check (zero actions, C3, L1): the
+    median error to the realized error tau = 1.5 s later is 29 mm, base part only (``drone_future=False``) 56 mm,
+    no-change 58 mm, so with option (a) the drone's drift is most of the knowable future."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.policy.true_future = ObsTerm(
+            func=mdp.true_future, params={"relative_to": "held", "drone_future": True}
+        )
+
+
+@configclass
 class GraspV2StabYawNoFutureBaseHistEnvCfg(GraspV2StabYawNoFutureEnvCfg):
     """The teacher without the predictor slot plus the past base measurements in the actor (user request
     2026-12-25: let the policy read the base motion's history itself instead of a forecast). Window by
