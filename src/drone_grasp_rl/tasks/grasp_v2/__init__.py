@@ -78,6 +78,16 @@ gym.register(
 )
 
 gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-NoFuture-BaseHist",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2StabYawNoFutureBaseHistEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:TeacherPPORunnerCfg",
+    },
+)
+
+gym.register(
     id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-25Hz",
     entry_point="isaaclab.envs:ManagerBasedRLEnv",
     disable_env_checker=True,

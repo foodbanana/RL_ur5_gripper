@@ -530,6 +530,17 @@ class GraspV2StabYawNoFutureEnvCfg(GraspV2StabYawEnvCfg):
         _drop_future(self)
 
 
+@configclass
+class GraspV2StabYawNoFutureBaseHistEnvCfg(GraspV2StabYawNoFutureEnvCfg):
+    """The teacher without the predictor slot plus the past base measurements in the actor (user request
+    2026-12-25: let the policy read the base motion's history itself instead of a forecast). Window by
+    ``env.observations.policy.base_hist.params.seconds`` / ``stride`` (default 2 s at 10 Hz, 20 x 14)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.policy.base_hist = ObsTerm(func=mdp.base_history, params={"seconds": 2.0, "stride": 3})
+
+
 def use_policy_rate(cfg: GraspV2EnvCfg, policy_hz: float = 25.0, physics_hz: float = 125.0):
     """Run the policy at ``policy_hz`` over physics (and the low-level safety filter) at ``physics_hz``. Design row
     '정책 주기': 25 or 30 Hz, chosen after the RB10 controller period and the laptop's inference latency are measured

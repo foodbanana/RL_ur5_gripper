@@ -513,6 +513,34 @@ class base_measurement(_SteppedTerm):
         return self.out
 
 
+class base_history(_SteppedTerm):
+    """Past base measurements for the actor (teacher experiment 'base history', user request 2026-12-25): the
+    ``base_term`` measurement of the same group (:class:`base_measurement`, 14) over the last ``seconds``, one sample
+    every ``stride`` policy steps, oldest first and ending with the newest, flattened, (N, k x 14) with
+    ``k = round(seconds / (stride x step_dt))``. At an episode start the window is filled with that step's measurement
+    (zero except the sensor mode, as the measurement is on its first step), so the first ``seconds`` show no motion.
+    Must come after ``base_term`` in the group (it reads that term's output of this step)."""
+
+    def __call__(
+        self, env: ManagerBasedEnv, seconds: float = 2.0, stride: int = 3, base_term: str = "base"
+    ) -> torch.Tensor:
+        n = env.num_envs
+        k = max(1, round(seconds / (stride * env.step_dt)))
+        if not hasattr(env, "termination_manager"):  # shape probe while the managers are built
+            return torch.zeros(n, k * BASE_MEASUREMENT_DIM, device=env.device)
+        if not self._fresh(env):
+            return self.out
+        b = _sensor_term(env, base_term).out
+        length = (k - 1) * stride + 1
+        if getattr(self, "buf", None) is None:
+            self.buf = b[:, None].repeat(1, length, 1)
+        first = env.episode_length_buf == 0
+        self.buf = torch.cat([self.buf[:, 1:], b[:, None]], dim=1)
+        self.buf = torch.where(first[:, None, None], b[:, None].expand_as(self.buf), self.buf)
+        self.out = self.buf[:, ::stride].flatten(1)
+        return self.out
+
+
 def _sensor_term(env: ManagerBasedEnv, name: str, group: str = "policy"):
     om = env.observation_manager
     if name not in om.active_terms[group] and "predictor" in om.active_terms:
