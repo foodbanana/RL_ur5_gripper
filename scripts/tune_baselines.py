@@ -62,6 +62,9 @@ parser.add_argument("--kit_args", default=None)
 parser.add_argument("--confirm", action="store_true", help="evaluate the defaults and best.json on the full grid")
 parser.add_argument("--confirm_seed", type=int, default=2)
 parser.add_argument("--confirm_envs", type=int, default=256)
+parser.add_argument(
+    "--arm_extra", nargs="*", default=[], help="more eval_v2 --arm overrides for every trial, e.g. joint_acc_limit=9.0"
+)
 args = parser.parse_args()
 
 
@@ -84,7 +87,7 @@ def eval_cmd(params: dict, grid: str, envs: int, seed: int, name: str) -> list[s
     cmd += ["--grid", grid, "--envs_per_cell", str(envs), "--seed", str(seed), "--name", name]
     if bp:
         cmd += ["--baseline_params", *bp]
-    cmd += ["--arm", f"stabilize={params.get('stabilize', False)}"]
+    cmd += ["--arm", f"stabilize={params.get('stabilize', False)}", *args.arm_extra]
     if args.kit_args:
         cmd += ["--kit_args", args.kit_args]
     return cmd
