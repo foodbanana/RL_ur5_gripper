@@ -14,6 +14,9 @@ Usage (from the repository root; on the server after ``source scripts/server/env
 ``--kit_args "$DGR_KIT_ARGS"``):
     uv run --no-sync python scripts/tune_baselines.py --controller mpc_grasp --trials 40
     uv run --no-sync python scripts/tune_baselines.py --controller mpc_grasp --confirm
+    # main-experiment input model (9 rad/s^2, L2 with the IMU heave and yaw), same draws as before (--search_seed 0):
+    uv run --no-sync python scripts/tune_baselines.py --controller mpc_grasp --name mpc_grasp_stab-yaw_a9_imu \\
+        --arm_extra joint_acc_limit=9.0 --hydra_extra env.observations.policy.base.params.l2_imu=true
 """
 
 from __future__ import annotations
@@ -65,6 +68,12 @@ parser.add_argument("--confirm_envs", type=int, default=256)
 parser.add_argument(
     "--arm_extra", nargs="*", default=[], help="more eval_v2 --arm overrides for every trial, e.g. joint_acc_limit=9.0"
 )
+parser.add_argument(
+    "--hydra_extra",
+    nargs="*",
+    default=[],
+    help="hydra overrides for every trial (placed before --arm), e.g. env.observations.policy.base.params.l2_imu=true",
+)
 args = parser.parse_args()
 
 
@@ -85,6 +94,8 @@ def eval_cmd(params: dict, grid: str, envs: int, seed: int, name: str) -> list[s
     bp = [f"{k}={v:.6g}" if isinstance(v, float) else f"{k}={v}" for k, v in params.items() if k != "stabilize"]
     cmd = [sys.executable, "scripts/eval_v2.py", "--controller", args.controller, "--task", args.task]
     cmd += ["--grid", grid, "--envs_per_cell", str(envs), "--seed", str(seed), "--name", name]
+    # hydra overrides before the list options: eval_v2 --baseline_params and --arm take the rest of their run of words
+    cmd += list(args.hydra_extra)
     if bp:
         cmd += ["--baseline_params", *bp]
     cmd += ["--arm", f"stabilize={params.get('stabilize', False)}", *args.arm_extra]
