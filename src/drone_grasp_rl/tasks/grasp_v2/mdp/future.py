@@ -16,8 +16,10 @@ With option (a) (``TcpIncrementActionCfg.stabilize``) the TCP does not move with
 measured rest frame (L1: full pose; L2: the level frame, the measurement then has no translation and no yaw). The
 TCP of now in the base frame then swings with the base over ``tau`` while the arm holds still, so ``relative_to=
 "held"`` puts the TCP of now into the rest frame and moves the base only: ``e(tau) = R(t + tau)^T (p_drone - p_tcp^S)``,
-``p_tcp^S = t(t) + R(t) p_tcp^B(t)``, what the base rotation leaves for the policy (hypothesis from the study session,
-2026-12-25: the default definition gives the actor a false swing as large as the base translation).
+``p_tcp^S = t(t) + R(t) p_tcp^B(t)``, what the base rotation leaves for the policy. Default since 2026-12-25 (user
+decision): the old ``"tcp_now"`` gives the actor a false swing as large as the base translation and forecast worse
+than no change (zero-action check, L1, tau 1 s: 90 mm against 55 mm for ``held`` and 60 mm for no change). Without
+option (a) both are the same. The critic's :func:`true_future` keeps the TCP of now.
 """
 
 from __future__ import annotations
@@ -205,7 +207,7 @@ class predicted_future(_SteppedTerm):
         action_name: str = "arm_action",
         motion_term: str = "base_motion",
         zero_part: str | None = None,
-        relative_to: str = "tcp_now",
+        relative_to: str = "held",
     ) -> torch.Tensor:
         n, dev = env.num_envs, env.device
         if not hasattr(env, "termination_manager"):  # shape probe while the managers are built
