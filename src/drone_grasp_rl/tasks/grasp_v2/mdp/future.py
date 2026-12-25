@@ -66,7 +66,8 @@ class predicted_future(_SteppedTerm):
     the rest pose, roll, pitch, yaw [rad]; 6 each, 6 x 6), and whether a drone position is held yet (1).
 
     Base channels per env as the base measurement gives them: L1 the motion-capture pose, L2 only roll and pitch of
-    the AHRS attitude (translation and yaw unknown: predicted as 0, so ``e(tau)`` then carries only the tilt). The
+    the AHRS attitude (translation and yaw unknown: predicted as 0, so ``e(tau)`` then carries only the tilt; with the
+    base measurement's ``l2_imu`` also heave and yaw from the IMU, surge and sway still 0). The
     model (``interval``, ``order``, ``window``) was chosen by ``scripts/bench_predictor.py``: AR(20) at 10 Hz on an
     8 s window predicts the drone point of the training motion 1 s ahead to 6.6 / 4.7 / 9.5 mm RMS at C1 / C2 / C3
     (holding the last value: 40 / 70 / 92 mm). ``clamp`` (from 2026-12-25, after ``v2_teacher_f`` started) keeps the
@@ -183,6 +184,10 @@ class predicted_future(_SteppedTerm):
             l2 = b.l2[ids]
             hist[l2, :3] = 0.0
             hist[l2, 5] = 0.0
+            if getattr(b, "l2_imu", False) and bool(l2.any()):  # heave and yaw as the IMU estimate had them
+                est = b.l2_history(ids[l2], length)
+                hist[l2, 2] = est[:, 0]
+                hist[l2, 5] = est[:, 1]
         rows = (ids[:, None] * 6 + torch.arange(6, device=self.device)).reshape(-1)
         self.ar.reset(rows, hist[:, :, :-1].reshape(k * 6, length - 1))
         self.fill_now[ids] = hist[:, :, -1]
@@ -227,7 +232,11 @@ class predicted_future(_SteppedTerm):
         rpy1 = math_utils.wrap_to_pi(torch.stack(math_utils.euler_xyz_from_quat(b.held[:, 3:7]), dim=-1))
         rpy2 = math_utils.wrap_to_pi(torch.stack(math_utils.euler_xyz_from_quat(b.q_ahrs), dim=-1))
         ch1 = torch.cat([b.held[:, :3], rpy1], dim=-1)
-        ch2 = torch.cat([torch.zeros(n, 3, device=dev), rpy2[:, :2], torch.zeros(n, 1, device=dev)], dim=-1)
+        if getattr(b, "l2_imu", False):  # heave and yaw from the IMU (base_measurement l2_imu)
+            z0 = torch.zeros(n, 2, device=dev)
+            ch2 = torch.cat([z0, b.l2_est[:, :1], rpy2[:, :2], b.l2_est[:, 1:]], dim=-1)
+        else:
+            ch2 = torch.cat([torch.zeros(n, 3, device=dev), rpy2[:, :2], torch.zeros(n, 1, device=dev)], dim=-1)
         ch = torch.where(b.l2[:, None], ch2, ch1)
         ch = torch.where(first[:, None], self.fill_now, ch)
         self.ar.push(ch.reshape(-1))

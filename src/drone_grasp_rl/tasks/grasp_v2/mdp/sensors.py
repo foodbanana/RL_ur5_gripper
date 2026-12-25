@@ -37,7 +37,7 @@ import torch
 import isaaclab.utils.math as math_utils
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 
-from drone_grasp_rl.assets.base_imu import AhrsAttitudeNoise, GzImuNoise
+from drone_grasp_rl.assets.base_imu import IMU_NOISE_MODELS, AhrsAttitudeNoise, GzImuNoise
 from drone_grasp_rl.assets.cameras import D456
 from drone_grasp_rl.assets.drone_markers import MARKERS
 
@@ -367,6 +367,28 @@ def marker_stats(
     return out
 
 
+def imu_hp_kernels(dt: float, cutoff_hz: float, seconds: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """FIR taps (M,) of the L2 heave / yaw estimate (:class:`base_measurement` ``l2_imu``), newest sample first.
+
+    The estimate is a third-order high-pass ``H(s) = s^3 / (s + w)^3`` (``w = 2 pi cutoff_hz``) of the double integral
+    of the gravity-free vertical acceleration (heave) and of the integral of the yaw rate (yaw), as a ship's motion
+    reference unit (MRU) computes heave. On the true signal this is ``x - r * x`` with
+    ``r(t) = exp(-w t) (3 w - 3 w^2 t + w^3 t^2 / 2)`` (taps scaled to sum 1: a constant gives exactly 0); the sensor
+    errors pass through ``s / (s + w)^3`` (acceleration -> position, ``g2``) and ``s^2 / (s + w)^3`` (rate -> angle,
+    ``g1``). Constant biases give 0 once the filter has settled (a real unit runs continuously).
+    Returns r, g2, g1, each already multiplied by ``dt``.
+    """
+    w = 2.0 * math.pi * cutoff_hz
+    t = torch.arange(int(round(seconds / dt)), dtype=torch.float64) * dt
+    e = torch.exp(-w * t)
+    r = e * (3 * w - 3 * w**2 * t + 0.5 * w**3 * t**2) * dt
+    r[0] *= 0.5  # trapezoid
+    r = r / r.sum()
+    g2 = e * (t - 0.5 * w * t**2) * dt
+    g1 = e * (1.0 - 2.0 * w * t + 0.5 * w**2 * t**2) * dt
+    return r.float(), g2.float(), g1.float()
+
+
 class base_measurement(_SteppedTerm):
     """Base state as the actor gets it, (N, 14): gravity direction in the arm base frame (3), yaw from the rest
     pose (1), position from the rest pose in the rest frame (3), its velocity (3), angular velocity in the base frame
@@ -377,7 +399,15 @@ class base_measurement(_SteppedTerm):
     occlusions (``mocap_drop_prob``, ``mocap_drop_steps``) holding the last pose. The velocity is the difference of
     the measured positions, as a motion capture SDK gives it.
     L2 (IMU/AHRS): attitude from the AHRS model (turn-on bias, Gauss-Markov drift, white noise; ``ahrs_model``),
-    delay ``U(imu_delay)``; yaw, position and velocity are unknown (0).
+    delay ``U(imu_delay)``; yaw, position and velocity are unknown (0). With ``l2_imu`` (v2_plan "L2 베이스 추정",
+    2026-12-25) heave and yaw come from the IMU as a ship's motion reference unit gives them: a third-order high-pass
+    at ``imu_hp_hz`` of the integrated acceleration / yaw rate (:func:`imu_hp_kernels`), with the white noise of the
+    ``imu_model`` accelerometer and gyro (per policy-step sample) through the same integration; the heave velocity is
+    the difference of the estimate. Surge and sway stay unknown (0): a 0.05 deg tilt error already leaks 0.009 m/s^2
+    of gravity into them, more than the base's horizontal acceleration (offline bench: errors 3-30x their size). Bench
+    (C1 / C2 / C3 sines, 0.05 Hz): heave error 0.63 / 0.37 / 0.31 of the heave's RMS (0.8-1.1 cm), yaw 0.49 / 0.34 /
+    0.28 (0.2-0.3 deg). The filter history before the episode is the commanded past (warm start), as for the
+    predictor.
     Both: angular velocity from the IMU gyro (``imu_model``, turn-on bias per episode), delay ``U(imu_delay)``.
     The level is L2 with probability ``l2_prob`` (eval: 0 or 1).
     """
@@ -411,6 +441,21 @@ class base_measurement(_SteppedTerm):
         self.has_pose = torch.zeros(n, dtype=torch.bool, device=dev)
         self.prev_pos = torch.zeros(n, 3, device=dev)
         self.vel = torch.zeros(n, 3, device=dev)
+        # L2 heave / yaw from the IMU (l2_imu): true-channel and white-noise histories, newest last
+        self.l2_imu = bool(p["l2_imu"])
+        self.l2_est = torch.zeros(n, 2, device=dev)  # heave [m], yaw [rad] (the predictor reads it)
+        self.l2_vz = torch.zeros(n, device=dev)
+        if self.l2_imu:
+            r, g2, g1 = imu_hp_kernels(self.dt, p["imu_hp_hz"], p["imu_hp_seconds"])
+            spec = IMU_NOISE_MODELS[p["imu_model"]]
+            self.hp_m = r.numel()
+            self.hp_extra = int(round(p["imu_hp_history"] / self.dt))  # older estimates for the predictor's history
+            length = self.hp_m + self.hp_extra
+            self.hp_r = r.flip(0).to(dev)  # oldest first, as the buffers
+            self.hp_g = torch.stack([g2 * spec["accel"]["stddev"], g1 * spec["gyro"]["stddev"]]).flip(1).to(dev)
+            self.hp_x = torch.zeros(n, 2, length, device=dev)
+            self.hp_w = torch.zeros(n, 2, length, device=dev)
+            self.hp_need_fill = torch.ones(n, dtype=torch.bool, device=dev)
         self.reset()
 
     def reset(self, env_ids=None):
@@ -433,7 +478,35 @@ class base_measurement(_SteppedTerm):
         self.has_pose[ids] = False
         self.prev_pos[ids] = 0.0
         self.vel[ids] = 0.0
+        self.l2_est[ids] = 0.0
+        self.l2_vz[ids] = 0.0
+        if self.l2_imu:
+            self.hp_need_fill[ids] = True  # the episode's motion is drawn after the observation reset
         self._invalidate()
+
+    def _hp_fill(self, env: ManagerBasedEnv, ids: torch.Tensor, motion_term: str) -> None:
+        """Histories of the new episodes: the commanded heave and yaw of the past (warm start) or rest, new noise."""
+        k, length = ids.numel(), self.hp_x.shape[2]
+        x = torch.zeros(k, 2, length, device=self.device)
+        motion = env.action_manager._terms.get(motion_term)
+        if motion is not None and getattr(motion.cfg, "warm_start", False):
+            t = motion.time[ids][:, None] - self.imu_delay[ids][:, None] * self.dt
+            t = t - self.dt * torch.arange(length - 1, -1, -1, device=self.device)
+            past = motion.motion.past_pose(ids, t) * motion.amplitude_scale  # (k, 6, L)
+            x = past[:, [2, 5]]
+        self.hp_x[ids] = x
+        self.hp_w[ids] = torch.randn(k, 2, length, device=self.device)
+
+    def l2_history(self, ids: torch.Tensor, length: int) -> torch.Tensor:
+        """L2 heave and yaw estimates (k, 2, length) of the last ``length`` steps, oldest first (the predictor's
+        history at an episode start); ``length`` up to ``imu_hp_history`` / dt + 1."""
+        assert self.l2_imu and length <= self.hp_extra + 1, length
+        x, w = self.hp_x[ids], self.hp_w[ids]
+        x = x[:, :, -(self.hp_m + length - 1) :]
+        w = w[:, :, -(self.hp_m + length - 1) :]
+        r = self.hp_r.expand(2, 1, -1)
+        est = x[:, :, self.hp_m - 1 :] - torch.nn.functional.conv1d(x, r, groups=2)
+        return est + torch.nn.functional.conv1d(w, self.hp_g[:, None], groups=2)
 
     @staticmethod
     def _gravity(q: torch.Tensor) -> torch.Tensor:
@@ -454,6 +527,11 @@ class base_measurement(_SteppedTerm):
         ahrs_model: str = "ahrs",
         imu_model: str = "gazebo",
         action_name: str = "arm_action",
+        l2_imu: bool = False,
+        imu_hp_hz: float = 0.05,
+        imu_hp_seconds: float = 32.0,
+        imu_hp_history: float = 9.0,
+        motion_term: str = "base_motion",
     ) -> torch.Tensor:
         if not self._fresh(env):
             return self.out
@@ -492,15 +570,38 @@ class base_measurement(_SteppedTerm):
         self.q_ahrs = q_ahrs
         gyro = self.gyro(torch.cat([y[:, 7:10], torch.zeros(n, 3, device=dev)], dim=-1), self.dt)[:, :3]
 
+        zeros3 = torch.zeros(n, 3, device=dev)
+        l2_yaw = torch.zeros(n, 1, device=dev)
+        l2_pos, l2_vel = zeros3, zeros3
+        if self.l2_imu:
+            fill = self.hp_need_fill & first
+            if bool(fill.any()):
+                self._hp_fill(env, fill.nonzero()[:, 0], motion_term)
+                self.hp_need_fill &= ~fill
+            yaw_now = math_utils.wrap_to_pi(math_utils.euler_xyz_from_quat(q_imu)[2])
+            x_now = torch.stack([y[:, 2], yaw_now], dim=-1)
+            # the first step's sample is already the history's newest (filled up to now)
+            self.hp_x = torch.where(
+                first[:, None, None], self.hp_x, torch.cat([self.hp_x[:, :, 1:], x_now[..., None]], 2)
+            )
+            w_now = torch.randn(n, 2, 1, device=dev)
+            self.hp_w = torch.where(first[:, None, None], self.hp_w, torch.cat([self.hp_w[:, :, 1:], w_now], 2))
+            xs, ws = self.hp_x[:, :, -self.hp_m :], self.hp_w[:, :, -self.hp_m :]
+            est = xs[:, :, -1] - (xs * self.hp_r).sum(-1) + (ws * self.hp_g).sum(-1)
+            self.l2_vz = torch.where(first, 0.0, (est[:, 0] - self.l2_est[:, 0]) / self.dt)
+            self.l2_est = est
+            l2_yaw = est[:, 1:2]
+            l2_pos = torch.cat([torch.zeros(n, 2, device=dev), est[:, :1]], dim=-1)
+            l2_vel = torch.cat([torch.zeros(n, 2, device=dev), self.l2_vz[:, None]], dim=-1)
+
         l2 = self.l2[:, None]
         grav = torch.where(l2, self._gravity(q_ahrs), self._gravity(l1_q))
-        zeros3 = torch.zeros(n, 3, device=dev)
         self.out = torch.cat(
             [
                 grav,
-                torch.where(l2, 0.0, l1_yaw[:, None]),
-                torch.where(l2, zeros3, self.held[:, :3]),
-                torch.where(l2, zeros3, self.vel),
+                torch.where(l2, l2_yaw, l1_yaw[:, None]),
+                torch.where(l2, l2_pos, self.held[:, :3]),
+                torch.where(l2, l2_vel, self.vel),
                 gyro,
                 self.l2.float()[:, None],
             ],
