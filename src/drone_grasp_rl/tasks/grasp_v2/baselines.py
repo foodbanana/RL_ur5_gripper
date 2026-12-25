@@ -508,4 +508,23 @@ TUNED_MPC_GRASP = dict(
 """(3+) values chosen by ``scripts/tune_baselines.py`` on ``-Stab-Yaw`` (trial 4 of 41, 41.8 % over the 13 training
 cells at 64 per cell, seed 1; option (a) off)."""
 
+TUNED_MPC_GRASP_A9 = dict(
+    below=0.108642,
+    r_xy=0.00837394,
+    r_z=0.0425034,
+    rise_time=0.578901,
+    r_c=0.0117028,
+    k_steps=5,
+    v_max=0.0999302,
+    horizon=0.743162,
+    w_u=0.00630194,
+    w_du=0.0878958,
+    window_weight=29.1033,
+    window=0.290636,
+    w_v=0.143099,
+    t_star_max=0.389706,
+)
+"""(3+) values chosen by ``scripts/tune_baselines.py --arm_extra joint_acc_limit=9.0`` (joint limits 1.5 rad/s, 9
+rad/s^2; same budget; option (a) on). Confirm (seed 2, full grid, 256 per cell): 40.5 % over the seen cells."""
+
 BASELINES = {b.name: b for b in (PidBaseline, MpcBaseline, GraspMpcBaseline, GraspMpcExplore, GraspMpcQ)}

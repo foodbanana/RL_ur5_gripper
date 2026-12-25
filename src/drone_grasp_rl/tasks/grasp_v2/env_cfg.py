@@ -939,13 +939,15 @@ RESIDUAL_MAX = 0.03
 """(3R): largest shift of the inner MPC's target per axis [m]."""
 
 
-def use_residual_mpc(cfg: GraspV2EnvCfg):
+def use_residual_mpc(cfg: GraspV2EnvCfg, mpc_params: dict | None = None, stabilize: bool = False):
     """(3R) Residual MPC on the task it is given (``mdp/residual_mpc.py``): the tuned (3+) plans the arm, the policy
-    learns a residual on its target and the close command. Option (a) off, as chosen for (3+) by the tuning."""
+    learns a residual on its target and the close command. Default: the 1.5/6 tuning (``TUNED_MPC_GRASP``, option
+    (a) off, as the tuning chose)."""
     from .baselines import TUNED_MPC_GRASP
 
-    arm = mdp.residual_from(cfg.actions.arm_action, residual_max=RESIDUAL_MAX, mpc_params=dict(TUNED_MPC_GRASP))
-    arm.stabilize = False
+    params = dict(TUNED_MPC_GRASP if mpc_params is None else mpc_params)
+    arm = mdp.residual_from(cfg.actions.arm_action, residual_max=RESIDUAL_MAX, mpc_params=params)
+    arm.stabilize = stabilize
     cfg.actions.arm_action = arm
     cfg.observations.policy.mpc_increment = ObsTerm(func=mdp.mpc_increment)
 
@@ -957,6 +959,19 @@ class GraspV2YawResidualMpcEnvCfg(GraspV2StabYawEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         use_residual_mpc(self)
+
+
+@configclass
+class GraspV2YawResidualMpcA9EnvCfg(GraspV2StabYawEnvCfg):
+    """(3R) at the joint limits 1.5 rad/s / 9 rad/s^2 (user decision 2026-12-25) with the inner (3+) of that tuning
+    (``TUNED_MPC_GRASP_A9``, option (a) on, as the tuning chose): the same MPC as the (3+) row at 1.5/9."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        from .baselines import TUNED_MPC_GRASP_A9
+
+        self.actions.arm_action.joint_acc_limit = 9.0
+        use_residual_mpc(self, mpc_params=TUNED_MPC_GRASP_A9, stabilize=True)
 
 
 def use_start_region_v2(cfg: GraspV2EnvCfg):

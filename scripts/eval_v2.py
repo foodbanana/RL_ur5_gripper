@@ -151,6 +151,22 @@ parser.add_argument(
 )
 parser.add_argument("--ref_cell", default="mid:0.5", help="sweep reference cell amplitude:freq (default mid:0.5)")
 parser.add_argument(
+    "--tilt_limit_deg",
+    type=float,
+    default=15.0,
+    help="held drone world tilt limit X (user, 2026-12-25): also report success with the tilt <= X throughout the hold",
+)
+parser.add_argument(
+    "--hold_time",
+    type=float,
+    default=None,
+    help="evaluation-only longer hold T_hold [s] (trained: 1 s); the episode is extended by the extra time. After "
+    "--hold_policy_s of the hold the arm gets zero increments and the close command (a rest-frame hold, standing in "
+    "for a post-grasp hold mode). Reports the share still held at --hold_marks",
+)
+parser.add_argument("--hold_policy_s", type=float, default=1.0)
+parser.add_argument("--hold_marks", type=float, nargs="*", default=[1.0, 3.0, 5.0])
+parser.add_argument(
     "--track",
     action="store_true",
     help="layer-1 tracking test on the grid: the gripper never closes, drone drift off, no ending but the time limit; "
@@ -396,6 +412,8 @@ def main():
         env_cfg.observations.policy.base.params["l2_prob"] = {"mixed": 0.5, "L1": 0.0, "L2": 1.0}[args_cli.level]
     if args_cli.ramp_start:
         env_cfg.actions.base_motion.warm_start = False
+    if args_cli.hold_time is not None:
+        env_cfg.episode_length_s += max(0.0, args_cli.hold_time - 1.0)
     if args_cli.gripped_push_end:
         from isaaclab.managers import TerminationTermCfg as DoneTerm
 
@@ -450,6 +468,8 @@ def main():
         name = f"{name}_gpend"
     if args_cli.start_region != "task":
         name = f"{name}_start{args_cli.start_region}"
+    if args_cli.hold_time is not None:
+        name = f"{name}_hold{args_cli.hold_time:g}s"
     if args_cli.drone_yaw is not None:
         name = f"{name}_yaw{args_cli.drone_yaw:g}"
     if args_cli.grid == "train":
@@ -552,10 +572,15 @@ def main():
             key: torch.zeros(n, device=dev)
             for key in ("success", "close_error", "close_end_error", "contact_speed", "slip", "t_close", "closed")
             + ("tilt_w", "tilt_d", "hold_world_max", "hold_world_med", "hold_pivot_max", "hold_pivot_med")
+            + ("hold_rel_max", "hold_rel_med", "hold_s")
         }
         end_term = torch.full((n,), -1, dtype=torch.long, device=dev)
         fail_reason = torch.zeros(n, dtype=torch.long, device=dev)
-        held_tilt = mdp.HeldTilt(u)
+        held_tilt = mdp.HeldTilt(u, max_steps=max(200, int(((args_cli.hold_time or 1.0) + 1.0) / u.step_dt)))
+        if args_cli.hold_time is not None:  # every env's T_hold (the curriculum sets it per played level)
+            cm = u.curriculum_manager
+            cm._term_cfgs[cm.active_terms.index("level")].func._hold.fill_(args_cli.hold_time)
+            judge.hold_time_env.fill_(args_cli.hold_time)
         gp_flag = torch.zeros(n, dtype=torch.bool, device=dev)  # gp_log: the gripped push condition was met
         heave = torch.zeros(n, device=dev)  # peak commanded heave per env (shows the cell motion took effect)
         arm = u.action_manager.get_term("arm_action")
@@ -606,6 +631,12 @@ def main():
                     cf.update()
                     f_pre = cf(aim_of().expand(n, 3) if aim_of is not None else None)
                 act = policy(obs)
+                if args_cli.hold_time is not None:  # past the trained hold: rest-frame hold, gripper closed
+                    late = (judge.phase == mdp.HOLDING) & (held_tilt.k.float() * u.step_dt >= args_cli.hold_policy_s)
+                    if bool(late.any()):
+                        act = act.clone()
+                        act[late, :3] = 0.0
+                        act[late, 3] = -2.0
                 if args_cli.track:
                     act = act.clone()
                     act[:, 3] = 1.0  # gripper stays open
@@ -667,8 +698,9 @@ def main():
                     rec["tilt_w"][ids] = judge.last_tilt_close[ids, 0]
                     rec["tilt_d"][ids] = judge.last_tilt_close[ids, 1]
                     ht = held_tilt.pop(ids)
-                    for key in ("world_max", "world_med", "pivot_max", "pivot_med"):
+                    for key in ("world_max", "world_med", "pivot_max", "pivot_med", "rel_max", "rel_med"):
                         rec[f"hold_{key}"][ids] = ht[key]
+                    rec["hold_s"][ids] = ht["steps"].float() * u.step_dt
                     fail_reason[ids] = judge.last_fail_reason[ids]
                     for t_i, t in enumerate(names):
                         hit = tm.get_term(t)[ids].bool() & (end_term[ids] < 0)
@@ -718,6 +750,8 @@ def main():
         head = ("cell", "z cm", "succ %", "95% CI", "e_c mm", "v_c cm/s", "t_cl s", "tilt w/d deg")
         print("{:12s} {:>5s} {:>7s} {:>13s} {:>7s} {:>8s} {:>6s} {:>12s}  ends".format(*head))
         rate = {}
+        rate_tilt = {}
+        tilt_lim = math.radians(args_cli.tilt_limit_deg)
         for c, (a, f) in enumerate(cells):
             sl = slice(c * k, (c + 1) * k)
             fin = done[sl]
@@ -756,6 +790,11 @@ def main():
                 "held_world_med_deg": math.degrees(median(rec["hold_world_med"][sl][fin][succ])),
                 "held_pivot_max_deg": math.degrees(median(rec["hold_pivot_max"][sl][fin][succ])),
                 "held_pivot_med_deg": math.degrees(median(rec["hold_pivot_med"][sl][fin][succ])),
+                "held_rel_max_deg": math.degrees(median(rec["hold_rel_max"][sl][fin][succ])),
+                "held_rel_med_deg": math.degrees(median(rec["hold_rel_med"][sl][fin][succ])),
+                # success with the held drone's world tilt <= X over the whole hold (the user's limit, not a judge
+                # condition)
+                "success_tilt_rate": float((succ & (rec["hold_world_max"][sl][fin] <= tilt_lim)).sum()) / max(nf, 1),
                 "peak_heave_cm": float(heave[sl].max()) * 100,
                 "ends": ends,
                 # at the close command (episodes that closed): true yaw error, base heave phase spread
@@ -774,11 +813,16 @@ def main():
                     f"{v:.4f}" for v in (tq_over_rated[sl].sum(0) / tq_steps[sl].sum().clamp(min=1.0)).tolist()
                 ),
             }
+            if args_cli.hold_time is not None:  # share of the episodes held for at least each mark
+                hs = rec["hold_s"][sl][fin]
+                for mk in args_cli.hold_marks:
+                    row[f"held_{mk:g}s"] = float((hs >= mk - 1.5 * u.step_dt).sum()) / max(nf, 1)
             if levels is not None:
                 row["sweep"] = args_cli.sweep
                 row["sweep_level"] = levels[c]
             rows.append(row)
             rate[c if levels is not None else (a, f)] = row["success_rate"]
+            rate_tilt[c if levels is not None else (a, f)] = row["success_tilt_rate"]
             label = "still" if a == "still" else f"{a} {f:.1f}Hz" + ("*" if f > TRAIN_MAX_HZ else "")
             if f < 0:
                 label = f"{a} replay"
@@ -797,6 +841,13 @@ def main():
                 ("still" if r["amplitude"] == "still" else f"{r['amplitude']} {r['freq_hz']:.1f}")
                 + f" tilt {r['held_world_max_deg']:.1f}/{r['held_world_med_deg']:.1f}"
                 f" pivot {r['held_pivot_max_deg']:.1f}/{r['held_pivot_med_deg']:.1f}"
+                f" rel {r['held_rel_max_deg']:.1f}/{r['held_rel_med_deg']:.1f}"
+                + f" succ_tilt<={args_cli.tilt_limit_deg:g} {r['success_tilt_rate'] * 100:.0f}%"
+                + (
+                    " held " + "/".join(f"{r[f'held_{mk:g}s'] * 100:.0f}" for mk in args_cli.hold_marks) + "%"
+                    if args_cli.hold_time is not None
+                    else ""
+                )
                 for r in rows
             )
         )
@@ -859,7 +910,16 @@ def main():
             / len(AMPS),
             "failure_ends": total_ends,
             "judge_failures_after_close": judge_fails,
+            "tilt_limit_deg": args_cli.tilt_limit_deg,
+            "success_tilt_seen": sum(rate_tilt[(a, f)] for a in AMPS for f in FREQS if f <= TRAIN_MAX_HZ)
+            / sum(1 for f in FREQS if f <= TRAIN_MAX_HZ)
+            / len(AMPS),
+            "hold_time": args_cli.hold_time,
         }
+        if args_cli.hold_time is not None:
+            seen_rows = [r for r in rows if r["amplitude"] != "still" and not r["unseen"]]
+            for mk in args_cli.hold_marks:
+                summary[f"held_{mk:g}s_seen"] = sum(r[f"held_{mk:g}s"] for r in seen_rows) / len(seen_rows)
         print(
             f"A80 {a80 * 100:.0f} % of 15 moving cells; f50 "
             + ", ".join(
@@ -870,6 +930,18 @@ def main():
             f"{summary['success_unseen'] * 100:.1f} %"
         )
         print(f"failure ends: {total_ends}; judge failures after the close: {judge_fails}")
+        print(
+            f"held tilt: success with world tilt <= {args_cli.tilt_limit_deg:g} deg over the hold, seen "
+            f"{summary['success_tilt_seen'] * 100:.1f} % (all successes {summary['success_seen'] * 100:.1f} %)"
+            + (
+                "; held at least "
+                + ", ".join(f"{mk:g} s {summary[f'held_{mk:g}s_seen'] * 100:.1f} %" for mk in args_cli.hold_marks)
+                + " (seen, after "
+                + f"{args_cli.hold_policy_s:g} s of the hold: zero increments, gripper closed)"
+                if args_cli.hold_time is not None
+                else ""
+            )
+        )
         if gp_log:
             gp = gp_flag & done
             gp_succ = int((gp & (rec["success"] > 0)).sum())

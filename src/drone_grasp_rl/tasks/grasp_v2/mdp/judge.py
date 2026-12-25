@@ -297,15 +297,26 @@ class HeldTilt:
     """Tilt of the held drone while the judge holds it (motors off), for the logs (no judge condition yet): (i) the
     drone's +z axis from the world vertical (is the held drone stable), (ii) the drone's rotation relative to the
     gripper since the confirmation (does it pivot in the grip; the slip check follows only the grasp point's position,
-    so a drone turning about it passes). Per env: max and median over the holding steps, read by :meth:`pop` when the
-    episode ends. Call :meth:`update` after every env step with that step's dones."""
+    so a drone turning about it passes), (iii) the angle between the drone's +z axis and the gripper axis that is
+    vertical at the arm's start pose (``rel``: also a grasp that was crooked from the confirmation on, which the pivot
+    misses; what the wrist camera and the marker would measure on the robot). Per env: max and median over the
+    holding steps (up to ``max_steps``; 200 = 6.7 s at 30 Hz), read by :meth:`pop` when the episode ends, and
+    :attr:`k` the holding steps so far. Call :meth:`update` after every env step with that step's dones."""
 
-    def __init__(self, env: ManagerBasedRLEnv, judge_term: str = "grasp_success", max_steps: int = 128):
+    def __init__(
+        self,
+        env: ManagerBasedRLEnv,
+        judge_term: str = "grasp_success",
+        max_steps: int = 200,
+        arm_term: str = "arm_action",
+    ):
         self.j = get_judge(env, judge_term)
         n, dev = env.num_envs, env.device
         self.max_steps = max_steps
+        self.arm = env.action_manager._terms.get(arm_term)
         self.buf_w = torch.full((n, max_steps), float("nan"), device=dev)
         self.buf_p = torch.full((n, max_steps), float("nan"), device=dev)
+        self.buf_r = torch.full((n, max_steps), float("nan"), device=dev)
         self.k = torch.zeros(n, dtype=torch.long, device=dev)
         self.q0 = torch.zeros(n, 4, device=dev)
         self.prev = torch.zeros(n, dtype=torch.bool, device=dev)
@@ -321,16 +332,23 @@ class HeldTilt:
         up = math_utils.quat_apply(qd, self._z.expand(qd.shape[0], 3))
         tilt = torch.acos(up[:, 2].clamp(-1.0, 1.0))
         pivot = 2.0 * torch.acos((q_rel * self.q0).sum(-1).abs().clamp(max=1.0))
+        if self.arm is not None and hasattr(self.arm, "rot_start"):
+            axis = self.arm.rot_start.transpose(1, 2)[:, :, 2]  # base vertical in the TCP frame at the start pose
+            rel = torch.acos((up * math_utils.quat_apply(qt, axis)).sum(-1).clamp(-1.0, 1.0))
+        else:
+            rel = torch.full_like(tilt, float("nan"))
         idx = self.k.clamp(max=self.max_steps - 1)
         self.buf_w[self._ar, idx] = torch.where(holding, tilt, self.buf_w[self._ar, idx])
         self.buf_p[self._ar, idx] = torch.where(holding, pivot, self.buf_p[self._ar, idx])
+        self.buf_r[self._ar, idx] = torch.where(holding, rel, self.buf_r[self._ar, idx])
         self.k += holding.long()
         self.prev = holding
 
     def pop(self, ids: torch.Tensor) -> dict[str, torch.Tensor]:
-        """Max and median [rad] of the world tilt and the pivot for envs ``ids`` (NaN if never held); clears them."""
-        out = {}
-        for key, buf in (("world", self.buf_w), ("pivot", self.buf_p)):
+        """Max and median [rad] of the world tilt, the pivot and the relative tilt for envs ``ids`` (NaN if never held),
+        and ``steps`` held; clears them."""
+        out = {"steps": self.k[ids].clone()}
+        for key, buf in (("world", self.buf_w), ("pivot", self.buf_p), ("rel", self.buf_r)):
             b = buf[ids]
             out[f"{key}_max"] = torch.where(b.isnan().all(dim=1), float("nan"), b.nan_to_num(-1.0).amax(dim=1))
             out[f"{key}_med"] = b.nanmedian(dim=1).values
