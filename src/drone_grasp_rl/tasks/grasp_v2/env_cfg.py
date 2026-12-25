@@ -825,6 +825,15 @@ class GraspV2StabYawStudentNoFutTeacherEnvCfg(GraspV2StabYawEnvCfg):
 
 
 @configclass
+class GraspV2StabYawStudentNoMarkerNoFutTeacherEnvCfg(GraspV2StabYawEnvCfg):
+    """Student without the marker estimate (option (c)) distilled from the teacher without the predictor slot."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_student(self, marker=False, teacher_future=False)
+
+
+@configclass
 class GraspV2StabYawStudentFutureNoFutTeacherEnvCfg(GraspV2StabYawEnvCfg):
     """Candidates 2 and 3 distilled from the teacher trained without the predictor slot; the student keeps its slot."""
 
