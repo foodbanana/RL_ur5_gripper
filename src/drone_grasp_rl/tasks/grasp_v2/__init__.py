@@ -239,3 +239,21 @@ gym.register(
         "rsl_rl_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnMRunnerCfg",
     },
 )
+
+# actor-input control pilots (v2_plan Step 1): real slot in the actor only, and shuffled / noise controls
+for _name, _cfg in (
+    ("NoFuture-Slot", "GraspV2StabYawNoFutureSlotEnvCfg"),
+    ("NoFuture-SlotShuffle", "GraspV2StabYawNoFutureSlotShuffleEnvCfg"),
+    ("NoFuture-SlotNoise", "GraspV2StabYawNoFutureSlotNoiseEnvCfg"),
+    ("NoFuture-BaseHistShuffle", "GraspV2StabYawNoFutureBaseHistShuffleEnvCfg"),
+    ("NoFuture-BaseHistNoise", "GraspV2StabYawNoFutureBaseHistNoiseEnvCfg"),
+):
+    gym.register(
+        id=f"DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-{_name}",
+        entry_point="isaaclab.envs:ManagerBasedRLEnv",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": f"{__name__}.env_cfg:{_cfg}",
+            "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:TeacherPPORunnerCfg",
+        },
+    )

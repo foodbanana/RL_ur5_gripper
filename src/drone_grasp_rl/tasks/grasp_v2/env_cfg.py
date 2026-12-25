@@ -41,6 +41,7 @@ from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import ContactSensorCfg
 from isaaclab.utils import configclass
+from isaaclab.utils.modifiers import ModifierCfg
 from isaaclab.visualizers import VisualizerCfg
 
 from isaaclab_tasks.utils import preset
@@ -531,6 +532,36 @@ class GraspV2StabYawNoFutureEnvCfg(GraspV2StabYawEnvCfg):
 
 
 @configclass
+class GraspV2StabYawNoFutureSlotEnvCfg(GraspV2StabYawNoFutureEnvCfg):
+    """Actor-input control pilots (study_v2_reading proposal 2026-12-25): the no-future teacher plus the predictor
+    slot (held, 85) in the actor only, the critic as in the no-future teacher. ``CONTROL``: None (the real slot),
+    ``"shuffle"`` (another env's slot, :class:`mdp.shuffle_envs`) or ``"noise"`` (:func:`mdp.gaussian_like`)."""
+
+    CONTROL: str | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.policy.future = ObsTerm(func=mdp.predicted_future, modifiers=_control_modifiers(self.CONTROL))
+
+
+@configclass
+class GraspV2StabYawNoFutureSlotShuffleEnvCfg(GraspV2StabYawNoFutureSlotEnvCfg):
+    CONTROL: str | None = "shuffle"
+
+
+@configclass
+class GraspV2StabYawNoFutureSlotNoiseEnvCfg(GraspV2StabYawNoFutureSlotEnvCfg):
+    CONTROL: str | None = "noise"
+
+
+def _control_modifiers(control: str | None):
+    if control is None:
+        return None
+    func = {"shuffle": mdp.shuffle_envs, "noise": mdp.gaussian_like}[control]
+    return [ModifierCfg(func=func)]
+
+
+@configclass
 class GraspV2StabYawOracleEnvCfg(GraspV2StabYawNoFutureEnvCfg):
     """Future oracle L0 (design input level, analysis only: an upper bound on what the future is worth, never a
     student's teacher, never deployed). The teacher without the predictor slot plus the true future in the actor:
@@ -556,6 +587,24 @@ class GraspV2StabYawNoFutureBaseHistEnvCfg(GraspV2StabYawNoFutureEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.observations.policy.base_hist = ObsTerm(func=mdp.base_history, params={"seconds": 2.0, "stride": 3})
+
+
+@configclass
+class GraspV2StabYawNoFutureBaseHistShuffleEnvCfg(GraspV2StabYawNoFutureBaseHistEnvCfg):
+    """Control: another env's base history (2 s, 280), see :class:`GraspV2StabYawNoFutureSlotEnvCfg`."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.policy.base_hist.modifiers = _control_modifiers("shuffle")
+
+
+@configclass
+class GraspV2StabYawNoFutureBaseHistNoiseEnvCfg(GraspV2StabYawNoFutureBaseHistEnvCfg):
+    """Control: Gaussian noise of the base history's size (280)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.policy.base_hist.modifiers = _control_modifiers("noise")
 
 
 def use_policy_rate(cfg: GraspV2EnvCfg, policy_hz: float = 25.0, physics_hz: float = 125.0):
