@@ -11,6 +11,13 @@ the two give the drone grasp point in the predicted base frame, ``p^B(t + tau) =
 tau))``. The actor gets ``e(tau) = p^B(t + tau) - p_tcp^B(t)``: where the grasp point will be relative to the TCP of
 now. Because the base keeps being measured, ``e(0)`` follows the base motion while the marker is lost, which the
 held relative estimate of ``drone_estimate`` cannot.
+
+With option (a) (``TcpIncrementActionCfg.stabilize``) the TCP does not move with the base: its target is held in the
+measured rest frame (L1: full pose; L2: the level frame, the measurement then has no translation and no yaw). The
+TCP of now in the base frame then swings with the base over ``tau`` while the arm holds still, so ``relative_to=
+"held"`` puts the TCP of now into the rest frame and moves the base only: ``e(tau) = R(t + tau)^T (p_drone - p_tcp^S)``,
+``p_tcp^S = t(t) + R(t) p_tcp^B(t)``, what the base rotation leaves for the policy (hypothesis from the study session,
+2026-12-25: the default definition gives the actor a false swing as large as the base translation).
 """
 
 from __future__ import annotations
@@ -198,6 +205,7 @@ class predicted_future(_SteppedTerm):
         action_name: str = "arm_action",
         motion_term: str = "base_motion",
         zero_part: str | None = None,
+        relative_to: str = "tcp_now",
     ) -> torch.Tensor:
         n, dev = env.num_envs, env.device
         if not hasattr(env, "termination_manager"):  # shape probe while the managers are built
@@ -263,9 +271,17 @@ class predicted_future(_SteppedTerm):
         if self.iv is not None:
             self._seq_hist = (self._seq_hist + [seq])[-4:]
         pose = self._forecast(seq, self.taus, base_lag, n)  # (N, J, 6)
-        rel = self.drone_r[:, None] - pose[..., :3]
-        p_b = (_rot(pose[..., 3:]).transpose(-1, -2) @ rel[..., None])[..., 0]
-        e = torch.where(self.has_drone[:, None, None], p_b - tcp[:, None], 0.0)
+        if relative_to == "held" and arm.cfg.stabilize:
+            now = pose[:, 0]  # the forecast at tau 0 (+ base_lag): the base pose of now
+            tcp_s = now[:, :3] + (_rot(now[:, 3:]) @ tcp[..., None])[..., 0]
+            rel = (self.drone_r - tcp_s)[:, None].expand(-1, pose.shape[1], -1)
+            e = (_rot(pose[..., 3:]).transpose(-1, -2) @ rel[..., None])[..., 0]
+        else:
+            assert relative_to in ("tcp_now", "held"), relative_to
+            rel = self.drone_r[:, None] - pose[..., :3]
+            p_b = (_rot(pose[..., 3:]).transpose(-1, -2) @ rel[..., None])[..., 0]
+            e = p_b - tcp[:, None]
+        e = torch.where(self.has_drone[:, None, None], e, 0.0)
         base_f = self._forecast(seq, self.base_taus, base_lag, n)
         if zero_part in ("e", "all"):  # experiment: which part of the slot the teacher uses (same size, no information)
             e = torch.zeros_like(e)
