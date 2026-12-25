@@ -9,8 +9,10 @@ Each argument is ``label=folder`` (an ``outputs/eval/<name>`` folder with ``cell
 the label). Columns: success on the still cell, the mean over the seen moving cells, over the slow cells (0.2 and
 0.5 Hz, which the arm can follow at every amplitude), over the fast seen cells (1.0 and 1.5 Hz), and over the unseen
 2 Hz cells; e_close [cm]: the distance when the closing ends (``close_end_error_mm``, median per cell) averaged over
-the seven cells the arm can follow (0.2 and 0.5 Hz at every amplitude, small 1.0 Hz; failed closings in the other cells
-end 0.2-0.3 m away and would swamp it); then per amplitude the 0.2 / 0.5 / 1.0 / 1.5 / 2.0 Hz rates, and the three most
+the cells the arm can follow (``--joint_acc``: at 9 rad/s^2, the main setting, the nine cells 0.2 and 0.5 Hz at every
+amplitude, small 1.0 and 1.5 Hz, mid 1.0 Hz; at 6 rad/s^2 the seven without small 1.5 and mid 1.0 Hz; from the hold map
+of ``scripts/hold_feasibility.py``, at least 50 % of the time within 12 mm; failed closings in the other cells end
+0.2-0.3 m away and would swamp it); then per amplitude the 0.2 / 0.5 / 1.0 / 1.5 / 2.0 Hz rates, and the three most
 frequent failure ends.
 ``--markdown`` prints a Markdown table (for the plan and the paper notes). No simulator.
 
@@ -27,10 +29,15 @@ import os
 parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 parser.add_argument("runs", nargs="+", help="label=folder or folder (glob allowed in the folder)")
 parser.add_argument("--markdown", action="store_true")
+parser.add_argument(
+    "--joint_acc", type=float, default=9.0, choices=(6.0, 9.0), help="joint acceleration limit [rad/s^2] of the runs"
+)
 args = parser.parse_args()
 
 SLOW, FAST, UNSEEN = (0.2, 0.5), (1.0, 1.5), (2.0,)
 FOLLOWABLE = {("small", 0.2), ("small", 0.5), ("small", 1.0), ("mid", 0.2), ("mid", 0.5), ("big", 0.2), ("big", 0.5)}
+if args.joint_acc == 9.0:
+    FOLLOWABLE |= {("small", 1.5), ("mid", 1.0)}
 
 
 def load(folder: str) -> list[dict]:
