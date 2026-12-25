@@ -6,7 +6,8 @@ TCP height z in {-15, -5, 5} mm relative to the waist middle, all inside the ran
 on (aim offsets up to 8 mm horizontally, -20..10 mm vertically). Fixed quality q^S: the success rate of the scripted
 waist grasps on a still base (``scripts/grasp_candidates.py``, ``spry_waist_v1``, 32 trials per point, drone yaw 0),
 averaged over +x and -x because the marker gives the drone yaw only modulo 180 deg. Current quality q^D = Q(features
-with the candidate's offset), ``quality.py`` (v1: AUC 0.72 on held-out seeds).
+with the candidate's offset), ``quality.py`` (v2: close moments recorded with option (a) and the held-TCP e(tau)
+of the predictor slot, AUC 0.72 on held-out seeds; v1 was recorded without option (a)).
 
 Token per candidate (7): its error e_i = e^B + offset_i in the arm base frame (the offset turned by the estimated
 drone yaw), q^S_i, q^D_i, and its place on the waist (x_i, z_i) [m]. Everything is read from the teacher's
@@ -28,7 +29,7 @@ M_QUALITY_S = [0.895, 0.94, 0.895, 0.97, 1.0, 0.97, 0.89, 0.94, 0.89]
 """q^S per candidate (spry_waist_v1 at y 0, yaw 0; mean of +x and -x): z -15: 0.88/0.94/0.91, z -5: 0.97/1.00/0.97,
 z 5: 0.84/0.94/0.94 for x -8/0/8 mm."""
 M_TOKEN_FEATURES = 7
-Q_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "grasp_quality_v1.pt")
+Q_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "grasp_quality_v2.pt")
 
 
 class candidate_tokens(_SteppedTerm):

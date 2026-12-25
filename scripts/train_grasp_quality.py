@@ -13,8 +13,12 @@ the predicted distance when the fingers arrive), the calibration in ten bins, an
 
 Usage:
 
-    uv run --no-sync python scripts/train_grasp_quality.py --data outputs/grasp_quality/v1 \
-        --out src/drone_grasp_rl/tasks/grasp_v2/data/grasp_quality_v1.pt
+    uv run --no-sync python scripts/train_grasp_quality.py --data outputs/grasp_quality/v2 \
+        --out src/drone_grasp_rl/tasks/grasp_v2/data/grasp_quality_v2.pt
+
+v2 data (2026-12-25): ``eval_v2 --controller mpc_grasp_explore --task DroneGraspRl-V2-Grasp-RB10-Stab-Yaw --grid train
+--envs_per_cell 192 --seed 101..112 --record_close outputs/grasp_quality/v2/s<seed>.npz`` (option (a) on, as the
+students run; v1 had ``--arm stabilize=False``).
 """
 
 import argparse
@@ -25,6 +29,7 @@ import os
 import numpy as np
 import torch
 
+import drone_grasp_rl.tasks.grasp_v2.mdp  # noqa: F401  (first: mdp -> memory -> quality, else a circular import)
 from drone_grasp_rl.tasks.grasp_v2.quality import FEATURE_NAMES, N_FEATURES, QualityNet
 
 parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
