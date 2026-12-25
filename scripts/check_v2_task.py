@@ -5,7 +5,8 @@ curriculum term stays on, fixed at C0 (platform still, hover without drift); che
 
 1. kin      the IK's URDF kinematics matches the simulated arm: TCP from FK of the measured joints vs the gripper
             body + TCP offset in ``link0`` (< 1 mm, < 0.1 deg)
-2. hold     zero actions, platform still, 2 s: TCP drift < 1 mm, arm drive torque below 95 % of the official maximum
+2. hold     zero actions, platform still, 2 s: TCP drift < 1 mm (L2 envs stabilized with the IMU heave / yaw
+            estimates: < 10 mm, the estimates' noise), arm drive torque below 95 % of the official maximum
 3. step     full-scale TCP increments along +-x, +-y, +-z (0.5 s each, then 0.5 s zero): the TCP follows the target
             (largest lag < 3 cm, settles < 2 mm), joint speed within the filter limit, arm drive torque below 95 % of
             the maximum
@@ -23,7 +24,8 @@ curriculum term stays on, fixed at C0 (platform still, hover without drift); che
             samples), drone estimate error against the true ``e^B`` (< 2 cm RMS, mostly delay x rate), valid samples
             (> 70 % of the samples in view: random misses on top), RMS error of the gravity direction (L1 < 0.6 deg:
             calibration offset, delay and occlusion holds; L2 < 1.0 deg), L1 position error (< 1 cm RMS), L2 yaw /
-            position / velocity exactly 0, all finite
+            position / velocity exactly 0 (with ``l2_imu``: surge / sway and their rates 0, the heave and yaw
+            estimates scored as INFO numbers), all finite
 
 Usage (from the repository root):
 
@@ -146,9 +148,22 @@ def main():
         for _ in range(60):
             act()
             tr = torch.maximum(tr, torque_ratio())
-        drift = float((arm.tcp_pose_b()[0] - p0).norm(dim=-1).max())
+        drift_e = (arm.tcp_pose_b()[0] - p0).norm(dim=-1)
+        # L2 envs whose stabilization uses the IMU heave / yaw estimates wander with the estimates' noise on a still
+        # platform (bound 10 mm); every other env must hold within 1 mm
+        bm = env.observation_manager._group_obs_term_cfgs["policy"]
+        bm = bm[env.observation_manager.active_terms["policy"].index("base")].func
+        imu_l2 = bm.l2 & bool(getattr(bm, "l2_imu", False) and arm.cfg.stabilize and arm.cfg.stabilize_l2_imu)
+        drift = float(drift_e[~imu_l2].max()) if bool((~imu_l2).any()) else 0.0
+        drift2 = float(drift_e[imu_l2].max()) if bool(imu_l2.any()) else 0.0
         results.append(
-            ("hold", drift < 1e-3 and bool((tr < 0.95).all()), f"drift {drift * 1000:.3f} mm, torque/max {fmt_tr(tr)}")
+            (
+                "hold",
+                drift < 1e-3 and drift2 < 1e-2 and bool((tr < 0.95).all()),
+                f"drift {drift * 1000:.3f} mm"
+                + (f", L2 with the IMU estimates {drift2 * 1000:.1f} mm" if bool(imu_l2.any()) else "")
+                + f", torque/max {fmt_tr(tr)}",
+            )
         )
 
         # 3. step
@@ -359,6 +374,10 @@ def main():
         down = torch.tensor([0.0, 0.0, -1.0], device=dev).expand(n, 3)
         err_e, err_g1, err_g2, err_p1, valid, ages, seen = [], [], [], [], [], [], []
         finite, l2_zero = True, True
+        # with l2_imu the L2 heave and yaw are IMU estimates (scored, INFO); surge, sway and their rates stay 0
+        l2_imu = bool(getattr(base_m, "l2_imu", False))
+        unknown = [3, 4, 5, 6, 7, 8, 9] if not l2_imu else [4, 5, 7, 8]
+        err_hz, err_yaw = [], []
         for k in range(150):
             track(lambda: grasp_b() + below)
             if k < 30:
@@ -379,7 +398,12 @@ def main():
             err_g2.append(ang[l2])
             p_true = math_utils.quat_apply_inverse(base_m.q_rest, bpos - base_m.p_rest)
             err_p1.append((b_out[:, 4:7] - p_true).norm(dim=-1)[~l2])
-            l2_zero &= bool((b_out[l2, 3:10] == 0).all())
+            l2_zero &= bool((b_out[l2][:, unknown] == 0).all())
+            if l2_imu:
+                q_rel = math_utils.quat_mul(math_utils.quat_inv(base_m.q_rest), bq)
+                yaw_true = math_utils.wrap_to_pi(math_utils.euler_xyz_from_quat(q_rel)[2])
+                err_hz.append((b_out[:, 6] - p_true[:, 2])[l2])
+                err_yaw.append(math_utils.wrap_to_pi(b_out[:, 3] - yaw_true)[l2])
 
         def rms(xs):
             x = torch.cat(xs)
@@ -404,7 +428,13 @@ def main():
                 f"estimate error {e_rms * 1000:.1f} mm RMS, mean age "
                 f"{float(torch.stack(ages).mean()) * 1000:.0f} ms; gravity direction error RMS L1 {g1:.2f} deg, "
                 f"L2 {g2:.2f} deg; L1 position error {p_rms * 1000:.1f} mm RMS; L2 unknowns zero {l2_zero}, "
-                f"finite {finite}",
+                f"finite {finite}"
+                + (
+                    f"; L2 IMU heave error {rms(err_hz) * 1000:.1f} mm RMS, "
+                    f"yaw {math.degrees(rms(err_yaw)):.2f} deg RMS"
+                    if l2_imu
+                    else ""
+                ),
             )
         )
 
@@ -445,7 +475,10 @@ def main():
         # without the drone's hover drift (the base part: PASS / FAIL), pass 2 with the C2 drift (INFO: the held
         # drone point does not follow the drone's own drift while the marker is lost)
         if "future" in names:
-            fut_m = om._group_obs_term_cfgs["policy"][names.index("future")].func
+            fut_cfg = om._group_obs_term_cfgs["policy"][names.index("future")]
+            fut_m = fut_cfg.func
+            # score against the true future in the slot's own definition (the critic's term keeps "tcp_now")
+            fut_rel = fut_cfg.params.get("relative_to", "held")
             hover = env.action_manager.get_term("drone_hover")
             cm = env.curriculum_manager
             cm._term_cfgs[cm.active_terms.index("level")].params["fixed_level"] = 2
@@ -469,7 +502,7 @@ def main():
                     fo = fut_m.out
                     finite &= bool(torch.isfinite(fo).all())
                     e_p = fo[:, :48].view(n, 16, 3)
-                    e_t = mdp.true_future(env)[:, :48].view(n, 16, 3)
+                    e_t = mdp.true_future(env, relative_to=fut_rel)[:, :48].view(n, 16, 3)
                     e_h = drone_m.out[:, :3]
                     l2 = base_m.l2
                     where = "grasp" if at_grasp else "below"
@@ -490,7 +523,8 @@ def main():
                         )
                         parts.append(f"{where} {lvl} {cells}")
                 msg = (
-                    f"C2 {'with' if drift else 'without'} drone drift ({int(alive.sum())}/{n} envs without a reset, "
+                    f"C2 {'with' if drift else 'without'} drone drift, e(tau) relative to {fut_rel} "
+                    f"({int(alive.sum())}/{n} envs without a reset, "
                     f"ends {dict(ended) or 'none'}), e(tau) error RMS [mm] predicted / held e^B: "
                 )
                 if drift:

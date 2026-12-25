@@ -73,7 +73,11 @@ class TcpIncrementAction(ActionTerm):
     moving with the base; the goal's change goes to the ramp as velocity feedforward. Base pose: the true pose,
     ``stabilize_delay`` old (mocap / AHRS latency). Per env, as the base measurement's input level
     (``stabilize_mode_term``): L1 (motion capture) uses the full pose, L2 (IMU / AHRS) only the tilt (roll, pitch from
-    gravity), so heave, sway, surge and yaw still carry the TCP. Without that term every env is L1.
+    gravity), so heave, sway, surge and yaw still carry the TCP. When that term also estimates heave and yaw from the
+    IMU (its ``l2_imu``) and ``stabilize_l2_imu`` is on, L2 uses those estimates as well (the heave extrapolated with
+    the estimate's rate over the physics steps since the policy step), so only surge, sway and the estimates' errors
+    carry the TCP; such envs anchor the held target at their first policy step, when the estimate of the new episode
+    exists. Without that term every env is L1.
 
     Yaw rule layer (``yaw_follow``): the TCP target turns about the vertical (base z, or the rest frame's with
     ``stabilize``) by ``yaw_cmd`` from its reset orientation, which follows the drone yaw of the drone estimate modulo
@@ -138,8 +142,10 @@ class TcpIncrementAction(ActionTerm):
             rest = torch.cat([pos, q], dim=-1)
             self._pose_buf = rest[:, None].repeat(1, self._delay_steps + 1, 1)
             self.pos_target_s = torch.zeros(n, 3, device=dev)
-            self.rot_target_s = torch.eye(3, device=dev).repeat(n, 1, 1)
             self._l2_term = None
+            self.rot_target_s = torch.eye(3, device=dev).repeat(n, 1, 1)
+            self._since_policy = 0.0  # [s] since the last policy step (extrapolates the L2 IMU heave)
+            self._anchor = torch.zeros(n, dtype=torch.bool, device=dev)  # reset since the last policy step
 
     def _per_joint(self, value) -> torch.Tensor:
         if isinstance(value, (int, float)):
@@ -209,6 +215,12 @@ class TcpIncrementAction(ActionTerm):
             self._l2_term = om._group_obs_term_cfgs["policy"][names.index(name)].func if name in names else False
         return self._l2_term.l2 if self._l2_term is not False else None
 
+    def _l2_imu_term(self):
+        """The base measurement term when its L2 heave / yaw estimates feed the stabilization, else None."""
+        if not self.cfg.stabilize_l2_imu or self._l2_flags() is None:
+            return None
+        return self._l2_term if getattr(self._l2_term, "l2_imu", False) else None
+
     def _base_in_rest(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Delayed measured base pose in the rest frame: translation (N, 3) and rotation (N, 3, 3); L2 envs keep only
         the tilt."""
@@ -218,10 +230,28 @@ class TcpIncrementAction(ActionTerm):
         l2 = self._l2_flags()
         if l2 is not None:
             roll, pitch, _ = math_utils.euler_xyz_from_quat(q_rel)
-            q_tilt = math_utils.quat_from_euler_xyz(roll, pitch, torch.zeros_like(roll))
+            yaw2, t2 = torch.zeros_like(roll), torch.zeros_like(t)
+            imu = self._l2_imu_term()
+            if imu is not None:  # IMU heave (extrapolated to this physics step) and yaw
+                yaw2 = imu.l2_est[:, 1]
+                t2[:, 2] = imu.l2_est[:, 0] + imu.l2_vz * self._since_policy
+            q_tilt = math_utils.quat_from_euler_xyz(roll, pitch, yaw2)
             q_rel = torch.where(l2[:, None], q_tilt, q_rel)
-            t = torch.where(l2[:, None], 0.0, t)
+            t = torch.where(l2[:, None], t2, t)
         return t, math_utils.matrix_from_quat(q_rel)
+
+    def _reanchor(self) -> None:
+        """Envs reset since the last policy step whose L2 stabilization uses the IMU estimates: re-anchor the held
+        target at the TCP target with the new episode's first estimate (at the reset it did not exist yet, so the
+        target would jump by the estimate). No physics step lies between the reset and this policy step."""
+        imu, l2 = self._l2_imu_term(), self._l2_flags()
+        m = self._anchor & l2 if imu is not None else None
+        self._anchor[:] = False
+        if m is None or not bool(m.any()):
+            return
+        t, rot = self._base_in_rest()
+        self.pos_target_s = torch.where(m[:, None], (rot @ self.pos_target[..., None])[..., 0] + t, self.pos_target_s)
+        self.rot_target_s = torch.where(m[:, None, None], rot @ self.rot_target, self.rot_target_s)
 
     # -- yaw rule layer --
     def drone_yaw_estimate(self) -> torch.Tensor:
@@ -269,6 +299,9 @@ class TcpIncrementAction(ActionTerm):
         self._raw[:] = actions
         a = actions.clamp(-1.0, 1.0)
         self._processed[:] = a
+        if cfg.stabilize:
+            self._since_policy = 0.0
+            self._reanchor()
         if cfg.yaw_follow:
             self._follow_yaw()
         if cfg.stabilize:  # the held target as the base sees it now
@@ -337,6 +370,7 @@ class TcpIncrementAction(ActionTerm):
             )
             v_ff = (q - self.q_goal) / self._dt
             self.q_goal = q
+            self._since_policy += self._dt
         dq = self.q_goal - self.q_cmd
         v_des = dq / self._step_dt
         v_stop = torch.sqrt(2.0 * self._a_max * dq.abs())  # still able to stop at the goal
@@ -396,6 +430,7 @@ class TcpIncrementAction(ActionTerm):
             r_rel = math_utils.matrix_from_quat(q_rel)
             self.pos_target_s[ids] = (r_rel @ pos[..., None]).squeeze(-1) + t
             self.rot_target_s[ids] = r_rel @ rot
+            self._anchor[ids] = True  # L2 with the IMU estimates: anchored again at the first policy step
         self._raw[ids] = 0.0
         self._processed[ids] = 0.0
         self.cartesian_clip[ids] = 0.0
@@ -458,6 +493,9 @@ class TcpIncrementActionCfg(ActionTermCfg):
     """IK iterations per physics step, from the last goal."""
     stabilize_mode_term: str = "base"
     """Policy observation term with the per-env L1/L2 flag (``mdp.base_measurement``)."""
+    stabilize_l2_imu: bool = True
+    """At L2, also use the IMU heave and yaw estimates of ``stabilize_mode_term`` when that term makes them
+    (``l2_imu``); off: the tilt only, as without them (class docstring)."""
     stabilize_motion_term: str = "base_motion"
     """Base motion action term whose command gives the base pose at a warm-started reset."""
     yaw_follow: bool = False
