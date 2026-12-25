@@ -29,6 +29,7 @@ import isaaclab_tasks  # noqa: F401
 from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
 
 import drone_grasp_rl.tasks  # noqa: F401
+from drone_grasp_rl.assets.arms import RB10_1300E_RATED_TORQUE
 
 parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 parser.add_argument("--task", default="DroneGraspRl-V2-Grasp-RB10-Stab")
@@ -103,6 +104,13 @@ def main():
         dist = torch.zeros(steps, n, device=dev)
         held = None
         diag = {key: torch.zeros(steps, n, device=dev) for key in ("goal", "cmd_goal", "joint_cmd", "sat", "speed")}
+        nj = len(arm._joint_ids_t)
+        sat_j = torch.zeros(steps, n, nj, device=dev)
+        rated_j = torch.zeros(steps, n, nj, device=dev)
+        names = [u.scene["robot"].joint_names[i] for i in arm._joint_ids_t.tolist()]
+        rated = None
+        if all(nm in RB10_1300E_RATED_TORQUE for nm in names):
+            rated = torch.tensor([RB10_1300E_RATED_TORQUE[nm] for nm in names], device=dev)
         robot = u.scene["robot"]
         jid = arm._joint_ids_t
         q_goal0 = None
@@ -123,7 +131,11 @@ def main():
                     diag["goal"][s] = (arm.q_goal - q_goal0).abs().max(dim=-1).values
                     diag["cmd_goal"][s] = (arm.q_cmd - arm.q_goal).abs().max(dim=-1).values
                     diag["joint_cmd"][s] = (q - arm.q_cmd).abs().max(dim=-1).values
-                    diag["sat"][s] = (arm.drive_torque().abs() >= 0.99 * lim).any(dim=-1).float()
+                    tq = arm.drive_torque().abs()
+                    diag["sat"][s] = (tq >= 0.99 * lim).any(dim=-1).float()
+                    sat_j[s] = (tq >= 0.99 * lim).float()
+                    if rated is not None:
+                        rated_j[s] = (tq > rated).float()
                     diag["speed"][s] = arm.qd_cmd.abs().max(dim=-1).values
         d = dist[t0:]
         rows = []
@@ -160,6 +172,8 @@ def main():
                     "torque_at_limit": round(float(diag["sat"][t0:, sl].mean()), 3),
                     "cmd_speed_rms": round(rms("speed"), 3),
                     "cmd_speed_max": round(float(diag["speed"][t0:, sl].max()), 3),
+                    "torque_limit_share_j": [round(v, 4) for v in sat_j[t0:, sl].mean(dim=(0, 1)).tolist()],
+                    "torque_rated_share_j": [round(v, 4) for v in rated_j[t0:, sl].mean(dim=(0, 1)).tolist()],
                 }
                 print(f"  {rows[c]['cell']:14s} {rows[c]['diag']}")
         name = args_cli.name or f"hold_{args_cli.level}"
