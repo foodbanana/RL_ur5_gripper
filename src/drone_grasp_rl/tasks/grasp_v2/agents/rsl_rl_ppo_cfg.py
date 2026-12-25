@@ -44,6 +44,39 @@ class TeacherPPORunnerCfg(RslRlOnPolicyRunnerCfg):
 
 
 @configclass
+class TeacherHistCnnModelCfg(RslRlMLPModelCfg):
+    """Teacher actor with the design's default memory: ``drone_grasp_rl.rl.student_models.StudentModel`` without
+    attention blocks = [normalized ``policy`` ; 1D CNN summary (64) of ``teacher_history``] -> the teacher's MLP.
+    ``history_zero_init``: the summary's output layer starts at zero (the policy starts as the no-memory teacher)."""
+
+    class_name: str = "drone_grasp_rl.rl.student_models:StudentModel"
+    hidden_dims: list[int] = [256, 128, 64]
+    activation: str = "elu"
+    obs_normalization: bool = True
+    distribution_cfg: RslRlMLPModelCfg.DistributionCfg = RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.5)
+    query_groups: list[str] = ["policy"]
+    token_groups: dict = {}
+    attention_blocks: list[list[str]] = []
+    block_modes: list[str] = []
+    d_model: int = 64
+    num_heads: int = 8
+    history_group: str = "teacher_history"
+    history_dim: int = 64
+    gru_groups: list[str] = []
+    gru_hidden: int = 64
+    history_zero_init: bool = False
+
+
+@configclass
+class TeacherHistCnnPPORunnerCfg(TeacherPPORunnerCfg):
+    """The teacher with a 1D CNN history summary in the actor (task ``-Stab-Yaw-NoFuture-HistCnn``); the critic as
+    the teacher's (MLP on ``policy`` + ``critic``)."""
+
+    obs_groups = {"actor": ["policy", "teacher_history"], "critic": ["policy", "critic"]}
+    actor = TeacherHistCnnModelCfg()
+
+
+@configclass
 class TeacherPPO25HzRunnerCfg(TeacherPPORunnerCfg):
     """:class:`TeacherPPORunnerCfg` for the 25 Hz task: the discount keeps its horizon in seconds."""
 

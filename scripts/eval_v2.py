@@ -572,13 +572,13 @@ def main():
         # arm drive torque per joint over the episode (after each policy step's last physics step): share of steps
         # at the effort limit and above the rated torque (RB10-1300E values, matched by joint name)
         tq_lim = robot.data.joint_effort_limits.torch[:, arm._joint_ids_t]
-        names = [robot.joint_names[i] for i in arm._joint_ids_t.tolist()]
+        tq_names = [robot.joint_names[i] for i in arm._joint_ids_t.tolist()]
         tq_rated = None
-        if all(nm in RB10_1300E_RATED_TORQUE for nm in names):
-            tq_rated = torch.tensor([RB10_1300E_RATED_TORQUE[nm] for nm in names], device=dev)
+        if all(nm in RB10_1300E_RATED_TORQUE for nm in tq_names):
+            tq_rated = torch.tensor([RB10_1300E_RATED_TORQUE[nm] for nm in tq_names], device=dev)
         tq_steps = torch.zeros(n, device=dev)
-        tq_at_lim = torch.zeros(n, len(names), device=dev)
-        tq_over_rated = torch.zeros(n, len(names), device=dev)
+        tq_at_lim = torch.zeros(n, len(tq_names), device=dev)
+        tq_over_rated = torch.zeros(n, len(tq_names), device=dev)
         z_prev = base.command[:, 2].clone()
         w_z = m.w[:, 2, 0]
         a_z = m.a[:, 2, 0]
@@ -813,7 +813,7 @@ def main():
         tq_rated_all = (tq_over_rated.sum(0) / tq_steps.sum().clamp(min=1.0)).tolist()
         print(
             "arm torque per joint ("
-            + ", ".join(names)
+            + ", ".join(tq_names)
             + "), share of steps: at the effort limit "
             + " / ".join(f"{v * 100:.2f}" for v in tq_lim_all)
             + " %; above rated "
@@ -848,7 +848,7 @@ def main():
             "episodes_per_cell": k,
             "A80": a80,
             "f50_hz": f50s,
-            "torque_joints": names,
+            "torque_joints": tq_names,
             "torque_limit_share": tq_lim_all,
             "torque_rated_share": tq_rated_all if tq_rated is not None else None,
             "success_seen": sum(rate[(a, f)] for a in AMPS for f in FREQS if f <= TRAIN_MAX_HZ)

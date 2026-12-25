@@ -77,6 +77,7 @@ class StudentModel(TokenAttentionModel):
         block_modes: list[str] | None = None,
         gru_groups: list[str] | None = None,
         gru_hidden: int = 64,
+        history_zero_init: bool = False,
     ) -> None:
         self.history_group = history_group
         self.history_dim = history_dim if history_group else 0
@@ -109,6 +110,9 @@ class StudentModel(TokenAttentionModel):
             h = obs[history_group]
             assert h.dim() == 3, f"history group {history_group} must be (N, T, F), got {tuple(h.shape)}"
             self.history = _HistoryEncoder(h.shape[1], h.shape[2], history_dim)
+            if history_zero_init:  # the summary starts at zero (a new input that first changes nothing), then learns
+                nn.init.zeros_(self.history.out[0].weight)
+                nn.init.zeros_(self.history.out[0].bias)
         if self.gru_groups:
             self.gru_dims = [obs[g].shape[-1] for g in self.gru_groups]
             self.gru_normalizer = EmpiricalNormalization(sum(self.gru_dims))

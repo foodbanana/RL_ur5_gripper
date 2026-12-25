@@ -579,6 +579,18 @@ class GraspV2StabYawOracleEnvCfg(GraspV2StabYawNoFutureEnvCfg):
 
 
 @configclass
+class GraspV2StabYawNoFutureHistCnnEnvCfg(GraspV2StabYawNoFutureEnvCfg):
+    """Teacher memory as the design's default (v2 design tex: "teacher 이력 창, 1D CNN 기본"): the no-future teacher
+    plus the ``teacher_history`` group (the students' 0.5 s history of the marker estimate, base measurement, TCP, its
+    target and the actions, (N, 15, 37)), summarized by the 1D CNN of the students (agent
+    ``TeacherHistCnnPPORunnerCfg``) instead of stacked raw into the MLP."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.teacher_history = _history_group(self)
+
+
+@configclass
 class GraspV2StabYawNoFutureBaseHistEnvCfg(GraspV2StabYawNoFutureEnvCfg):
     """The teacher without the predictor slot plus the past base measurements in the actor (user request
     2026-12-25: let the policy read the base motion's history itself instead of a forecast). Window by
@@ -658,6 +670,28 @@ HISTORY_S = 0.5
 """Teacher history window [s] (design: a fixed window of the recent arm, base and drone state with a validity
 channel; the drone estimate carries its valid flag and age)."""
 HISTORY_TERMS = ("drone", "tcp_pos", "tcp_target", "actions")
+
+
+def _history_group(cfg: GraspV2EnvCfg) -> ObsGroup:
+    """(N, k, 37) group: the last ``HISTORY_S`` of the marker estimate (with valid and age), the base measurement,
+    the TCP, its target, and the actions, oldest first (the history summary input of the students and of the teacher
+    with a 1D CNN summary)."""
+    k = max(1, round(HISTORY_S / (cfg.sim.dt * cfg.decimation)))
+    hist = {"history_length": k, "flatten_history_dim": False}
+
+    @configclass
+    class HistoryCfg(ObsGroup):
+        drone = ObsTerm(func=mdp.policy_term, params={"cls_name": "drone_estimate"}, **hist)
+        base = ObsTerm(func=mdp.policy_term, params={"cls_name": "base_measurement"}, **hist)
+        tcp_pos = ObsTerm(func=mdp.tcp_pos_b, **hist)
+        tcp_target = ObsTerm(func=mdp.tcp_target_b, **hist)
+        actions = ObsTerm(func=mdp.last_action, **hist)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    return HistoryCfg()
 
 
 def use_history(cfg: GraspV2EnvCfg, seconds: float = HISTORY_S):
@@ -829,25 +863,7 @@ def use_student(
     cfg.observations.student_image = ImageCfg()
 
     if history:
-        k = max(1, round(HISTORY_S / (cfg.sim.dt * cfg.decimation)))
-        hist = {"history_length": k, "flatten_history_dim": False}
-
-        @configclass
-        class HistoryCfg(ObsGroup):
-            """(N, k, 37): the last ``HISTORY_S`` of the marker estimate (with valid and age), the base measurement,
-            the TCP, its target, and the actions, oldest first (the student's history summary input)."""
-
-            drone = ObsTerm(func=mdp.policy_term, params={"cls_name": "drone_estimate"}, **hist)
-            base = ObsTerm(func=mdp.policy_term, params={"cls_name": "base_measurement"}, **hist)
-            tcp_pos = ObsTerm(func=mdp.tcp_pos_b, **hist)
-            tcp_target = ObsTerm(func=mdp.tcp_target_b, **hist)
-            actions = ObsTerm(func=mdp.last_action, **hist)
-
-            def __post_init__(self):
-                self.enable_corruption = False
-                self.concatenate_terms = True
-
-        cfg.observations.student_history = HistoryCfg()
+        cfg.observations.student_history = _history_group(cfg)
         if not marker:
             cfg.observations.student_history.drone = None
 
