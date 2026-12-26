@@ -15,6 +15,9 @@ the drone and the gripper stay as rendered, the rest of the scene is replaced, t
   optional 3 x 3 blur per episode; depth noise growing with z^2 and small holes per step; occasional occluding
   rectangles (RGB a random color, depth no return).
 
+``mode="blank"`` is an evaluation probe that removes the image (mid-gray RGB, no depth return), to measure how much
+a policy reads the image at all.
+
 In ``mode="train"`` an episode is augmented with probability ``p_aug`` (the rest stay clean); ``"heldout"`` always
 augments. All of it is torch on the simulation device, per env, no rendering change.
 """
@@ -144,13 +147,13 @@ class wrist_rgbd_aug(ManagerTermBase):
             "bank_size": 512,
         }
         p.update(cfg.params)
-        assert p["mode"] in ("off", "train", "heldout"), p["mode"]
+        assert p["mode"] in ("off", "train", "heldout", "blank"), p["mode"]
         self.p = p
         n, dev = env.num_envs, env.device
         self.n, self.dev = n, dev
         cam = env.scene[p["sensor_name"]]
         self.h, self.w = cam.cfg.height, cam.cfg.width
-        if p["mode"] == "off":
+        if p["mode"] in ("off", "blank"):
             return
         held = p["mode"] == "heldout"
         self.bank = make_backgrounds(p["bank_size"], self.h, self.w, dev, seed=1 if held else 0, disks=held)
@@ -167,7 +170,7 @@ class wrist_rgbd_aug(ManagerTermBase):
         self.reset()
 
     def reset(self, env_ids=None):
-        if self.p["mode"] == "off":
+        if self.p["mode"] in ("off", "blank"):
             return
         if env_ids is None or isinstance(env_ids, slice):
             ids = torch.arange(self.n, device=self.dev)[env_ids if isinstance(env_ids, slice) else slice(None)]
@@ -265,6 +268,10 @@ class wrist_rgbd_aug(ManagerTermBase):
     ) -> torch.Tensor:
         # the parameters are read once in __init__ (self.p); listed here for the observation manager's check
         p = self.p
+        if p["mode"] == "blank":  # evaluation probe: no image at all (mid-gray RGB, no depth return anywhere)
+            img = torch.zeros(self.n, 4, self.h, self.w, device=self.dev)
+            img[:, :3] = 0.5
+            return img
         out = env.scene[p["sensor_name"]].data.output
         rgb = _t(out["rgb"])[..., :3].float().permute(0, 3, 1, 2) / 255.0  # (N, 3, H, W)
         depth = _t(out["distance_to_image_plane"])[..., :1].float().permute(0, 3, 1, 2)  # (N, 1, H, W) [m]

@@ -22,7 +22,7 @@ from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--num_envs", type=int, default=6)
 parser.add_argument("--task", default="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-Student-NoFutTeacher")
-parser.add_argument("--mode", default="train", choices=["off", "train", "heldout"])
+parser.add_argument("--mode", default="train", choices=["off", "train", "heldout", "blank"])
 parser.add_argument("--steps", type=int, nargs="+", default=[2, 30])
 parser.add_argument("--out", default="outputs/check_image_aug.png")
 add_launcher_args(parser)
