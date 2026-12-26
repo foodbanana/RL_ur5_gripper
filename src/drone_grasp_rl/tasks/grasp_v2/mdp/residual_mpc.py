@@ -17,7 +17,7 @@ import torch
 
 from isaaclab.utils import configclass
 
-from .actions import TcpIncrementAction, TcpIncrementActionCfg
+from .actions import GripperCloseAction, GripperCloseActionCfg, TcpIncrementAction, TcpIncrementActionCfg
 
 
 class ResidualMpcAction(TcpIncrementAction):
@@ -32,6 +32,7 @@ class ResidualMpcAction(TcpIncrementAction):
         self._planner = None
         self.u_mpc = torch.zeros(self.num_envs, 3, device=self.device)
         self.residual = torch.zeros(self.num_envs, 3, device=self.device)
+        self.rule_close = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)  # the (3+) close rule now
 
     def _get_planner(self):
         if self._planner is None:
@@ -49,7 +50,9 @@ class ResidualMpcAction(TcpIncrementAction):
 
             if _sensor_term(self._env, "future").out is not None and _sensor_term(self._env, "drone").out is not None:
                 grip = self._env.action_manager.get_term(self.cfg.gripper_action)
-                u = self._get_planner().plan_increment(self.residual, grip.closing)
+                planner = self._get_planner()
+                u = planner.plan_increment(self.residual, grip.closing)
+                self.rule_close = planner.rule_close
         self.u_mpc = u
         super().process_actions(u / self.cfg.max_step)
         self._raw[:] = raw
@@ -62,6 +65,7 @@ class ResidualMpcAction(TcpIncrementAction):
             self._planner.reset(m)
             self.u_mpc[m] = 0.0
             self.residual[m] = 0.0
+            self.rule_close[m] = False
 
 
 @configclass
@@ -74,6 +78,42 @@ class ResidualMpcActionCfg(TcpIncrementActionCfg):
     mpc_params: dict = {}
     """``BaselineCfg`` values of the inner (3+) (the tuned ones, ``baselines.TUNED_MPC_GRASP``)."""
     gripper_action: str = "gripper_action"
+
+
+class ResidualGripperAction(GripperCloseAction):
+    """Close command of (3R) as a residual on the inner (3+)'s close rule: where the rule says close (planned from the
+    current target, :attr:`ResidualMpcAction.rule_close`, the arm term runs first), the policy's output is lowered by
+    ``close_prior`` before the threshold, so with the policy's initial output near 0 the residual starts at the full
+    (3+), close rule included; the policy can still close earlier (as the teacher, about 1 % per step at the start)
+    or hold the rule back (output above ``close_prior + close_threshold``)."""
+
+    cfg: ResidualGripperActionCfg
+
+    def process_actions(self, actions: torch.Tensor):
+        arm = self._env.action_manager.get_term(self.cfg.arm_action)
+        shift = torch.where(arm.rule_close, -self.cfg.close_prior, 0.0)
+        super().process_actions(actions + shift[:, None])
+        self._raw_actions[:] = actions
+
+
+@configclass
+class ResidualGripperActionCfg(GripperCloseActionCfg):
+    """Configuration of :class:`ResidualGripperAction`."""
+
+    class_type: type = ResidualGripperAction
+    close_prior: float = 2.5
+    """Shift of the policy's close output where the (3+) rule says close (2.5: the rule closes in 99.6 % of the cases
+    at the initial std 0.5 and threshold -1.16)."""
+    arm_action: str = "arm_action"
+
+
+def gripper_residual_from(grip: GripperCloseActionCfg, **kw) -> ResidualGripperActionCfg:
+    """A :class:`ResidualGripperActionCfg` with every field of ``grip`` (except the class) and the given extras."""
+    new = ResidualGripperActionCfg(**kw)
+    for f in fields(grip):
+        if f.name != "class_type":
+            setattr(new, f.name, getattr(grip, f.name))
+    return new
 
 
 def residual_from(arm: TcpIncrementActionCfg, **kw) -> ResidualMpcActionCfg:

@@ -470,21 +470,26 @@ class GraspMpcQ(GraspMpcBaseline):
 
 class ResidualPlanner(GraspMpcBaseline):
     """The (3+) inside (3R) (``mdp/residual_mpc.py``): plans to the grasp point plus the policy's residual; the
-    close state comes from the gripper (the policy closes), the MPC's own close rule is not used."""
+    close state comes from the gripper (the policy closes). The MPC's own close rule is evaluated each step
+    (:attr:`rule_close`); the first (3R) run ignored it, the ``-Rule`` task uses it as the close prior."""
 
     name = "mpc_grasp_residual"
 
     def __init__(self, env, cfg: BaselineCfg | None = None, **kw):
         super().__init__(env, cfg, **kw)
         self.res = torch.zeros(self.n, 3, device=self.dev)
+        self.rule_close = torch.zeros(self.n, dtype=torch.bool, device=self.dev)
 
     def _aim(self) -> torch.Tensor:
         return self._dz[None] + self.res
 
     def plan_increment(self, res: torch.Tensor, closing: torch.Tensor) -> torch.Tensor:
+        """The (3+) increment to the grasp point plus ``res``; also sets :attr:`rule_close`, what the (3+) close rule
+        would decide now (used as the prior of the close residual, ``mdp.ResidualGripperAction``)."""
         self.res = res
         self.close = closing.clone()
-        _, best, _, u = self._plan()
+        grid, best, worst, u = self._plan()
+        self.rule_close = self._close_now(grid, best, worst)
         u_best = u[best, torch.arange(self.n, device=self.dev)]
         return u_best[:, 0].clamp(-self.max_step, self.max_step)
 

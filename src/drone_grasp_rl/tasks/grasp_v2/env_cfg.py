@@ -974,6 +974,18 @@ class GraspV2YawResidualMpcA9EnvCfg(GraspV2StabYawEnvCfg):
         use_residual_mpc(self, mpc_params=TUNED_MPC_GRASP_A9, stabilize=True)
 
 
+@configclass
+class GraspV2YawResidualMpcA9RuleEnvCfg(GraspV2YawResidualMpcA9EnvCfg):
+    """(3R) at 1.5/9 with the close command as a residual on the inner (3+)'s close rule
+    (``mdp.ResidualGripperAction``): with a zero residual it is the (3+) row, close rule included. The first (3R) run
+    (``-ResidualMPC-A9``) learned the close from scratch and stayed below its own MPC (40.3 against about 47 % over
+    the seen cells, curriculum flat from iteration 600)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.actions.gripper_action = mdp.gripper_residual_from(self.actions.gripper_action)
+
+
 def use_start_region_v2(cfg: GraspV2EnvCfg):
     """Start the episodes in ``GRASP_REGION_V2`` from ``START_JOINT_POS_V2_DEG``, with the workspace box lower x at
     ``WORKSPACE_X_LOWER_V2`` (reach map). Not the default yet: the runs up to ``v2_teacher_e`` used ``GRASP_REGION``."""
