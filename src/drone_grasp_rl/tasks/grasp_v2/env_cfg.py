@@ -854,7 +854,9 @@ def use_student(
 
     @configclass
     class ImageCfg(ObsGroup):
-        image = ObsTerm(func=mdp.wrist_rgbd)
+        # mode "off" is mdp.wrist_rgbd exactly; "train" / "heldout" augment (mdp.image_aug), e.g. the hydra override
+        # env.observations.student_image.image.params.mode=train
+        image = ObsTerm(func=mdp.wrist_rgbd_aug, params={"mode": "off"})
 
         def __post_init__(self):
             self.enable_corruption = False
