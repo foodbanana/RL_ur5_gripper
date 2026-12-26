@@ -178,6 +178,7 @@ gym.register(
         "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
         "rsl_rl_attn_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnMRunnerCfg",
         "rsl_rl_frames_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentFrameAttnRunnerCfg",
+        "rsl_rl_cnn_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnGruRunnerCfg",
     },
 )
 
@@ -191,6 +192,7 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnRunnerCfg",
         "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
         "rsl_rl_frames_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentFrameAttnRunnerCfg",
+        "rsl_rl_cnn_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnGruRunnerCfg",
     },
 )
 
@@ -231,6 +233,7 @@ gym.register(
         "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
         "rsl_rl_attn_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnMRunnerCfg",
         "rsl_rl_frames_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentFrameAttnRunnerCfg",
+        "rsl_rl_cnn_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnGruRunnerCfg",
         "rsl_rl_ft_cfg_entry_point": f"{__name__}.agents.rsl_rl_finetune_cfg:FinetuneCnnRunnerCfg",
         "rsl_rl_ft_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_finetune_cfg:FinetuneAttnRunnerCfg",
         "rsl_rl_ft_attn_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_finetune_cfg:FinetuneAttnMRunnerCfg",
@@ -246,6 +249,7 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnRunnerCfg",
         "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
         "rsl_rl_frames_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentFrameAttnRunnerCfg",
+        "rsl_rl_cnn_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnGruRunnerCfg",
     },
 )
 

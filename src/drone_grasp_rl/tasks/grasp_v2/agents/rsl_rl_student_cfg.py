@@ -28,6 +28,8 @@ input, e(tau) for 16 times is the ``student_future`` group):
 
 - :class:`StudentFrameAttnRunnerCfg`, candidate 9 (DQ-Net style): per frame the pooled image vector plus a state
   token, self-attention over the last 8 frames, their mean (``rl.student_models.FrameAttentionModel``).
+- :class:`StudentCnnGruRunnerCfg`, candidate 7-R (DextrAH-G style): candidate 7's pooled image vector concatenated
+  with the query input, a GRU over that, the head on [query input, GRU state] (``rl.student_models.CnnGruModel``).
 
 +M (design candidate 10, 10-SQ): one more block where the query attends to the 9 grasp-candidate tokens
 (``student_memory``, ``mdp.memory``): :class:`StudentAttnMRunnerCfg` (1+M), :class:`StudentGruFutureMRunnerCfg`
@@ -217,6 +219,27 @@ class StudentFrameAttnRunnerCfg(StudentCnnRunnerCfg):
     steps as the 2-R GRU (:func:`_recurrent`)."""
 
     student = FrameModelCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        _recurrent(self)
+
+
+@configclass
+class CnnGruModelCfg(StudentModelCfg):
+    """``drone_grasp_rl.rl.student_models.CnnGruModel`` arguments."""
+
+    class_name: str = "drone_grasp_rl.rl.student_models:CnnGruModel"
+    block_modes: list[str] = ["pool"]
+    rnn_hidden: int = 64
+
+
+@configclass
+class StudentCnnGruRunnerCfg(StudentCnnRunnerCfg):
+    """Candidate 7-R: DextrAH-G-style CNN + GRU (candidate 7 with the GRU over [query input, image vector]); trained
+    through 8 steps as the 2-R GRU (:func:`_recurrent`)."""
+
+    student = CnnGruModelCfg()
 
     def __post_init__(self):
         super().__post_init__()

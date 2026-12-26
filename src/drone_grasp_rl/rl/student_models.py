@@ -12,6 +12,8 @@ with their encoders, one block per list of token groups, MLP head on [query inpu
 - ``gru_groups`` (candidate 2-R, Ma et al. 2022): a GRU runs over [query groups, history summary, these groups] at
   every step and its hidden state joins the query input instead of the raw groups. Distillation only for now (the
   RSL-RL distillation update steps through time without padded batches; PPO fine-tuning would need the unpadding).
+- :class:`FrameAttentionModel` (candidate 9, DQ-Net style) and :class:`CnnGruModel` (candidate 7-R, DextrAH-G style):
+  recurrent variants of candidate 7's pooled image block.
 """
 
 from __future__ import annotations
@@ -250,3 +252,38 @@ class FrameAttentionModel(StudentModel):
             else:
                 m = dones.bool().view(-1)
                 self.buf = torch.where(m[:, None, None], self.buf.detach(), self.buf)
+
+
+class CnnGruModel(StudentModel):
+    """Candidate 7-R (DextrAH-G style, Lum et al. 2024): candidate 7's pooled image vector is concatenated with the
+    query input (the ``student`` group and the history summary) and a GRU runs over that concatenation every step; the
+    head gets [query input, GRU state], so the image reaches the head only through the recurrence. The GRU width
+    defaults to the image vector's (64), so the head's input size is candidate 7's. Use with
+    ``attention_blocks=[["student_image"]]``, ``block_modes=["pool"]`` and no ``gru_groups``; trained through
+    ``gradient_length`` steps like 2-R."""
+
+    def __init__(self, *args, rnn_hidden: int = 64, **kwargs) -> None:
+        self.rnn_hidden = rnn_hidden  # read by _get_latent_dim inside the base constructor
+        super().__init__(*args, **kwargs)
+        assert self.block_modes == ["pool"] and not self.gru_groups, "CnnGruModel expects one pooled image block"
+        self.is_recurrent = True
+        self.image_rnn = RNN(self.obs_dim + self.history_dim + self.d_model, rnn_hidden, 1, "gru")
+
+    def _get_latent_dim(self) -> int:
+        return self.obs_dim + self.history_dim + self.rnn_hidden
+
+    def get_latent(
+        self, obs: TensorDict, masks: torch.Tensor | None = None, hidden_state: HiddenState = None
+    ) -> torch.Tensor:
+        lat = super().get_latent(obs, masks, hidden_state)  # [query input ; pooled image vector]
+        h = self.image_rnn(lat, None, hidden_state).squeeze(0)
+        return torch.cat([lat[:, : -self.d_model], h], dim=-1)
+
+    def reset(self, dones: torch.Tensor | None = None, hidden_state: HiddenState = None) -> None:
+        self.image_rnn.reset(dones, hidden_state)
+
+    def get_hidden_state(self) -> HiddenState:
+        return self.image_rnn.hidden_state  # type: ignore
+
+    def detach_hidden_state(self, dones: torch.Tensor | None = None) -> None:
+        self.image_rnn.detach_hidden_state(dones)
