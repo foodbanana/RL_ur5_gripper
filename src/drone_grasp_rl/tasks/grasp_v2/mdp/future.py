@@ -213,6 +213,7 @@ class predicted_future(_SteppedTerm):
         motion_term: str = "base_motion",
         zero_part: str | None = None,
         relative_to: str = "held",
+        drone_view: str = "teacher",
     ) -> torch.Tensor:
         n, dev = env.num_envs, env.device
         if not hasattr(env, "termination_manager"):  # shape probe while the managers are built
@@ -248,7 +249,9 @@ class predicted_future(_SteppedTerm):
         self.tcp_hist = torch.where(first[:, None, None], tcp[:, None].expand_as(self.tcp_hist), self.tcp_hist)
 
         # 3. fresh marker estimate -> drone point in the rest frame at its capture time
-        est = d.out
+        # the student's predictor (env_cfg.use_student without the teacher's slot) reads the student's view of the
+        # marker estimate, so student-only losses also hold the drone point of e(tau)
+        est = d.out_student if drone_view == "student" and getattr(d, "out_student", None) is not None else d.out
         valid = est[:, 9] > 0.5
         age = est[:, 10]
         kt = (age / self.dt).round().long().clamp(0, self.tcp_hist.shape[1] - 1)

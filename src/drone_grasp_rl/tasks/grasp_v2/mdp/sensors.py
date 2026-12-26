@@ -159,6 +159,14 @@ class drone_estimate(_SteppedTerm):
     r`` [m/s]; yaw noise ``U(yaw_noise)`` and offset ``N(0, yaw_offset)`` [rad]; random detection misses: start
     probability per step ``U(drop_prob)``, length ``drop_steps``.
 
+    Student-only losses (design risk "지름길 학습": with the marker estimate the student need not read the image;
+    countermeasure: drop the estimate for the student now and then during distillation): with ``student_drop_prob``
+    above zero, :attr:`out_student` adds losses of its own (start probability per step ``U(student_drop_prob)`` per
+    episode, length ``student_drop_steps``) on top of the teacher's, held the same way; the teacher's :attr:`out`, and
+    so its labels, are unchanged. The student-side inputs read :attr:`out_student` (``policy_term(view="student")``,
+    the M tokens, the student's predictor). With ``student_drop_prob`` zero (default) :attr:`out_student` is
+    :attr:`out` and no extra random numbers are drawn.
+
     During a loss all values hold the last estimate (design: the input keeps its last value): an MLP actor can
     extrapolate ``e^B + rate * age`` itself. Holding the drone point in the base frame and subtracting the current FK
     instead was tried: it removes the arm's own motion but adds the base-induced drone motion in the base frame
@@ -206,6 +214,12 @@ class drone_estimate(_SteppedTerm):
         self.drop_prob = torch.zeros(n, device=dev)
         self.held = torch.zeros(n, 11, device=dev)  # e^B, e^T, rate, yaw sin/cos
         self.age = torch.zeros(n, device=dev)
+        # student-only losses (out_student; off unless student_drop_prob > 0)
+        self.s_drops = Dropouts(n, dev)
+        self.s_drop_prob = torch.zeros(n, device=dev)
+        self.s_held = torch.zeros(n, 11, device=dev)
+        self.s_age = torch.zeros(n, device=dev)
+        self.out_student: torch.Tensor | None = None
         # evaluation-time forced marker loss: no estimate while start <= episode time < end [s] (never by default)
         self.forced_loss = torch.full((n, 2), math.inf, device=dev)
         self.reset()
@@ -226,6 +240,11 @@ class drone_estimate(_SteppedTerm):
         self.drops.reset(ids)
         self.held[ids] = 0.0
         self.age[ids] = 0.0
+        if p["student_drop_prob"][1] > 0.0:
+            self.s_drop_prob[ids] = _uniform(*p["student_drop_prob"], k, dev)
+            self.s_drops.reset(ids)
+            self.s_held[ids] = 0.0
+            self.s_age[ids] = 0.0
         self._invalidate()
 
     def marker_view(self) -> tuple[torch.Tensor, ...]:
@@ -292,6 +311,8 @@ class drone_estimate(_SteppedTerm):
         yaw_offset: float = math.radians(1.0),
         drop_prob: tuple[float, float] = (0.0, 0.01),
         drop_steps: tuple[int, int] = (1, 10),
+        student_drop_prob: tuple[float, float] = (0.0, 0.0),
+        student_drop_steps: tuple[int, int] = (10, 45),
         max_age: float = 1.0,
         zero_rate: bool = False,
         camera: str = "d456",
@@ -340,12 +361,26 @@ class drone_estimate(_SteppedTerm):
         self.held = torch.where(valid[:, None], meas, torch.where(first[:, None], torch.zeros_like(meas), self.held))
         self.age = torch.where(valid, self.delay * self.dt, torch.where(first, 0.0, self.age + self.dt))
         self.line.count.masked_fill_(first, 0)  # the reset step's sample may predate the reset
-        self.out = torch.cat([self.held, valid.float()[:, None], self.age.clamp(max=max_age)[:, None]], dim=-1)
-        # order: e^B, e^T, rate, valid, age, yaw sin/cos
-        self.out = torch.cat([self.out[:, :9], self.out[:, 11:13], self.out[:, 9:11]], dim=-1)
-        if zero_rate:  # teacher ablation 'drone velocity': the rate of e^B is not given
-            self.out[:, 6:9] = 0.0
+        self.out = self._assemble(self.held, valid, self.age, max_age, zero_rate)
+        if student_drop_prob[1] > 0.0:
+            s_valid = valid & self.s_drops.step(self.s_drop_prob, student_drop_steps)
+            self.s_held = torch.where(
+                s_valid[:, None], meas, torch.where(first[:, None], torch.zeros_like(meas), self.s_held)
+            )
+            self.s_age = torch.where(s_valid, self.delay * self.dt, torch.where(first, 0.0, self.s_age + self.dt))
+            self.out_student = self._assemble(self.s_held, s_valid, self.s_age, max_age, zero_rate)
+        else:
+            self.out_student = self.out
         return self.out
+
+    @staticmethod
+    def _assemble(held, valid, age, max_age, zero_rate) -> torch.Tensor:
+        """(N, 13) in the order e^B, e^T, rate, valid, age, yaw sin/cos."""
+        out = torch.cat([held, valid.float()[:, None], age.clamp(max=max_age)[:, None]], dim=-1)
+        out = torch.cat([out[:, :9], out[:, 11:13], out[:, 9:11]], dim=-1)
+        if zero_rate:  # teacher ablation 'drone velocity': the rate of e^B is not given
+            out[:, 6:9] = 0.0
+        return out
 
 
 def marker_stats(

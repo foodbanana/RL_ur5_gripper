@@ -800,6 +800,8 @@ def use_student(
 
     pred = cfg.observations.policy.future
     if not teacher_future:
+        # the predictor runs only for the student here: it reads the student's view of the marker estimate
+        pred.params = {**pred.params, "drone_view": "student"}
         # before the student groups: their terms read this instance (the only predicted_future, so the registered
         # one) when the manager infers their shapes, and the M tokens read its output (mdp.sensors._sensor_term)
         _drop_future(cfg)
@@ -842,7 +844,7 @@ def use_student(
                 name,
                 ObsTerm(
                     func=mdp.policy_term,
-                    params={"cls_name": term.func.__name__},
+                    params={"cls_name": term.func.__name__, "view": "student"},
                     history_length=term.history_length,
                     flatten_history_dim=term.flatten_history_dim,
                 ),
@@ -866,6 +868,7 @@ def use_student(
 
     if history:
         cfg.observations.student_history = _history_group(cfg)
+        cfg.observations.student_history.drone.params = {"cls_name": "drone_estimate", "view": "student"}
         if not marker:
             cfg.observations.student_history.drone = None
 

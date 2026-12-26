@@ -36,10 +36,14 @@ def wrist_rgbd(env, sensor_name: str = "wrist_cam", depth_max: float = STUDENT_D
     return torch.cat([rgb, depth], dim=-1).permute(0, 3, 1, 2).contiguous()
 
 
-def policy_term(env, cls_name: str, start: int = 0, stop: int | None = None) -> torch.Tensor:
+def policy_term(env, cls_name: str, start: int = 0, stop: int | None = None, view: str = "teacher") -> torch.Tensor:
     """The ``policy`` group's stateful term of class ``cls_name`` (marker estimate, base measurement, predictor) as
     the teacher gets it this step, columns ``start:stop``: same noise, delay, and loss realization, so the student
     sees exactly the measurements its labels were computed from (it reads the cache; the policy group is computed
-    first)."""
+    first). ``view="student"`` reads the term's ``out_student`` where it has one (the marker estimate with the
+    student-only losses, :class:`.sensors.drone_estimate`), else the same output."""
     term = env.stepped_terms[cls_name]
-    return term(env, **term.cfg.params)[:, start:stop]
+    out = term(env, **term.cfg.params)
+    if view == "student":
+        out = getattr(term, "out_student", None) if getattr(term, "out_student", None) is not None else out
+    return out[:, start:stop]

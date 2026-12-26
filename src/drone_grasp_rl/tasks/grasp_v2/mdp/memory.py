@@ -61,7 +61,8 @@ class candidate_tokens(_SteppedTerm):
         if self.features is None:
             self.features = CloseFeatures(env)
         self.features.update()
-        d = env.stepped_terms["drone_estimate"].out
+        est = env.stepped_terms["drone_estimate"]
+        d = est.out_student if getattr(est, "out_student", None) is not None else est.out  # the student's view
         psi = 0.5 * torch.atan2(d[:, 11], d[:, 12])  # drone yaw in the base frame, modulo 180 deg
         off = torch.stack(
             [
