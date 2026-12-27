@@ -185,7 +185,9 @@ class drone_estimate(_SteppedTerm):
     ``camera`` color image (intrinsics of ``assets/cameras.py``) with ``view_margin_px`` to spare, its depth along the
     optical axis is within ``view_depth`` [m] (near end: the closest distance of the D456 blur measurement, 0.084 m,
     where the 4 cm ArUco marker still had sharp edges; far end: a 3 cm square at 1.5 m is 8 px per edge), and it faces
-    the camera within ``view_max_angle`` [rad].
+    the camera within ``view_max_angle`` [rad]. ``view_occlude_dist`` [m] (evaluation probe, 0 = off) adds the gripper
+    hiding the marker at the end: from the first step the true TCP-to-grasp-point distance falls below it, the marker
+    is not seen until the episode ends (the closing and the hold included).
     :attr:`visible_share` is the share of envs that saw it on the last step (for logs and checks).
     """
 
@@ -228,6 +230,7 @@ class drone_estimate(_SteppedTerm):
         self.s_held = torch.zeros(n, 11, device=dev)
         self.s_age = torch.zeros(n, device=dev)
         self.s_black = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.occluded = torch.zeros(n, dtype=torch.bool, device=dev)  # view_occlude_dist probe, sticky per episode
         self.out_student: torch.Tensor | None = None
         # evaluation-time forced marker loss: no estimate while start <= episode time < end [s] (never by default)
         self.forced_loss = torch.full((n, 2), math.inf, device=dev)
@@ -249,6 +252,7 @@ class drone_estimate(_SteppedTerm):
         self.drops.reset(ids)
         self.held[ids] = 0.0
         self.age[ids] = 0.0
+        self.occluded[ids] = False
         if p["student_drop_prob"][1] > 0.0 or p["student_blackout_prob"] > 0.0:
             self.s_drop_prob[ids] = _uniform(*p["student_drop_prob"], k, dev)
             self.s_drops.reset(ids)
@@ -299,7 +303,11 @@ class drone_estimate(_SteppedTerm):
         cam_w = self._robot.data.body_link_pose_w.torch[:, self._cam, :3]
         los = math_utils.quat_apply_inverse(bq, self._drone.data.root_pos_w.torch - cam_w)
         tcp_qb = math_utils.quat_mul(math_utils.quat_conjugate(bq), tcp_q)
-        seen = self.marker_seen().float()[:, None]
+        seen = self.marker_seen()
+        if self.p["view_occlude_dist"] > 0.0:
+            self.occluded |= e_b.norm(dim=-1) < self.p["view_occlude_dist"]
+            seen = seen & ~self.occluded
+        seen = seen.float()[:, None]
         near = (e_b.norm(dim=-1, keepdim=True) < 0.10).float()
         self.stat_sums[0] += seen.shape[0]
         self.stat_sums[1] += seen.sum()
@@ -334,6 +342,7 @@ class drone_estimate(_SteppedTerm):
         view_depth: tuple[float, float] = (0.08, 1.5),
         view_max_angle: float = math.radians(70.0),
         view_margin_px: float = 2.0,
+        view_occlude_dist: float = 0.0,
         action_name: str = "arm_action",
         gripper_action: str = "gripper_action",
         judge_term: str = "grasp_success",
