@@ -16,7 +16,9 @@ the drone and the gripper stay as rendered, the rest of the scene is replaced, t
   rectangles (RGB a random color, depth no return).
 
 ``mode="blank"`` is an evaluation probe that removes the image (mid-gray RGB, no depth return), to measure how much
-a policy reads the image at all.
+a policy reads the image at all; ``blank_where="far"`` / ``"near"`` removes it only while the true TCP-to-grasp-point
+distance is above / within ``blank_dist`` (the ordinary phase / the end of the catch, where the camera shows little
+of the drone and the D456 gives no depth closer than its minimum range), else the clean image.
 
 In ``mode="train"`` an episode is augmented with probability ``p_aug`` (the rest stay clean); ``"heldout"`` always
 augments. All of it is torch on the simulation device, per env, no rendering change.
@@ -168,12 +170,15 @@ def drone_camera_target(
     robot_name: str = "robot",
     camera_body: str = "wrist_camera",
     drone_center: tuple[float, float, float] = (0.0, 0.0, 0.045),
-    depth_range: tuple[float, float] = (0.08, STUDENT_DEPTH_MAX),
+    depth_range: tuple[float, float] = (D456.depth.min_z, STUDENT_DEPTH_MAX),
 ) -> torch.Tensor:
     """Privileged target of the student's image auxiliary loss (group ``student_aux``, not a network input), (N, 4):
     the drone center in the camera's optical axes [m] (:func:`drone_in_camera`) and 1 where it projects into the image
     within ``depth_range`` (else 0: the loss skips it). The design's countermeasure to shortcut learning, after
-    DextrAH-G (the student also predicts the object position)."""
+    DextrAH-G (the student also predicts the object position). The range starts at the D456's minimum depth (0.29 m,
+    a TCP-to-grasp-point distance of about 15 cm): closer, at the end of the catch, the drone fills most of the image
+    and has no depth (teacher rollouts 12/27: 31 % of the image at 10-15 cm, 78 % at 0-3 cm), so the image is not
+    asked to locate it there (user 2026-12-27)."""
     n = env.num_envs
     if not hasattr(env, "termination_manager"):  # shape probe while the managers are built
         return torch.zeros(n, 4, device=env.device)
@@ -203,9 +208,12 @@ class wrist_rgbd_aug(ManagerTermBase):
             "keep_near": 0.2,
             "p_aug": 0.8,
             "bank_size": 512,
+            "blank_where": "all",
+            "blank_dist": 0.15,
         }
         p.update(cfg.params)
         assert p["mode"] in ("off", "train", "heldout", "blank"), p["mode"]
+        assert p["blank_where"] in ("all", "far", "near"), p["blank_where"]
         self.p = p
         n, dev = env.num_envs, env.device
         self.n, self.dev = n, dev
@@ -303,18 +311,32 @@ class wrist_rgbd_aug(ManagerTermBase):
         keep_near: float = 0.2,
         p_aug: float = 0.8,
         bank_size: int = 512,
+        blank_where: str = "all",
+        blank_dist: float = 0.15,
     ) -> torch.Tensor:
         # the parameters are read once in __init__ (self.p); listed here for the observation manager's check
         p = self.p
-        if p["mode"] == "blank":  # evaluation probe: no image at all (mid-gray RGB, no depth return anywhere)
+        if p["mode"] == "blank":  # evaluation probe: no image (mid-gray RGB, no depth return anywhere)
             img = torch.zeros(self.n, 4, self.h, self.w, device=self.dev)
             img[:, :3] = 0.5
-            return img
+            if p["blank_where"] == "all" or not hasattr(env, "termination_manager"):
+                return img
+            from .judge import get_judge
+
+            j = get_judge(env)
+            d = (j.grasp_point_w() - j.tcp_pose_w()[0]).norm(dim=-1)
+            sel = d > p["blank_dist"] if p["blank_where"] == "far" else d <= p["blank_dist"]
+            return torch.where(sel[:, None, None, None], img, self._clean(env))
+        return self._clean(env)
+
+    def _clean(self, env) -> torch.Tensor:
+        """The rendered image, augmented in modes train / heldout, encoded as :func:`student_obs.wrist_rgbd`."""
+        p = self.p
         out = env.scene[p["sensor_name"]].data.output
         rgb = _t(out["rgb"])[..., :3].float().permute(0, 3, 1, 2) / 255.0  # (N, 3, H, W)
         depth = _t(out["distance_to_image_plane"])[..., :1].float().permute(0, 3, 1, 2)  # (N, 1, H, W) [m]
         dmax = p["depth_max"]
-        if p["mode"] != "off" and bool(self.on.any()):
+        if p["mode"] in ("train", "heldout") and bool(self.on.any()):
             rgb, depth = self._augment(env, rgb, depth)
         valid = torch.isfinite(depth) & (depth >= D456.depth.min_z) & (depth <= dmax)
         depth = torch.where(valid, depth / dmax, torch.zeros_like(depth))
