@@ -168,7 +168,10 @@ class drone_estimate(_SteppedTerm):
     :attr:`out` and no extra random numbers are drawn. ``student_drop_min_dist`` [m] limits these losses to the
     ordinary phase (user 2026-12-27: at the end of the catch the camera shows little of the drone, so the image cannot
     stand in for the marker there): within that true TCP-to-grasp-point distance a student-only loss ends and the
-    student sees the teacher's estimate.
+    student sees the teacher's estimate. ``student_blackout_prob`` hides the estimate from the student for a whole
+    episode with that probability per episode (beyond ``student_drop_min_dist`` only, if set): the approach must then
+    come from the image (12/27: the per-step losses alone left the image unread); at 1.0 it is also the probe "no marker
+    beyond 15 cm" for a trained student.
 
     During a loss all values hold the last estimate (design: the input keeps its last value): an MLP actor can
     extrapolate ``e^B + rate * age`` itself. Holding the drone point in the base frame and subtracting the current FK
@@ -222,6 +225,7 @@ class drone_estimate(_SteppedTerm):
         self.s_drop_prob = torch.zeros(n, device=dev)
         self.s_held = torch.zeros(n, 11, device=dev)
         self.s_age = torch.zeros(n, device=dev)
+        self.s_black = torch.zeros(n, dtype=torch.bool, device=dev)
         self.out_student: torch.Tensor | None = None
         # evaluation-time forced marker loss: no estimate while start <= episode time < end [s] (never by default)
         self.forced_loss = torch.full((n, 2), math.inf, device=dev)
@@ -243,11 +247,13 @@ class drone_estimate(_SteppedTerm):
         self.drops.reset(ids)
         self.held[ids] = 0.0
         self.age[ids] = 0.0
-        if p["student_drop_prob"][1] > 0.0:
+        if p["student_drop_prob"][1] > 0.0 or p["student_blackout_prob"] > 0.0:
             self.s_drop_prob[ids] = _uniform(*p["student_drop_prob"], k, dev)
             self.s_drops.reset(ids)
             self.s_held[ids] = 0.0
             self.s_age[ids] = 0.0
+            if p["student_blackout_prob"] > 0.0:
+                self.s_black[ids] = torch.rand(k, device=dev) < p["student_blackout_prob"]
         self._invalidate()
 
     def marker_view(self) -> tuple[torch.Tensor, ...]:
@@ -317,6 +323,7 @@ class drone_estimate(_SteppedTerm):
         student_drop_prob: tuple[float, float] = (0.0, 0.0),
         student_drop_steps: tuple[int, int] = (10, 45),
         student_drop_min_dist: float = 0.0,
+        student_blackout_prob: float = 0.0,
         max_age: float = 1.0,
         zero_rate: bool = False,
         camera: str = "d456",
@@ -367,8 +374,8 @@ class drone_estimate(_SteppedTerm):
         self.age = torch.where(valid, self.delay * self.dt, torch.where(first, 0.0, self.age + self.dt))
         self.line.count.masked_fill_(first, 0)  # the reset step's sample may predate the reset
         self.out = self._assemble(self.held, valid, self.age, max_age, zero_rate)
-        if student_drop_prob[1] > 0.0:
-            s_ok = self.s_drops.step(self.s_drop_prob, student_drop_steps)
+        if student_drop_prob[1] > 0.0 or student_blackout_prob > 0.0:
+            s_ok = self.s_drops.step(self.s_drop_prob, student_drop_steps) & ~self.s_black
             if student_drop_min_dist > 0.0:  # only in the ordinary phase: near the drone the loss ends
                 near = truth[:, :3].norm(dim=-1) < student_drop_min_dist
                 self.s_drops.left.masked_fill_(near, 0)
