@@ -171,7 +171,9 @@ class drone_estimate(_SteppedTerm):
     student sees the teacher's estimate. ``student_blackout_prob`` hides the estimate from the student for a whole
     episode with that probability per episode (beyond ``student_drop_min_dist`` only, if set): the approach must then
     come from the image (12/27: the per-step losses alone left the image unread); at 1.0 it is also the probe "no marker
-    beyond 15 cm" for a trained student.
+    beyond 15 cm" for a trained student. ``student_blackout_where="near"`` hides it instead in the final approach:
+    within ``student_drop_min_dist`` before the close command of ``gripper_action`` (probe: can the student finish
+    on the held estimate or the image when the marker is gone at the end).
 
     During a loss all values hold the last estimate (design: the input keeps its last value): an MLP actor can
     extrapolate ``e^B + rate * age`` itself. Holding the drone point in the base frame and subtracting the current FK
@@ -324,6 +326,7 @@ class drone_estimate(_SteppedTerm):
         student_drop_steps: tuple[int, int] = (10, 45),
         student_drop_min_dist: float = 0.0,
         student_blackout_prob: float = 0.0,
+        student_blackout_where: str = "far",
         max_age: float = 1.0,
         zero_rate: bool = False,
         camera: str = "d456",
@@ -332,6 +335,7 @@ class drone_estimate(_SteppedTerm):
         view_max_angle: float = math.radians(70.0),
         view_margin_px: float = 2.0,
         action_name: str = "arm_action",
+        gripper_action: str = "gripper_action",
         judge_term: str = "grasp_success",
         camera_body: str = "wrist_camera",
         robot_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
@@ -375,11 +379,16 @@ class drone_estimate(_SteppedTerm):
         self.line.count.masked_fill_(first, 0)  # the reset step's sample may predate the reset
         self.out = self._assemble(self.held, valid, self.age, max_age, zero_rate)
         if student_drop_prob[1] > 0.0 or student_blackout_prob > 0.0:
-            s_ok = self.s_drops.step(self.s_drop_prob, student_drop_steps) & ~self.s_black
+            s_ok = self.s_drops.step(self.s_drop_prob, student_drop_steps)
+            near = truth[:, :3].norm(dim=-1) < student_drop_min_dist  # all False at 0
             if student_drop_min_dist > 0.0:  # only in the ordinary phase: near the drone the loss ends
-                near = truth[:, :3].norm(dim=-1) < student_drop_min_dist
                 self.s_drops.left.masked_fill_(near, 0)
                 s_ok = s_ok | near
+            if student_blackout_where == "near":  # the final approach: within the distance, before the close command
+                closing = env.action_manager.get_term(gripper_action).closing.bool()
+                s_ok = s_ok & ~(self.s_black & near & ~closing)
+            else:
+                s_ok = s_ok & ~(self.s_black & ~near)
             s_valid = valid & s_ok
             self.s_held = torch.where(
                 s_valid[:, None], meas, torch.where(first[:, None], torch.zeros_like(meas), self.s_held)
