@@ -82,6 +82,8 @@ class StudentModelCfg(RslRlMLPModelCfg):
     history_dim: int = 64
     gru_groups: list[str] = []
     gru_hidden: int = 64
+    aux_block: int | None = None
+    aux_dim: int = 3
 
 
 def _teacher() -> RslRlMLPModelCfg:
@@ -201,6 +203,44 @@ class StudentTrajAttnMRunnerCfg(StudentTrajAttnRunnerCfg):
     def __post_init__(self):
         super().__post_init__()
         _with_memory(self)
+
+
+@configclass
+class AuxDistillationAlgorithmCfg(RslRlDistillationAlgorithmCfg):
+    """:class:`drone_grasp_rl.rl.algorithms.AuxDistillation`: behavior cloning + the image auxiliary loss."""
+
+    class_name: str = "drone_grasp_rl.rl.algorithms:AuxDistillation"
+    aux_group: str = "student_aux"
+    aux_weight: float = 0.1
+    aux_scale: float = 0.1
+    aux_dim: int = 3
+
+
+def _with_image_aux(cfg: StudentCnnRunnerCfg, weight: float = 0.1) -> None:
+    """Image auxiliary loss (design countermeasure to shortcut learning; DextrAH-G predicts the object position with
+    weight 0.1): a decoder on the image block's tokens predicts the drone center in the camera frame (target group
+    ``student_aux``, scaled by 0.1 m, only where the drone is in the image). The other algorithm settings stay."""
+    a = cfg.algorithm
+    cfg.algorithm = AuxDistillationAlgorithmCfg(
+        num_learning_epochs=a.num_learning_epochs,
+        learning_rate=a.learning_rate,
+        gradient_length=a.gradient_length,
+        max_grad_norm=a.max_grad_norm,
+        optimizer=a.optimizer,
+        loss_type=a.loss_type,
+        aux_weight=weight,
+    )
+    cfg.student.aux_block = [b for b in cfg.student.attention_blocks].index(["student_image"])
+    cfg.student.aux_dim = 3
+
+
+@configclass
+class StudentGruFutureMAuxRunnerCfg(StudentGruFutureMRunnerCfg):
+    """Ours-C (2-R + M) with the image auxiliary loss (:func:`_with_image_aux`)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _with_image_aux(self)
 
 
 @configclass

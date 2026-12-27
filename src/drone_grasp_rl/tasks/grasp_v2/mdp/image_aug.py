@@ -126,6 +126,64 @@ def _uniform(lo, hi, shape, dev):
     return lo + (hi - lo) * torch.rand(shape, device=dev)
 
 
+def drone_in_camera(
+    env,
+    sensor_name: str = "wrist_cam",
+    drone_name: str = "drone",
+    robot_name: str = "robot",
+    camera_body: str = "wrist_camera",
+    drone_center: tuple[float, float, float] = (0.0, 0.0, 0.045),
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Drone bounding-sphere center in the camera's optical axes (x right, y down, z forward; (N, 3) [m]) and its
+    pixel (u, v), each (N,). The camera pose comes from the robot's ``camera_body`` plus the color optical offset
+    (as ``sensors.drone_estimate``): the tiled camera's own ``pos_w`` / ``quat_w_ros`` are not updated while the arm
+    moves (``update_latest_camera_pose`` off)."""
+    from isaaclab.utils import math as math_utils
+
+    from .sensors import WRIST_COLOR_OPTICAL_OFFSET
+
+    robot = env.scene[robot_name]
+    cache = env.__dict__.setdefault("_drone_in_camera", {})
+    if camera_body not in cache:
+        cache[camera_body] = robot.body_names.index(camera_body)
+    cam = _t(robot.data.body_link_pose_w)[:, cache[camera_body]]
+    cq = cam[:, 3:7]
+    optical = torch.tensor(WRIST_COLOR_OPTICAL_OFFSET, device=cq.device).expand(cq.shape[0], 3)
+    origin = cam[:, :3] + math_utils.quat_apply(cq, optical)
+    drone = env.scene[drone_name]
+    dq = _t(drone.data.root_quat_w)
+    center = torch.tensor(drone_center, device=dq.device).expand(dq.shape[0], 3)
+    c_w = _t(drone.data.root_pos_w) + math_utils.quat_apply(dq, center)
+    v = math_utils.quat_apply_inverse(cq, c_w - origin)  # camera_link axes: +x out of the lens, +y left, +z up
+    c = torch.stack([-v[:, 1], -v[:, 2], v[:, 0]], dim=1)
+    K = _t(env.scene[sensor_name].data.intrinsic_matrices)
+    zc = c[:, 2].clamp(min=1e-3)
+    return c, K[:, 0, 2] + K[:, 0, 0] * c[:, 0] / zc, K[:, 1, 2] + K[:, 1, 1] * c[:, 1] / zc
+
+
+def drone_camera_target(
+    env,
+    sensor_name: str = "wrist_cam",
+    drone_name: str = "drone",
+    robot_name: str = "robot",
+    camera_body: str = "wrist_camera",
+    drone_center: tuple[float, float, float] = (0.0, 0.0, 0.045),
+    depth_range: tuple[float, float] = (0.08, STUDENT_DEPTH_MAX),
+) -> torch.Tensor:
+    """Privileged target of the student's image auxiliary loss (group ``student_aux``, not a network input), (N, 4):
+    the drone center in the camera's optical axes [m] (:func:`drone_in_camera`) and 1 where it projects into the image
+    within ``depth_range`` (else 0: the loss skips it). The design's countermeasure to shortcut learning, after
+    DextrAH-G (the student also predicts the object position)."""
+    n = env.num_envs
+    if not hasattr(env, "termination_manager"):  # shape probe while the managers are built
+        return torch.zeros(n, 4, device=env.device)
+    c, u, v = drone_in_camera(env, sensor_name, drone_name, robot_name, camera_body, tuple(drone_center))
+    cam = env.scene[sensor_name].cfg
+    seen = (c[:, 2] > depth_range[0]) & (c[:, 2] < depth_range[1])
+    seen &= (u >= 0) & (u < cam.width) & (v >= 0) & (v < cam.height)
+    return torch.cat([c, seen.float()[:, None]], dim=-1)
+
+
 class wrist_rgbd_aug(ManagerTermBase):
     """Wrist RGB + depth (N, 4, H, W) with the augmentation of the module docstring. Params (besides ``mode``):
     ``sensor_name``, ``depth_max``, ``drone_name``, ``drone_radius`` [m] and ``drone_center`` (body frame [m]) of the
@@ -205,31 +263,11 @@ class wrist_rgbd_aug(ManagerTermBase):
         self.occ[ids] = _uniform(0.0, 0.05, k, dev)  # per-step probability of an occluding rectangle
 
     def drone_projection(self, env) -> tuple[torch.Tensor, ...]:
-        """Drone bounding-sphere center in the camera's optical axes (x right, y down, z forward; (N, 3)) and its
-        pixel (u, v), each (N,). The camera pose comes from the robot's ``camera_body`` plus the color optical offset
-        (as ``sensors.drone_estimate``): the tiled camera's own ``pos_w`` / ``quat_w_ros`` are not updated while the
-        arm moves (``update_latest_camera_pose`` off)."""
-        from isaaclab.utils import math as math_utils
-
-        from .sensors import WRIST_COLOR_OPTICAL_OFFSET
-
+        """:func:`drone_in_camera` with this term's names."""
         p = self.p
-        robot = env.scene[p["robot_name"]]
-        if not hasattr(self, "_cam_body"):
-            self._cam_body = robot.body_names.index(p["camera_body"])
-            self._optical = torch.tensor(WRIST_COLOR_OPTICAL_OFFSET, device=self.dev)
-        cam = _t(robot.data.body_link_pose_w)[:, self._cam_body]
-        cq = cam[:, 3:7]
-        origin = cam[:, :3] + math_utils.quat_apply(cq, self._optical.expand(cq.shape[0], 3))
-        drone = env.scene[p["drone_name"]]
-        dq = _t(drone.data.root_quat_w)
-        center = torch.tensor(p["drone_center"], device=self.dev).expand(dq.shape[0], 3)
-        c_w = _t(drone.data.root_pos_w) + math_utils.quat_apply(dq, center)
-        v = math_utils.quat_apply_inverse(cq, c_w - origin)  # camera_link axes: +x out of the lens, +y left, +z up
-        c = torch.stack([-v[:, 1], -v[:, 2], v[:, 0]], dim=1)
-        K = _t(env.scene[p["sensor_name"]].data.intrinsic_matrices)
-        zc = c[:, 2].clamp(min=1e-3)
-        return c, K[:, 0, 2] + K[:, 0, 0] * c[:, 0] / zc, K[:, 1, 2] + K[:, 1, 1] * c[:, 1] / zc
+        return drone_in_camera(
+            env, p["sensor_name"], p["drone_name"], p["robot_name"], p["camera_body"], tuple(p["drone_center"])
+        )
 
     def _keep_mask(self, env, depth: torch.Tensor) -> torch.Tensor:
         """(N, 1, H, W) bool: drone pixels (rendered depth inside the projected bounding sphere's depth band) or

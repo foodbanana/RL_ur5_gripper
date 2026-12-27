@@ -218,6 +218,7 @@ gym.register(
         "rsl_rl_concat_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentConcatFutureRunnerCfg",
         "rsl_rl_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureRunnerCfg",
         "rsl_rl_gru_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureMRunnerCfg",
+        "rsl_rl_gru_m_aux_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureMAuxRunnerCfg",
         "rsl_rl_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnMRunnerCfg",
     },
 )
@@ -263,6 +264,7 @@ gym.register(
         "rsl_rl_concat_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentConcatFutureRunnerCfg",
         "rsl_rl_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureRunnerCfg",
         "rsl_rl_gru_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureMRunnerCfg",
+        "rsl_rl_gru_m_aux_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureMAuxRunnerCfg",
         "rsl_rl_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnMRunnerCfg",
         "rsl_rl_ft_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_finetune_cfg:FinetuneTrajAttnMRunnerCfg",
     },

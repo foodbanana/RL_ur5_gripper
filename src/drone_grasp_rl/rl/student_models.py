@@ -14,6 +14,10 @@ with their encoders, one block per list of token groups, MLP head on [query inpu
   RSL-RL distillation update steps through time without padded batches; PPO fine-tuning would need the unpadding).
 - :class:`FrameAttentionModel` (candidate 9, DQ-Net style) and :class:`CnnGruModel` (candidate 7-R, DextrAH-G style):
   recurrent variants of candidate 7's pooled image block.
+- ``aux_block`` (image auxiliary loss, design countermeasure to shortcut learning): a decoder reads that block's
+  tokens through its own attention pooling (a learned score per token, independent of the query and so of the marker
+  estimate) and predicts ``aux_dim`` values (the drone center in the camera frame); the output is kept in
+  ``aux_out`` for :class:`drone_grasp_rl.rl.algorithms.AuxDistillation`. The policy output does not depend on it.
 """
 
 from __future__ import annotations
@@ -80,6 +84,8 @@ class StudentModel(TokenAttentionModel):
         gru_groups: list[str] | None = None,
         gru_hidden: int = 64,
         history_zero_init: bool = False,
+        aux_block: int | None = None,
+        aux_dim: int = 3,
     ) -> None:
         self.history_group = history_group
         self.history_dim = history_dim if history_group else 0
@@ -121,6 +127,12 @@ class StudentModel(TokenAttentionModel):
             self.rnn = RNN(self.obs_dim + self.history_dim + sum(self.gru_dims), gru_hidden, 1, "gru")
         q_dim = self.obs_dim + self.history_dim + self.gru_hidden
         self.query = nn.Sequential(nn.Linear(q_dim, d_model), nn.LayerNorm(d_model))
+        self.aux_block = aux_block
+        self.aux_out: torch.Tensor | None = None
+        if aux_block is not None:
+            assert 0 <= aux_block < len(self.blocks), f"aux_block {aux_block} for {len(self.blocks)} blocks"
+            self.aux_score = nn.Linear(d_model, 1)
+            self.aux_head = nn.Sequential(nn.Linear(d_model, 64), nn.ELU(), nn.Linear(64, aux_dim))
 
     def _get_latent_dim(self) -> int:
         return self.obs_dim + self.history_dim + self.gru_hidden + self.d_model * len(self.blocks)
@@ -149,8 +161,11 @@ class StudentModel(TokenAttentionModel):
             self.pools,
             strict=True,
         )
-        for block, sa, norm, mha, mode, pool in layers:
+        for i, (block, sa, norm, mha, mode, pool) in enumerate(layers):
             tokens = norm(sa(torch.cat([self.encoders[k](obs[k]) for k in block], dim=1)))
+            if i == self.aux_block:
+                a = torch.softmax(self.aux_score(tokens), dim=1)  # (N, T, 1)
+                self.aux_out = self.aux_head((a * tokens).sum(dim=1))
             if mode == "attn":
                 z, w = mha(q, tokens, tokens, need_weights=True, average_attn_weights=True)
                 outs.append(z.squeeze(1))

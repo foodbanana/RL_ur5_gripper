@@ -24,7 +24,7 @@ from .controls import gaussian_like, shuffle_envs  # noqa: F401
 from .curriculum import LEVEL_NAMES, MAX_LEVEL, get_curriculum, grasp_curriculum, played_level  # noqa: F401
 from .drone import DroneHoverControllerV2, DroneHoverControllerV2Cfg, reset_drone_in_region  # noqa: F401
 from .future import BASE_TAUS, future_dim, predicted_future, true_future  # noqa: F401
-from .image_aug import make_backgrounds, wrist_rgbd_aug  # noqa: F401
+from .image_aug import drone_camera_target, drone_in_camera, make_backgrounds, wrist_rgbd_aug  # noqa: F401
 from .judge import (  # noqa: F401
     APPROACH,
     CLOSING,

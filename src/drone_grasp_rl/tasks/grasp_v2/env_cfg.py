@@ -866,6 +866,19 @@ def use_student(
 
     cfg.observations.student_image = ImageCfg()
 
+    @configclass
+    class AuxCfg(ObsGroup):
+        """(N, 4): the drone center in the camera's optical axes and its in-image flag, the target of the image
+        auxiliary loss (:class:`drone_grasp_rl.rl.algorithms.AuxDistillation`); no network reads it."""
+
+        drone_cam = ObsTerm(func=mdp.drone_camera_target)
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    cfg.observations.student_aux = AuxCfg()
+
     if history:
         cfg.observations.student_history = _history_group(cfg)
         cfg.observations.student_history.drone.params = {"cls_name": "drone_estimate", "view": "student"}
