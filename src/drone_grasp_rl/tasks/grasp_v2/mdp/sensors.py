@@ -55,18 +55,23 @@ WRIST_COLOR_OPTICAL_OFFSET = (0.02135, -0.0115, 0.0)
 has the ROS ``camera_link`` axes: +x out of the lens (optical axis), +y left, +z up; image right = -y, down = -z."""
 DRONE_ESTIMATE_DIM = 13
 BASE_MEASUREMENT_DIM = 14
+VIEW_DETECT_1280 = ((0.25, 1.0), (0.30, 0.875), (0.50, 0.8125), (0.60, 0.625), (0.70, 0.375), (0.80, 0.375))
+"""Realistic view (default): ArUco detection probability against the camera-to-marker depth [m] for the 4 cm SPRY+
+sticker on the 1280 x 800 color stream (``outputs/drone_assets_preview/spry_aruco/sticker_experiment.md``, views
+detected of 8: 8/8 to 25 cm, 7/8 at 30, 6-7/8 at 35-50 taken as 6.5/8 to keep it monotone, 5/8 at 60, 3/8 at 70-80;
+held beyond, not measured, and the task stays within ~0.4 m). Per episode one threshold ``U(0, 1)``: the marker is
+detected where the probability exceeds it, so a share of the episodes (the views that fail) loses it consistently
+beyond a distance, as in the experiment, instead of flickering. User 2026-12-28: the real detection runs at 1280."""
+VIEW_BIAS_1280 = ((0.15, 0.001), (0.20, 0.002), (0.25, 0.006), (0.30, 0.010), (0.40, 0.015), (0.50, 0.023))
+"""Realistic view (default): median position error of the marker pose [m] against the camera-to-drone distance [m]
+at 1280 x 800, the sticker experiment's medians (1 / 2 / 6 / 10 / 15 / 23 mm at 15-50 cm; provisional until the real
+D456 measurement). Applied as a per-episode bias along the line of sight (``N(0, 1)`` per episode times this /
+0.6745), so it shrinks as the arm closes in."""
 VIEW_DETECT_640 = ((0.20, 1.0), (0.25, 0.5), (0.35, 0.5), (0.40, 0.0))
-"""Realistic view: ArUco detection probability against the camera-to-marker depth [m] for the 4 cm SPRY+ sticker at
-640 x 480 (``outputs/drone_assets_preview/spry_aruco/sticker_experiment.md``, views detected of 8: 7/8 at 15-20 cm
-(a 45 deg view, steeper than the geometric limit would need here), 4/8 at 25-30, 5/8 at 35 taken as 4/8 to keep it
-monotone, 0/8 from 40 cm; read as "reliable to ~20 cm", user 2026-12-28). Per episode one threshold ``U(0, 1)``: the
-marker is detected where the probability exceeds it, so half of the episodes (the views that fail) lose it
-consistently beyond ~22 cm, as in the experiment, instead of flickering."""
-VIEW_BIAS_640 = ((0.15, 0.002), (0.20, 0.004), (0.25, 0.012), (0.30, 0.020), (0.40, 0.030), (0.50, 0.046))
-"""Realistic view: median position error of the marker pose [m] against the camera-to-drone distance [m] at 640 x
-480, twice the 1280 x 800 medians of the sticker experiment (1 / 2 / 6 / 10 / 15 / 23 mm at 15-50 cm; half the
-resolution, provisional until the real D456 measurement). Applied as a per-episode bias along the line of sight
-(``N(0, 1)`` per episode times this / 0.6745), so it shrinks as the arm closes in."""
+"""Alternative for the 640 x 480 stream (same experiment: 7/8 at 15-20 cm, 4/8 at 25-30, 5/8 at 35 taken as 4/8,
+0/8 from 40 cm; "reliable to ~20 cm")."""
+VIEW_BIAS_640 = tuple((d, 2.0 * e) for d, e in VIEW_BIAS_1280)
+"""Alternative for 640 x 480: twice the 1280 medians (half the resolution, an assumption)."""
 FINGER_MASK_DIR = __import__("pathlib").Path(__file__).parent / "data"
 
 
@@ -219,8 +224,10 @@ class drone_estimate(_SteppedTerm):
     finger occlusion as an image-region test: the gripper's own depth in the wrist image per opening
     (``view_finger_mask``, rendered by ``scripts/gen_finger_mask.py``), the marker is lost when any of a 3 x 3 grid
     over its black square plus half the quiet zone lies behind a finger (ArUco needs the whole square), at the
-    current gripper opening; the ArUco detection range of the 640 x 480 stream (``view_detect``,
-    :data:`VIEW_DETECT_640`); and a distance-dependent pose bias (``view_bias``, :data:`VIEW_BIAS_640`).
+    current gripper opening; the ArUco detection range of the 1280 x 800 color stream (``view_detect``,
+    :data:`VIEW_DETECT_1280`; :data:`VIEW_DETECT_640` for 640 x 480); and a distance-dependent pose bias
+    (``view_bias``, :data:`VIEW_BIAS_1280`). The image-bounds test keeps the 640 x 480 field of view (the 4:3 student
+    image; the 16:10 stream sees a little more vertically).
     :attr:`s_artificial` marks the envs whose student-only loss (the random losses above, not the view) is on this
     step, for the image term (hide the sticker sometimes then).
     """
@@ -439,8 +446,8 @@ class drone_estimate(_SteppedTerm):
         view_occlude_dist: float = 0.0,
         realistic: str = "off",
         view_finger_mask: str = "wrist_finger_depth_rh_p12_d456.npz",
-        view_detect: tuple[tuple[float, float], ...] = VIEW_DETECT_640,
-        view_bias: tuple[tuple[float, float], ...] = VIEW_BIAS_640,
+        view_detect: tuple[tuple[float, float], ...] = VIEW_DETECT_1280,
+        view_bias: tuple[tuple[float, float], ...] = VIEW_BIAS_1280,
         action_name: str = "arm_action",
         gripper_action: str = "gripper_action",
         judge_term: str = "grasp_success",
