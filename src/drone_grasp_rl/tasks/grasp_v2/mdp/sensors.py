@@ -55,6 +55,29 @@ WRIST_COLOR_OPTICAL_OFFSET = (0.02135, -0.0115, 0.0)
 has the ROS ``camera_link`` axes: +x out of the lens (optical axis), +y left, +z up; image right = -y, down = -z."""
 DRONE_ESTIMATE_DIM = 13
 BASE_MEASUREMENT_DIM = 14
+VIEW_DETECT_640 = ((0.20, 1.0), (0.25, 0.5), (0.35, 0.5), (0.40, 0.0))
+"""Realistic view: ArUco detection probability against the camera-to-marker depth [m] for the 4 cm SPRY+ sticker at
+640 x 480 (``outputs/drone_assets_preview/spry_aruco/sticker_experiment.md``, views detected of 8: 7/8 at 15-20 cm
+(a 45 deg view, steeper than the geometric limit would need here), 4/8 at 25-30, 5/8 at 35 taken as 4/8 to keep it
+monotone, 0/8 from 40 cm; read as "reliable to ~20 cm", user 2026-12-28). Per episode one threshold ``U(0, 1)``: the
+marker is detected where the probability exceeds it, so half of the episodes (the views that fail) lose it
+consistently beyond ~22 cm, as in the experiment, instead of flickering."""
+VIEW_BIAS_640 = ((0.15, 0.002), (0.20, 0.004), (0.25, 0.012), (0.30, 0.020), (0.40, 0.030), (0.50, 0.046))
+"""Realistic view: median position error of the marker pose [m] against the camera-to-drone distance [m] at 640 x
+480, twice the 1280 x 800 medians of the sticker experiment (1 / 2 / 6 / 10 / 15 / 23 mm at 15-50 cm; half the
+resolution, provisional until the real D456 measurement). Applied as a per-episode bias along the line of sight
+(``N(0, 1)`` per episode times this / 0.6745), so it shrinks as the arm closes in."""
+FINGER_MASK_DIR = __import__("pathlib").Path(__file__).parent / "data"
+
+
+def _piecewise(x: torch.Tensor, pts: tuple[tuple[float, float], ...]) -> torch.Tensor:
+    """Piecewise-linear table lookup, held constant outside the table."""
+    xs = torch.tensor([a for a, _ in pts], device=x.device, dtype=x.dtype)
+    ys = torch.tensor([b for _, b in pts], device=x.device, dtype=x.dtype)
+    i = torch.searchsorted(xs, x.contiguous()).clamp(1, len(pts) - 1)
+    x0, x1, y0, y1 = xs[i - 1], xs[i], ys[i - 1], ys[i]
+    f = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0)
+    return y0 + f * (y1 - y0)
 
 
 def _uniform(lo: float, hi: float, n: int, device) -> torch.Tensor:
@@ -189,6 +212,17 @@ class drone_estimate(_SteppedTerm):
     hiding the marker at the end: from the first step the true TCP-to-grasp-point distance falls below it, the marker
     is not seen until the episode ends (the closing and the hold included).
     :attr:`visible_share` is the share of envs that saw it on the last step (for logs and checks).
+
+    Realistic view (user 2026-12-28 after the realistic-visibility probe; ``realistic`` "off" (default, nothing
+    changes and no extra random numbers), "student" (only :attr:`out_student`; the teacher keeps the view above as
+    privileged information) or "all" (:attr:`out` too: teacher, baselines, evaluation)). On top of the view above:
+    finger occlusion as an image-region test: the gripper's own depth in the wrist image per opening
+    (``view_finger_mask``, rendered by ``scripts/gen_finger_mask.py``), the marker is lost when any of a 3 x 3 grid
+    over its black square plus half the quiet zone lies behind a finger (ArUco needs the whole square), at the
+    current gripper opening; the ArUco detection range of the 640 x 480 stream (``view_detect``,
+    :data:`VIEW_DETECT_640`); and a distance-dependent pose bias (``view_bias``, :data:`VIEW_BIAS_640`).
+    :attr:`s_artificial` marks the envs whose student-only loss (the random losses above, not the view) is on this
+    step, for the image term (hide the sticker sometimes then).
     """
 
     def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
@@ -211,8 +245,31 @@ class drone_estimate(_SteppedTerm):
         # running sums for :func:`marker_stats`: steps, in view, valid, steps within 10 cm, in view within 10 cm
         self.stat_sums = torch.zeros(5, device=dev)
         # delayed truth: e^B 3, rate 3, yaw (sin, cos) 2, camera-to-drone line in the base frame 3, TCP quat in base 4,
-        # marker seen 1
-        self.line = DelayLine(n, 16, max_delay / self.dt, dev)
+        # marker seen 1, marker seen in the realistic view 1
+        self.line = DelayLine(n, 17, max_delay / self.dt, dev)
+        self.realistic = p["realistic"]
+        assert self.realistic in ("off", "student", "all"), self.realistic
+        self.detect_u = torch.zeros(n, device=dev)
+        self.bias_k = torch.zeros(n, device=dev)
+        self.s_artificial = torch.zeros(n, dtype=torch.bool, device=dev)
+        if self.realistic != "off":
+            import numpy as np
+
+            from drone_grasp_rl.assets.grippers import GRIPPER_JOINT_NAME
+
+            path = __import__("pathlib").Path(p["view_finger_mask"])
+            fm = np.load(path if path.is_absolute() else FINGER_MASK_DIR / path)
+            self._fm_q = torch.tensor(fm["openings"], device=dev, dtype=torch.float32)
+            self._fm_depth = torch.tensor(fm["depth"].astype(np.float32), device=dev)  # (K, H, W), 0 = no finger
+            self._fm_scale = self._fm_depth.shape[2] / self._intr[4]
+            self._grip = robot.joint_names.index(GRIPPER_JOINT_NAME)
+            w_c, h_c = marker.corner_lengths()
+            f = (marker.size + (marker.paper - marker.size) / 2) / marker.size  # black square plus half the quiet zone
+            g = torch.tensor([-1.0, 0.0, 1.0], device=dev)
+            gx, gy = torch.meshgrid(g * h_c / 2 * f, g * w_c / 2 * f, indexing="ij")
+            self._marker_grid = self._marker_pos + torch.stack(
+                [gx.flatten(), gy.flatten(), torch.zeros(9, device=dev)], -1
+            )  # (9, 3) drone body frame
         self.drops = Dropouts(n, dev)
         self.delay = torch.zeros(n, device=dev)
         self.scale = torch.ones(n, device=dev)
@@ -260,6 +317,12 @@ class drone_estimate(_SteppedTerm):
             self.s_age[ids] = 0.0
             if p["student_blackout_prob"] > 0.0:
                 self.s_black[ids] = torch.rand(k, device=dev) < p["student_blackout_prob"]
+        if self.realistic != "off":
+            self.detect_u[ids] = torch.rand(k, device=dev)
+            self.bias_k[ids] = torch.randn(k, device=dev)
+            self.s_held[ids] = 0.0
+            self.s_age[ids] = 0.0
+            self.s_artificial[ids] = False
         self._invalidate()
 
     def marker_view(self) -> tuple[torch.Tensor, ...]:
@@ -289,6 +352,29 @@ class drone_estimate(_SteppedTerm):
         in_range = (depth >= p["view_depth"][0]) & (depth <= p["view_depth"][1])
         return in_image & in_range & (cos >= math.cos(p["view_max_angle"]))
 
+    def finger_occluded(self) -> torch.Tensor:
+        """Realistic view: a finger lies in front of part of the marker now (class docstring), (N,) bool."""
+        fx, fy, cx, cy = self._intr[:4]
+        cam = self._robot.data.body_link_pose_w.torch[:, self._cam]
+        cq = cam[:, 3:7]
+        n = cq.shape[0]
+        center = cam[:, :3] + math_utils.quat_apply(cq, self._optical.expand(n, 3))
+        dq = self._drone.data.root_quat_w.torch
+        pts = self._drone.data.root_pos_w.torch[:, None] + math_utils.quat_apply(
+            dq[:, None].expand(n, 9, 4), self._marker_grid.expand(n, 9, 3)
+        )
+        v = math_utils.quat_apply_inverse(cq[:, None].expand(n, 9, 4), pts - center[:, None])
+        z = v[..., 0].clamp(min=1e-4)
+        s = self._fm_scale
+        iu = ((cx - fx * v[..., 1] / z) * s).floor().long()
+        iv = ((cy - fy * v[..., 2] / z) * s).floor().long()
+        _, hm, wm = self._fm_depth.shape
+        inside = (iu >= 0) & (iu < wm) & (iv >= 0) & (iv < hm)
+        q = self._robot.data.joint_pos.torch[:, self._grip]
+        k = (self._fm_q[None] - q[:, None]).abs().argmin(dim=1)
+        d = self._fm_depth[k[:, None].expand(n, 9), iv.clamp(0, hm - 1), iu.clamp(0, wm - 1)]
+        return (inside & (d > 0.0) & (d < z)).any(dim=1)
+
     def _truth(self, env: ManagerBasedEnv, action_name: str, judge_term: str) -> torch.Tensor:
         j = get_judge(env, judge_term)
         arm: TcpIncrementAction = env.action_manager.get_term(action_name)
@@ -307,13 +393,21 @@ class drone_estimate(_SteppedTerm):
         if self.p["view_occlude_dist"] > 0.0:
             self.occluded |= e_b.norm(dim=-1) < self.p["view_occlude_dist"]
             seen = seen & ~self.occluded
+        if self.realistic != "off":
+            depth = self.marker_view()[0]
+            detect = _piecewise(depth, self.p["view_detect"]) > self.detect_u
+            seen_r = (seen & detect & ~self.finger_occluded()).float()[:, None]
+        else:
+            seen_r = seen.float()[:, None]
         seen = seen.float()[:, None]
         near = (e_b.norm(dim=-1, keepdim=True) < 0.10).float()
         self.stat_sums[0] += seen.shape[0]
         self.stat_sums[1] += seen.sum()
         self.stat_sums[3] += near.sum()
         self.stat_sums[4] += (seen * near).sum()
-        return torch.cat([e_b, rate, torch.sin(yaw)[:, None], torch.cos(yaw)[:, None], los, tcp_qb, seen], dim=-1)
+        return torch.cat(
+            [e_b, rate, torch.sin(yaw)[:, None], torch.cos(yaw)[:, None], los, tcp_qb, seen, seen_r], dim=-1
+        )
 
     def __call__(
         self,
@@ -343,6 +437,10 @@ class drone_estimate(_SteppedTerm):
         view_max_angle: float = math.radians(70.0),
         view_margin_px: float = 2.0,
         view_occlude_dist: float = 0.0,
+        realistic: str = "off",
+        view_finger_mask: str = "wrist_finger_depth_rh_p12_d456.npz",
+        view_detect: tuple[tuple[float, float], ...] = VIEW_DETECT_640,
+        view_bias: tuple[tuple[float, float], ...] = VIEW_BIAS_640,
         action_name: str = "arm_action",
         gripper_action: str = "gripper_action",
         judge_term: str = "grasp_success",
@@ -359,6 +457,7 @@ class drone_estimate(_SteppedTerm):
         self.line.push(truth)
         x = self.line.read(self.delay)
         e_b, rate, yaw_sc, los, tcp_qb, seen = x[:, :3], x[:, 3:6], x[:, 6:8], x[:, 8:11], x[:, 11:15], x[:, 15]
+        seen_r = x[:, 16]
         tcp_qb = torch.nn.functional.normalize(tcp_qb, dim=-1)
         # white noise across / along the camera-to-drone line, scaled per episode
         r = los.norm(dim=-1, keepdim=True).clamp(min=1e-3)
@@ -376,31 +475,43 @@ class drone_estimate(_SteppedTerm):
         rate = rate + (self.vel_noise[:, None] + vel_noise_r * r) * torch.randn(n, 3, device=dev)
         yaw = torch.atan2(yaw_sc[:, 0], yaw_sc[:, 1]) + self.yaw_offset + self.yaw_noise * torch.randn(n, device=dev)
         meas = torch.cat([e_b, e_t, rate, torch.sin(2.0 * yaw)[:, None], torch.cos(2.0 * yaw)[:, None]], dim=-1)
+        meas_r = meas
+        if self.realistic != "off":  # pose bias along the line of sight, per episode, growing with the distance
+            e_b_r = e_b + (self.bias_k[:, None] * _piecewise(r, view_bias) / 0.6745) * u
+            meas_r = torch.cat([e_b_r, math_utils.quat_apply_inverse(tcp_qb, e_b_r), meas[:, 6:]], dim=-1)
+            if self.realistic == "all":
+                meas, seen = meas_r, seen_r
 
         first = env.episode_length_buf == 0
-        valid = (seen > 0.5) & self.drops.step(self.drop_prob, drop_steps) & ~first
+        ok = self.drops.step(self.drop_prob, drop_steps) & ~first
         t_ep = env.episode_length_buf.float() * env.step_dt
-        valid &= ~((t_ep >= self.forced_loss[:, 0]) & (t_ep < self.forced_loss[:, 1]))
+        ok &= ~((t_ep >= self.forced_loss[:, 0]) & (t_ep < self.forced_loss[:, 1]))
+        valid = (seen > 0.5) & ok
         self.visible_share = (seen > 0.5).float().mean()
         self.stat_sums[2] += valid.sum()
         self.held = torch.where(valid[:, None], meas, torch.where(first[:, None], torch.zeros_like(meas), self.held))
         self.age = torch.where(valid, self.delay * self.dt, torch.where(first, 0.0, self.age + self.dt))
         self.line.count.masked_fill_(first, 0)  # the reset step's sample may predate the reset
         self.out = self._assemble(self.held, valid, self.age, max_age, zero_rate)
-        if student_drop_prob[1] > 0.0 or student_blackout_prob > 0.0:
-            s_ok = self.s_drops.step(self.s_drop_prob, student_drop_steps)
-            near = truth[:, :3].norm(dim=-1) < student_drop_min_dist  # all False at 0
-            if student_drop_min_dist > 0.0:  # only in the ordinary phase: near the drone the loss ends
-                self.s_drops.left.masked_fill_(near, 0)
-                s_ok = s_ok | near
-            if student_blackout_where == "near":  # the final approach: within the distance, before the close command
-                closing = env.action_manager.get_term(gripper_action).closing.bool()
-                s_ok = s_ok & ~(self.s_black & near & ~closing)
-            else:
-                s_ok = s_ok & ~(self.s_black & ~near)
-            s_valid = valid & s_ok
+        s_drops_on = student_drop_prob[1] > 0.0 or student_blackout_prob > 0.0
+        if s_drops_on or self.realistic == "student":
+            s_ok = torch.ones(n, dtype=torch.bool, device=dev)
+            if s_drops_on:
+                s_ok = self.s_drops.step(self.s_drop_prob, student_drop_steps)
+                near = truth[:, :3].norm(dim=-1) < student_drop_min_dist  # all False at 0
+                if student_drop_min_dist > 0.0:  # only in the ordinary phase: near the drone the loss ends
+                    self.s_drops.left.masked_fill_(near, 0)
+                    s_ok = s_ok | near
+                if student_blackout_where == "near":  # the final approach: within the distance, before the close
+                    closing = env.action_manager.get_term(gripper_action).closing.bool()
+                    s_ok = s_ok & ~(self.s_black & near & ~closing)
+                else:
+                    s_ok = s_ok & ~(self.s_black & ~near)
+            self.s_artificial = ~s_ok
+            # off / all: seen_r is the seen above, so this is valid & s_ok; "student": the realistic view
+            s_valid = (seen_r > 0.5) & ok & s_ok
             self.s_held = torch.where(
-                s_valid[:, None], meas, torch.where(first[:, None], torch.zeros_like(meas), self.s_held)
+                s_valid[:, None], meas_r, torch.where(first[:, None], torch.zeros_like(meas), self.s_held)
             )
             self.s_age = torch.where(s_valid, self.delay * self.dt, torch.where(first, 0.0, self.s_age + self.dt))
             self.out_student = self._assemble(self.s_held, s_valid, self.s_age, max_age, zero_rate)

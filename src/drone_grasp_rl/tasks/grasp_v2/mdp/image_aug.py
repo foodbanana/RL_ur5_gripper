@@ -210,6 +210,7 @@ class wrist_rgbd_aug(ManagerTermBase):
             "bank_size": 512,
             "blank_where": "all",
             "blank_dist": 0.15,
+            "sticker_hide": 0.0,
         }
         p.update(cfg.params)
         assert p["mode"] in ("off", "train", "heldout", "blank"), p["mode"]
@@ -219,6 +220,10 @@ class wrist_rgbd_aug(ManagerTermBase):
         self.n, self.dev = n, dev
         cam = env.scene[p["sensor_name"]]
         self.h, self.w = cam.cfg.height, cam.cfg.width
+        # sticker hiding (rendered ArUco drone): 0 no, 1 blur, 2 cover, per episode; used during student-only losses
+        self.hide_mode = torch.zeros(n, dtype=torch.long, device=dev)
+        if p["sticker_hide"] > 0.0:
+            self._reset_hide(None)
         if p["mode"] in ("off", "blank"):
             return
         held = p["mode"] == "heldout"
@@ -235,7 +240,20 @@ class wrist_rgbd_aug(ManagerTermBase):
         self.noise, self.blur, self.dnoise, self.holes, self.occ = z(n), z(n), z(n), z(n), z(n)
         self.reset()
 
+    def _reset_hide(self, env_ids):
+        if env_ids is None or isinstance(env_ids, slice):
+            ids = torch.arange(self.n, device=self.dev)[env_ids if isinstance(env_ids, slice) else slice(None)]
+        else:
+            ids = torch.as_tensor(env_ids, device=self.dev)
+        k = len(ids)
+        if k == 0:
+            return
+        on = torch.rand(k, device=self.dev) < self.p["sticker_hide"]
+        self.hide_mode[ids] = torch.where(on, 1 + (torch.rand(k, device=self.dev) < 0.5).long(), 0)
+
     def reset(self, env_ids=None):
+        if self.p["sticker_hide"] > 0.0:
+            self._reset_hide(env_ids)
         if self.p["mode"] in ("off", "blank"):
             return
         if env_ids is None or isinstance(env_ids, slice):
@@ -313,6 +331,7 @@ class wrist_rgbd_aug(ManagerTermBase):
         bank_size: int = 512,
         blank_where: str = "all",
         blank_dist: float = 0.15,
+        sticker_hide: float = 0.0,
     ) -> torch.Tensor:
         # the parameters are read once in __init__ (self.p); listed here for the observation manager's check
         p = self.p
@@ -336,11 +355,37 @@ class wrist_rgbd_aug(ManagerTermBase):
         rgb = _t(out["rgb"])[..., :3].float().permute(0, 3, 1, 2) / 255.0  # (N, 3, H, W)
         depth = _t(out["distance_to_image_plane"])[..., :1].float().permute(0, 3, 1, 2)  # (N, 1, H, W) [m]
         dmax = p["depth_max"]
+        if p["sticker_hide"] > 0.0 and hasattr(env, "stepped_terms") and "drone_estimate" in env.stepped_terms:
+            est = env.stepped_terms["drone_estimate"]
+            act = est.s_artificial & (self.hide_mode > 0)
+            if bool(act.any()):
+                rgb = self._hide_sticker(est, rgb, act)
         if p["mode"] in ("train", "heldout") and bool(self.on.any()):
             rgb, depth = self._augment(env, rgb, depth)
         valid = torch.isfinite(depth) & (depth >= D456.depth.min_z) & (depth <= dmax)
         depth = torch.where(valid, depth / dmax, torch.zeros_like(depth))
         return torch.cat([rgb, depth], dim=1).contiguous()
+
+    def _hide_sticker(self, est, rgb: torch.Tensor, act: torch.Tensor) -> torch.Tensor:
+        """Blur (mode 1) or cover with the surrounding color (mode 2) the sticker's square (with its quiet zone, bend
+        and any in-image rotation) where ``act``: when the student's marker estimate is dropped on purpose, the
+        sticker must not stay readable in the image (user 2026-12-28), else the student reads it exactly then."""
+        depth, u, v, half, _ = est.marker_view()
+        s = self.w / est._intr[4]
+        uc, vc = (u * s).view(-1, 1, 1, 1), (v * s).view(-1, 1, 1, 1)
+        hr = (half * s * (4.0 / 3.0) * 1.45 + 1.0).view(-1, 1, 1, 1)
+        yy = torch.arange(self.h, device=self.dev, dtype=torch.float32).view(1, 1, -1, 1) + 0.5
+        xx = torch.arange(self.w, device=self.dev, dtype=torch.float32).view(1, 1, 1, -1) + 0.5
+        box = ((xx - uc).abs() <= hr) & ((yy - vc).abs() <= hr) & (depth > 0).view(-1, 1, 1, 1)
+        ring = ((xx - uc).abs() <= hr + 3) & ((yy - vc).abs() <= hr + 3) & ~box
+        ringf = ring.float()
+        cover = (rgb * ringf).sum(dim=(2, 3), keepdim=True) / ringf.sum(dim=(2, 3), keepdim=True).clamp(min=1.0)
+        xb = F.avg_pool2d(F.pad(rgb, (4, 4, 4, 4), mode="replicate"), 9, stride=1)
+        xb = F.avg_pool2d(F.pad(xb, (4, 4, 4, 4), mode="replicate"), 9, stride=1)
+        m = self.hide_mode.view(-1, 1, 1, 1)
+        sel = box & act.view(-1, 1, 1, 1)
+        out = torch.where(sel & (m == 1), xb, rgb)
+        return torch.where(sel & (m == 2), cover.expand_as(rgb), out)
 
     def _augment(self, env, rgb, depth):
         n, h, w, dev = self.n, self.h, self.w, self.dev

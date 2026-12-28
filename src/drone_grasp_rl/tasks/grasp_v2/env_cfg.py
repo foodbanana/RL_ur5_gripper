@@ -953,6 +953,25 @@ class GraspV2StabYawStudentFutureNoFutTeacherEnvCfg(GraspV2StabYawEnvCfg):
         use_student(self, future=True, teacher_future=False)
 
 
+def use_aruco_drone(cfg: GraspV2EnvCfg):
+    """Render the SPRY+ variant with its ArUco sticker (``assets/drone_markers.py``; same physics), so the student's
+    image shows the sticker the marker estimate comes from (realistic view, user 2026-12-28)."""
+    from drone_grasp_rl.assets.drones import SPRY_PLUS_ARUCO_USD_PATH
+
+    cfg.scene.drone = cfg.scene.drone.replace(
+        spawn=cfg.scene.drone.spawn.replace(usd_path=str(SPRY_PLUS_ARUCO_USD_PATH))
+    )
+
+
+@configclass
+class GraspV2StabYawStudentFutureNoFutTeacherArucoEnvCfg(GraspV2StabYawStudentFutureNoFutTeacherEnvCfg):
+    """:class:`GraspV2StabYawStudentFutureNoFutTeacherEnvCfg` with the sticker rendered (:func:`use_aruco_drone`)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_aruco_drone(self)
+
+
 RESIDUAL_MAX = 0.03
 """(3R): largest shift of the inner MPC's target per axis [m]."""
 

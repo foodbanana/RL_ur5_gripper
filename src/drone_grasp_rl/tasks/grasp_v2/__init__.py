@@ -270,6 +270,19 @@ gym.register(
     },
 )
 
+# realistic view (user 2026-12-28): the same student task with the ArUco sticker rendered on the drone
+gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-StudentF-NoFutTeacher-Aruco",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2StabYawStudentFutureNoFutTeacherArucoEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnRunnerCfg",
+        "rsl_rl_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureRunnerCfg",
+        "rsl_rl_gru_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureMRunnerCfg",
+    },
+)
+
 # actor-input control pilots (v2_plan Step 1): real slot in the actor only, and shuffled / noise controls
 for _name, _cfg in (
     ("NoFuture-Slot", "GraspV2StabYawNoFutureSlotEnvCfg"),
