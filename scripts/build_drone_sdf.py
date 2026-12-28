@@ -22,9 +22,12 @@ Layout like the Gazebo Iris of the sim2sim workspace (``iris_075``), so the mode
 Friction = the USD contact material (static friction). Colors = the USD UsdPreviewSurface inputs (linear), a USD
 opacity < 1 becomes the visual's transparency.
 
-Thrust model in ``flight.yaml`` (estimate: not identified on the real drones): the Iris values of
-``assets/drones.py`` with the rotor and rolling-moment constants scaled by mass / 0.8 kg, so the drone hovers at the
-Iris rotor speed (~480 rad/s, 44 % of the maximum) and the Iris PX4 tuning still fits.
+Thrust model and PX4 values in ``flight.yaml`` = what the Isaac PX4 controller flies the drone with:
+``tasks/grasp/drone_flight.py`` ``use_drone()`` applied to a ``DronePX4ControllerCfg`` (rotor constants, top rotor
+speed and drag of ``DRONE_FLIGHT``, motor map from the idle speed, motor time constants, ``MPC_THR_HOVER`` /
+``MPC_TKO_RAMP_T`` / ``MC_YAWRATE_MAX``, and the rate gain scaling references incl. the hover thrust and moment slopes).
+The rotor values are estimates (static propeller coefficients and an assumed thrust-to-weight ratio), not identified on
+the real drones.
 
 ArUco variants (``assets/drone_markers.py``, ``<drone>_aruco.usda``) give a model ``<drone>_aruco`` next to the plain
 one: the marker face as a textured OBJ + MTL (Gazebo takes its material from the MTL) and the marker frame as an SDF
@@ -44,6 +47,7 @@ import math
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import trimesh
@@ -53,7 +57,8 @@ from pxr import Usd, UsdGeom, UsdPhysics, UsdShade
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 from drone_grasp_rl.assets import drone_markers as dm  # noqa: E402
-from drone_grasp_rl.assets import drones  # noqa: E402
+from drone_grasp_rl.tasks.grasp.drone_flight import DRONE_FLIGHT, use_drone  # noqa: E402
+from drone_grasp_rl.tasks.grasp.mdp.drone_px4 import DronePX4ControllerCfg  # noqa: E402
 
 DATA = REPO / "src/drone_grasp_rl/assets/data/drones"
 ROOT = "/drone"
@@ -344,7 +349,7 @@ def build(name: str, usd: Path, out: Path, model: str, about: str):
 
     # flight values (PX4 bridge), same keys as the Isaac export of the Gazebo Iris
     M, com, inertia = combined(links, pos)
-    scale = M / drones.DRONE_MASS
+    model_values, px4 = px4_flight(name, M)
     flight = {
         "source": f"drone_grasp_rl scripts/build_drone_sdf.py from {usd.name}; drone body frame (FLU), SI units",
         "mass": round(M, 6),
@@ -360,31 +365,8 @@ def build(name: str, usd: Path, out: Path, model: str, about: str):
             }
             for r, d in zip(ROTORS, ROTOR_DIRECTIONS, strict=True)
         ],  # fmt: skip
-        "thrust_model_note": (
-            f"ESTIMATE (not identified): Iris rotor_constant and rolling_moment_coefficient x mass / 0.8 kg "
-            f"(x{scale:.4f}), Iris max_rotor_velocity and linear_drag"
-        ),
-        "rotor_constant": float(f"{drones.ROTOR_CONSTANT * scale:.6g}"),
-        "rolling_moment_coefficient": float(f"{drones.ROLLING_MOMENT_COEFFICIENT * scale:.6g}"),
-        "max_rotor_velocity": drones.MAX_ROTOR_VELOCITY,
-        "linear_drag": list(drones.LINEAR_DRAG),
-        "px4": {
-            "airframe": "gazebo-classic_iris",
-            "input_offset": [0.0] * 4,
-            "input_scaling": [1000.0] * 4,
-            "zero_position_armed": [100.0] * 4,
-            "rotor_geometry_from_sim": True,
-            "rate_gain_scaling": {
-                "enabled": True,
-                "reference_inertia": [0.029125, 0.029125, 0.055225],
-                "reference_arm_xy": [0.13135, 0.21265],
-            },
-            "downward_sensor_position": [0.0, 0.0, 0.0],
-            "motor_dynamics": {"enabled": True, "tau_up": 0.0125, "tau_down": 0.025},
-            "sensor_kinematics": "pose_difference",  # the only mode the sim2sim bridge ports
-            "sensor_overrides": {},
-            "params": {},
-        },
+        **model_values,
+        "px4": px4,
         "links": {
             n: {
                 "mass": round(L["mass"], 6),
@@ -400,11 +382,61 @@ def build(name: str, usd: Path, out: Path, model: str, about: str):
         yaml.safe_dump(flight, f, sort_keys=False, width=120)
 
     w_hover = np.sqrt(M * 9.81 / (4 * flight["rotor_constant"]))
+    w_max = flight["max_rotor_velocity"]
     print(f"[{model}] wrote {out.relative_to(REPO)}: body {n_col['body']} colliders, rotor disks "
           f"{[n_col[r] for r in ROTORS]}, friction {mu:g}")  # fmt: skip
     print(f"[{model}] mass {M:.4f} kg, COM {np.round(com * 1000, 2).tolist()} mm, inertia diag "
           f"{np.round(np.diag(inertia) * 1e6, 1).tolist()} x1e-6; hover {w_hover:.0f} rad/s "
-          f"({w_hover / drones.MAX_ROTOR_VELOCITY:.0%} of max)")  # fmt: skip
+          f"({w_hover / w_max:.0%} of max {w_max:.0f}); PX4 params {px4['params']}")  # fmt: skip
+
+
+def px4_flight(drone: str, mass: float) -> tuple[dict, dict]:
+    """Thrust model and ``px4`` block of ``flight.yaml``: ``use_drone()`` on a ``DronePX4ControllerCfg``, so Gazebo's
+    PX4 bridge gets exactly the values the Isaac PX4 controller flies ``drone`` with."""
+    f = DRONE_FLIGHT[drone]
+    if abs(f.mass - mass) > 1e-3:
+        raise ValueError(f"{drone}: DRONE_FLIGHT mass {f.mass} kg != USD mass {mass:.4f} kg")
+    spawn = SimpleNamespace(usd_path=None)
+    env_cfg = SimpleNamespace(scene=SimpleNamespace(drone=SimpleNamespace(spawn=spawn)),
+                              actions=SimpleNamespace(drone_hover=DronePX4ControllerCfg()))  # fmt: skip
+    use_drone(env_cfg, drone)
+    c = env_cfg.actions.drone_hover
+    per_rotor = lambda v: [float(v[0])] * 4 if len(v) == 1 else [float(x) for x in v]  # noqa: E731
+    w_hover = math.sqrt(mass * 9.81 / (4 * c.rotor_constant))
+    model = {
+        "thrust_model_note": (
+            f"ESTIMATE (not identified): tasks/grasp/drone_flight.py DRONE_FLIGHT['{drone}'] as use_drone() sets it "
+            f"for DronePX4ControllerCfg: static propeller coefficients and an assumed thrust-to-weight ratio "
+            f"{f.thrust_to_weight:.2f}; hover {w_hover:.0f} rad/s, motor command {f.hover_command:.3f}; Iris drag and "
+            f"motor time constants"
+        ),
+        "rotor_constant": float(f"{c.rotor_constant:.9g}"),
+        "rolling_moment_coefficient": float(f"{c.rolling_moment_coefficient:.9g}"),
+        "max_rotor_velocity": float(f"{c.max_rotor_velocity:.9g}"),
+        "linear_drag": [float(v) for v in c.linear_drag],
+    }
+    px4 = {
+        "airframe": c.airframe,
+        "input_offset": per_rotor(c.input_offset),
+        "input_scaling": [float(f"{v:.9g}") for v in per_rotor(c.input_scaling)],
+        "zero_position_armed": per_rotor(c.zero_position_armed),
+        "rotor_geometry_from_sim": bool(c.rotor_geometry_from_sim),
+        "rate_gain_scaling": {
+            "enabled": bool(c.rate_gain_scaling),
+            "reference_inertia": [float(v) for v in c.reference_inertia],
+            "reference_arm_xy": [float(v) for v in c.reference_arm_xy],
+            # thrust / moment change of one rotor per motor command around hover, 0.75x Iris: the bridge scales
+            # MC_*RATE_K by the drone's own slopes over these (DronePX4Controller._airframe_params)
+            "reference_hover_thrust_slope": float(f"{c.reference_hover_thrust_slope:.9g}"),
+            "reference_hover_moment_slope": float(f"{c.reference_hover_moment_slope:.9g}"),
+        },
+        "downward_sensor_position": [0.0, 0.0, 0.0],
+        "motor_dynamics": {"enabled": True, "tau_up": float(c.motor_tau_up), "tau_down": float(c.motor_tau_down)},
+        "sensor_kinematics": "pose_difference",  # the only mode the sim2sim bridge ports
+        "sensor_overrides": {},
+        "params": {k: float(v) for k, v in c.params.items()},
+    }
+    return model, px4
 
 
 def main():
