@@ -149,6 +149,12 @@ parser.add_argument(
     help="save the grasp quality inputs (tasks/grasp_v2/quality.py) at each close command with the episode's outcome "
     "to this .npz (data for Q of M; use --controller mpc_grasp_explore)",
 )
+parser.add_argument(
+    "--record_episodes",
+    default=None,
+    help="save every episode's end term, success, close flag and true yaw error at the close command [rad, nan if it "
+    "never closed] with its cell to this .npz",
+)
 parser.add_argument("--ref_cell", default="mid:0.5", help="sweep reference cell amplitude:freq (default mid:0.5)")
 parser.add_argument(
     "--tilt_limit_deg",
@@ -740,6 +746,24 @@ def main():
                 f"recorded {int(sel.sum())} closes ({float(rec['success'][sel].mean()) * 100:.1f} % success) to "
                 f"{args_cli.record_close}"
             )
+        if args_cli.record_episodes:
+            import numpy as np
+
+            os.makedirs(os.path.dirname(os.path.abspath(args_cli.record_episodes)), exist_ok=True)
+            np.savez_compressed(
+                args_cli.record_episodes,
+                done=done.cpu().numpy(),
+                success=rec["success"].cpu().numpy(),
+                closed=rec["closed"].cpu().numpy(),
+                end_term=end_term.cpu().numpy(),
+                end_names=np.array(names),
+                yaw_err_close=at_close["yaw_err"].cpu().numpy(),
+                cell=(torch.arange(n, device=dev) // k).cpu().numpy(),
+                cell_amp=np.array([a for a, _ in cells]),
+                cell_freq=np.array([f for _, f in cells]),
+                seed=args_cli.seed,
+            )
+            print(f"recorded {n} episodes to {args_cli.record_episodes}")
 
         rows = []
         print(
