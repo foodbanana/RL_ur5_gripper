@@ -1,8 +1,14 @@
-"""Write the v2 arm assembly URDF: RB10-1300 (E model) + wrist mount v2 + gripper bracket + RH-P12-RN(A) + D456.
+"""Write an arm assembly URDF: RB10-1300 (E model) + wrist mount + gripper bracket + RH-P12-RN(A) + D456.
 
-Output ``assets/data/source/rb10_1300e_rh_p12_d456/urdf/rb10_1300e_rh_p12_d456.urdf``, converted to USD by
-``scripts/convert_assets.py --assets rb10_1300e_rh_p12_d456``. The parts are read from their own sources, so the
-assembly follows them (no copied numbers, no copied meshes; mesh paths point into the sibling source folders):
+Mounts (``--mount``): ``v2`` (default) -> ``rb10_1300e_rh_p12_d456``, the D456 upright on wrist mount v2;
+``v3_demo`` -> ``rb10_1300e_rh_p12_d456_v3_demo``, the D456 upside down on wrist mount v3_demo (its bottom-face USB-C
+receptacle looks away from the tool axis) with the straight USB-C plug as a rigid box on the camera body; ``v2_ra`` ->
+``rb10_1300e_rh_p12_d456_v2_ra``, the D456 upright as on v2 on wrist mount v2_ra (v2 with a channel for a right-angle
+plug) with the right-angle plug head as a rigid box. Same links and joints otherwise.
+
+Output ``assets/data/source/<name>/urdf/<name>.urdf``, converted to USD by ``scripts/convert_assets.py --assets
+<name>``. The parts are read from their own sources, so the assembly follows them (no copied numbers, no copied
+meshes; mesh paths point into the sibling source folders):
 
 - arm: ``source/rb10_1300e`` (links, joints, meshes as is)
 - ``tool_flange`` (new, massless): the Control Box default TCP (URDF ``tcp``, drawing 115.3 mm from the wrist 2
@@ -14,19 +20,23 @@ assembly follows them (no copied numbers, no copied meshes; mesh paths point int
   45 deg on PCD 50 and the Ø6 pin hole on the PCD at link6 -z (RB10 manual Appendix C: ISO 9409-1-50-4-M6, pin
   between two bolts); :func:`check_holes` compares them with the mount. The mount's pin hole (0, -25) mm sits on
   the pin, its 4 bolt holes on the flange threads, and its camera tab (+y) points to link6 +z. Visual / collider /
-  mass from ``assets/wrist_mount_v2.py`` and ``source/wrist_mount_v2``.
+  mass from ``assets/wrist_mount_v<n>.py`` and ``source/wrist_mount_v<n>`` (v3_demo: plate and plug cradle colliders).
 - ``gripper_bracket``: the v1 bracket (``source/ur5_rh_p12_d435i``: link, joint at z 5 mm turned 90 deg about the tool
   axis, gripper at z 10 mm on it), unchanged.
 - gripper: ``source/rh_p12_rn_a`` (links, joints, mimic, ``rh_p12_rn_tcp``) under the bracket.
-- ``wrist_camera`` (D456 ``rear_mount`` frame, ROS camera_link axes) at ``wrist_mount_v2.camera_rear_mount_pose``,
+- ``wrist_camera`` (D456 ``rear_mount`` frame, ROS camera_link axes) at the mount's ``camera_rear_mount_pose``,
   body mesh / mass from ``assets/cameras.py``; ``wrist_camera_color_optical_frame`` and
-  ``wrist_camera_depth_optical_frame`` as in the camera USD (``scripts/build_camera_usd.py``).
+  ``wrist_camera_depth_optical_frame`` as in the camera USD (``scripts/build_camera_usd.py``). v3_demo: plus the USB-C
+  plug envelope (``wrist_mount_v3_demo.plug_box_camera``, mass ``PLUG_MASS``) as a second visual / collider of the body.
 
 Usage (from the repository root; no simulator):
 
     uv run python scripts/build_arm_assembly_urdf.py
+    uv run python scripts/build_arm_assembly_urdf.py --mount v3_demo
+    uv run python scripts/build_arm_assembly_urdf.py --mount v2_ra
 """
 
+import argparse
 import copy
 import math
 import xml.etree.ElementTree as ET
@@ -36,13 +46,41 @@ import numpy as np
 import trimesh
 from pxr import Usd, UsdGeom
 
-from drone_grasp_rl.assets import DRONE_GRASP_RL_ASSETS_DIR
-from drone_grasp_rl.assets import wrist_mount_v2 as wm
+from drone_grasp_rl.assets import DRONE_GRASP_RL_ASSETS_DIR, wrist_mount_v2, wrist_mount_v2_ra, wrist_mount_v3_demo
 from drone_grasp_rl.assets.cameras import D456
 
-NAME = "rb10_1300e_rh_p12_d456"
 SRC = DRONE_GRASP_RL_ASSETS_DIR / "source"
-OUT = SRC / NAME / "urdf" / f"{NAME}.urdf"
+MOUNTS = {
+    "v2": {
+        "name": "rb10_1300e_rh_p12_d456",
+        "module": wrist_mount_v2,
+        "folder": "wrist_mount_v2",
+        "visual": "wrist_mount_v2_t10.stl",
+        "colliders": ["wrist_mount_v2_collision_plate.stl"],
+        "camera_pose": lambda: wrist_mount_v2.camera_rear_mount_pose("d456"),
+        "plug": False,
+    },
+    "v3_demo": {
+        "name": "rb10_1300e_rh_p12_d456_v3_demo",
+        "module": wrist_mount_v3_demo,
+        "folder": "wrist_mount_v3_demo",
+        "visual": "wrist_mount_v3_demo_t10.stl",
+        "colliders": ["wrist_mount_v3_demo_collision_plate.stl", "wrist_mount_v3_demo_collision_cradle.stl"],
+        "camera_pose": wrist_mount_v3_demo.camera_rear_mount_pose,
+        "plug": True,
+    },
+    "v2_ra": {
+        "name": "rb10_1300e_rh_p12_d456_v2_ra",
+        "module": wrist_mount_v2_ra,
+        "folder": "wrist_mount_v2_ra",
+        "visual": "wrist_mount_v2_ra_t10.stl",
+        "colliders": ["wrist_mount_v2_ra_collision_plate.stl"],
+        "camera_pose": lambda: wrist_mount_v2_ra.camera_rear_mount_pose("d456"),
+        "plug": True,
+    },
+}
+"""Mount -> assembly name, numbers module, source folder, visual STL, collider STLs, D456 pose, USB plug body."""
+wm = wrist_mount_v2  # flange side numbers (identical in all mounts)
 
 R_FLANGE = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]).T
 """Columns: ``tool_flange`` x, y, z in ``link6`` (x = x6, y = z6, z = -y6 tool axis); the pin hole is at -y = -z6."""
@@ -207,12 +245,32 @@ def camera_parts():
     return r_vis, shift, size, frames
 
 
+def combined_inertial(parts):
+    """Mass, CoM and inertia about the CoM of rigid boxes ``(mass, center, size)`` in one link frame."""
+    m = sum(p[0] for p in parts)
+    com = sum(p[0] * np.asarray(p[1]) for p in parts) / m
+    inertia = np.zeros((3, 3))
+    for mi, c, (a, b, h) in parts:
+        box = mi / 12 * np.diag([b**2 + h**2, a**2 + h**2, a**2 + b**2])
+        d = np.asarray(c) - com
+        inertia += box + mi * (d @ d * np.eye(3) - np.outer(d, d))
+    return m, com, inertia
+
+
 def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--mount", choices=tuple(MOUNTS), default="v2")
+    mount = MOUNTS[ap.parse_args().mount]
+    mod, name = mount["module"], mount["name"]
+    out = SRC / name / "urdf" / f"{name}.urdf"
+    flange = ("PLATE_T", "RIM_H", "POCKET_D", "DISK_R", "BORE_D", "BOLT_PCD", "BOLT_D", "PIN_POS", "PIN_D")
+    if any(getattr(mod, k) != getattr(wm, k) for k in flange):
+        raise RuntimeError(f"{mount['folder']}: flange side differs from wrist_mount_v2 (the checks below use v2's)")
     arm = ET.parse(SRC / "rb10_1300e" / "urdf" / "rb10_1300e.urdf").getroot()
     grip = ET.parse(SRC / "rh_p12_rn_a" / "urdf" / "rh_p12_rn_a.urdf").getroot()
     v1 = ET.parse(SRC / "ur5_rh_p12_d435i" / "urdf" / "ur5_rh_p12_d435i.urdf").getroot()
 
-    robot = ET.Element("robot", name=NAME)
+    robot = ET.Element("robot", name=name)
     robot.append(ET.Comment(" Generated by scripts/build_arm_assembly_urdf.py; do not edit. See ../README.md. "))
     for e in arm:
         if e.tag in ("link", "joint"):
@@ -226,18 +284,17 @@ def main():
     robot.append(fixed("tool_flange_joint", "link6", "tool_flange", flange_pos, R_FLANGE))
     ET.SubElement(robot, "link", name="tool_flange")
 
-    # wrist mount v2 on the flange face
+    # wrist mount on the flange face
     robot.append(fixed("wrist_mount_joint", "tool_flange", "wrist_mount", (0.0, 0.0, face)))
     link = ET.SubElement(robot, "link", name="wrist_mount")
-    stl = "../../wrist_mount_v2/"
+    stl = f"../../{mount['folder']}/"
     black = ET.Element("material", name="mount_black")
     ET.SubElement(black, "color", rgba="0.12 0.12 0.12 1")
     mm = "0.001 0.001 0.001"
-    link.append(geom("visual", (0, 0, 0), None, ET.Element("mesh", filename=stl + "wrist_mount_v2_t10.stl", scale=mm),
-                     black))  # fmt: skip
-    plate = ET.Element("mesh", filename=stl + "wrist_mount_v2_collision_plate.stl", scale=mm)
-    link.append(geom("collision", (0, 0, 0), None, plate))
-    link.append(inertial(wm.PRINT_MASS, wm.PRINT_COM, wm.PRINT_INERTIA))
+    link.append(geom("visual", (0, 0, 0), None, ET.Element("mesh", filename=stl + mount["visual"], scale=mm), black))
+    for collider in mount["colliders"]:
+        link.append(geom("collision", (0, 0, 0), None, ET.Element("mesh", filename=stl + collider, scale=mm)))
+    link.append(inertial(mod.PRINT_MASS, mod.PRINT_COM, mod.PRINT_INERTIA))
 
     # v1 gripper bracket and its joints, unchanged
     for e in v1:
@@ -254,7 +311,7 @@ def main():
             robot.append(e)
 
     # D456 on the mount
-    pos, rot_rows = wm.camera_rear_mount_pose("d456")
+    pos, rot_rows = mount["camera_pose"]()
     R_cam = np.array(rot_rows)  # rows of R: camera axes are its columns
     robot.append(fixed("wrist_camera_joint", "wrist_mount", "wrist_camera", pos, R_cam))
     r_vis, shift, size, frames = camera_parts()
@@ -265,23 +322,29 @@ def main():
                                                          scale="0.001 0.001 0.001"), alu))  # fmt: skip
     center = (size[0] / 2, 0.0, 0.0)
     link.append(geom("collision", center, None, ET.Element("box", size=fmt(size))))
-    m = D456.mass
-    box_i = (m / 12 * (size[1] ** 2 + size[2] ** 2), m / 12 * (size[0] ** 2 + size[2] ** 2),
-             m / 12 * (size[0] ** 2 + size[1] ** 2))  # fmt: skip
-    link.append(inertial(m, center, ((box_i[0], 0, 0), (0, box_i[1], 0), (0, 0, box_i[2]))))
+    boxes = [(D456.mass, center, size)]
+    if mount["plug"]:  # straight USB-C plug on the bottom face, rigid with the camera
+        p_center, p_size = mod.plug_box_camera()
+        rubber = ET.Element("material", name="plug_black")
+        ET.SubElement(rubber, "color", rgba="0.05 0.05 0.05 1")
+        link.append(geom("visual", p_center, None, ET.Element("box", size=fmt(p_size)), rubber))
+        link.append(geom("collision", p_center, None, ET.Element("box", size=fmt(p_size))))
+        boxes.append((mod.PLUG_MASS, p_center, p_size))
+    m, com, inertia = combined_inertial(boxes)
+    link.append(inertial(m, com, inertia.tolist()))
     for f, (p, R) in frames.items():
         robot.append(fixed(f"wrist_camera_{f}_joint", "wrist_camera", f"wrist_camera_{f}", p, R))
         ET.SubElement(robot, "link", name=f"wrist_camera_{f}")
 
     ET.indent(robot, space="  ")
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text('<?xml version="1.0"?>\n' + ET.tostring(robot, encoding="unicode") + "\n")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text('<?xml version="1.0"?>\n' + ET.tostring(robot, encoding="unicode") + "\n")
 
     # summary
     masses = {lk.get("name"): float(lk.find("inertial/mass").get("value")) for lk in robot.iter("link")
               if lk.find("inertial") is not None}  # fmt: skip
     tool = {k: v for k, v in masses.items() if not k.startswith("link")}
-    print(f"[assembly] {OUT.relative_to(Path.cwd()) if OUT.is_relative_to(Path.cwd()) else OUT}")
+    print(f"[assembly] {out.relative_to(Path.cwd()) if out.is_relative_to(Path.cwd()) else out}")
     print(f"  links {len(masses)} with mass, total {sum(masses.values()):.4f} kg; on the flange "
           f"{sum(tool.values()):.4f} kg: " + ", ".join(f"{k} {v:.4f}" for k, v in tool.items()))  # fmt: skip
     print(f"  {spigot}")

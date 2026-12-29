@@ -19,6 +19,10 @@ Assets (``--assets``, default ``ur5_rh_p12_d435i`` so that a plain run never rew
 - ``rb10_1300e``: the Rainbow Robotics RB10-1300 arm alone (E-series model, ``source/rb10_1300e``), for v2
 - ``rb10_1300e_rh_p12_d456``: the v2 arm assembly (RB10 + wrist mount v2 + gripper + D456); its URDF is written by
   ``scripts/build_arm_assembly_urdf.py``
+- ``rb10_1300e_rh_p12_d456_v3_demo``: the same with wrist mount v3_demo (D456 upside down, USB-C plug on the camera
+  body); ``scripts/build_arm_assembly_urdf.py --mount v3_demo``
+- ``rb10_1300e_rh_p12_d456_v2_ra``: the same with wrist mount v2_ra (D456 upright as v2, right-angle USB-C plug head
+  on the camera body); ``scripts/build_arm_assembly_urdf.py --mount v2_ra``
 
 Usage (from the repository root):
 
@@ -26,6 +30,8 @@ Usage (from the repository root):
     uv run --extra isaacsim python scripts/convert_assets.py --assets rh_p12_rn_a
     uv run --extra isaacsim python scripts/convert_assets.py --assets rb10_1300e
     uv run --extra isaacsim python scripts/convert_assets.py --assets rb10_1300e_rh_p12_d456
+    uv run --extra isaacsim python scripts/convert_assets.py --assets rb10_1300e_rh_p12_d456_v3_demo
+    uv run --extra isaacsim python scripts/convert_assets.py --assets rb10_1300e_rh_p12_d456_v2_ra
     uv run python scripts/convert_assets.py --fixups_only --assets ur5_rh_p12_d435i rh_p12_rn_a
 """
 
@@ -39,11 +45,28 @@ from isaaclab.utils.version import standalone_importers_available
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "src" / "drone_grasp_rl" / "assets" / "data"
-ASSETS = ("ur5_rh_p12_d435i", "rh_p12_rn_a", "rb10_1300e", "rb10_1300e_rh_p12_d456")
+ASSETS = (
+    "ur5_rh_p12_d435i",
+    "rh_p12_rn_a",
+    "rb10_1300e",
+    "rb10_1300e_rh_p12_d456",
+    "rb10_1300e_rh_p12_d456_v3_demo",
+    "rb10_1300e_rh_p12_d456_v2_ra",
+)
 """Convertible assets: source ``source/<name>/urdf/<name>.urdf`` -> ``robots/<name>/<name>/<name>.usda``."""
-GRIPPER_ASSETS = ("ur5_rh_p12_d435i", "rh_p12_rn_a", "rb10_1300e_rh_p12_d456")
+GRIPPER_ASSETS = (
+    "ur5_rh_p12_d435i",
+    "rh_p12_rn_a",
+    "rb10_1300e_rh_p12_d456",
+    "rb10_1300e_rh_p12_d456_v3_demo",
+    "rb10_1300e_rh_p12_d456_v2_ra",
+)
 """Assets that contain the gripper (its mimic fixup)."""
-BOLTED_PAIRS = {"rb10_1300e_rh_p12_d456": [("link6", "wrist_mount")]}
+BOLTED_PAIRS = {
+    "rb10_1300e_rh_p12_d456": [("link6", "wrist_mount")],
+    "rb10_1300e_rh_p12_d456_v3_demo": [("link6", "wrist_mount")],
+    "rb10_1300e_rh_p12_d456_v2_ra": [("link6", "wrist_mount")],
+}
 """Bodies bolted together whose colliders touch although no joint connects them directly (``link6`` -> ``tool_flange``
 -> ``wrist_mount``: the mount sits on the flange face). With self collisions on (``assets/arms.py``) PhysX and Newton
 would make permanent contacts between them, so each pair gets ``physics:filteredPairs``."""

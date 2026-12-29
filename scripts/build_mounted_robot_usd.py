@@ -33,7 +33,11 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from drone_grasp_rl.assets import DRONE_GRASP_RL_ASSETS_DIR  # noqa: E402
-from drone_grasp_rl.assets.arms import RB10_1300E_RH_P12_D456_USD_PATH  # noqa: E402
+from drone_grasp_rl.assets.arms import (  # noqa: E402
+    RB10_1300E_RH_P12_D456_USD_PATH,
+    RB10_1300E_RH_P12_D456_V2_RA_USD_PATH,
+    RB10_1300E_RH_P12_D456_V3_DEMO_USD_PATH,
+)
 from drone_grasp_rl.assets.bases import STEWART_TOP_BODY  # noqa: E402
 from drone_grasp_rl.assets.robots import BODY_PRIM_PATHS, UR5_RHP12_USD_PATH  # noqa: E402
 from drone_grasp_rl.assets.stewart import STEWART_USD_PATH  # noqa: E402
@@ -57,6 +61,8 @@ _RB10 = {
     "arm_root_body": "Geometry/link0",  # base mount face at z = 0
     "filtered_arm_bodies": ["Geometry/link0"],
 }
+_RB10_V3_DEMO = {**_RB10, "arm_usd": RB10_1300E_RH_P12_D456_V3_DEMO_USD_PATH}  # wrist mount v3_demo
+_RB10_V2_RA = {**_RB10, "arm_usd": RB10_1300E_RH_P12_D456_V2_RA_USD_PATH}  # wrist mount v2_ra
 _STEWART_V2 = {"base_mount_body": TOP_BODY, "mount_pos": ARM_MOUNT_POS, "mount_yaw_deg": 0.0}  # = arm_mount frame
 MOUNTS = {
     "ur5_on_stewart": {
@@ -69,6 +75,14 @@ MOUNTS = {
     # v2: RB10 wrist assembly on the Stewart v2 versions (``stable`` uses the ``sim`` USD)
     "rb10_1300e_rh_p12_d456_on_stewart_sim": {**_RB10, **_STEWART_V2, "base_usd": STEWART_SIM_USD_PATH},
     "rb10_1300e_rh_p12_d456_on_stewart_real": {**_RB10, **_STEWART_V2, "base_usd": STEWART_REAL_USD_PATH},
+    "rb10_1300e_rh_p12_d456_v3_demo_on_stewart_sim": {**_RB10_V3_DEMO, **_STEWART_V2, "base_usd": STEWART_SIM_USD_PATH},
+    "rb10_1300e_rh_p12_d456_v3_demo_on_stewart_real": {
+        **_RB10_V3_DEMO,
+        **_STEWART_V2,
+        "base_usd": STEWART_REAL_USD_PATH,
+    },
+    "rb10_1300e_rh_p12_d456_v2_ra_on_stewart_sim": {**_RB10_V2_RA, **_STEWART_V2, "base_usd": STEWART_SIM_USD_PATH},
+    "rb10_1300e_rh_p12_d456_v2_ra_on_stewart_real": {**_RB10_V2_RA, **_STEWART_V2, "base_usd": STEWART_REAL_USD_PATH},
 }
 """Mounted robots: output name -> arm and base USDs, the arm root body, the base mount body and the arm root's pose
 in the mount body's frame (position [m], yaw [deg])."""

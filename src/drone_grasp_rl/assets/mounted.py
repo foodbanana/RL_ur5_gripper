@@ -43,18 +43,43 @@ RB10_ON_STEWART_V2_USD = {
 }
 """v2 Stewart version -> mounted USD of the RB10 wrist assembly (``stable`` uses the ``sim`` platform held at zero)."""
 
+RB10_V3_DEMO_ON_STEWART_V2_USD = {
+    "stable": "rb10_1300e_rh_p12_d456_v3_demo_on_stewart_sim",
+    "sim": "rb10_1300e_rh_p12_d456_v3_demo_on_stewart_sim",
+    "real": "rb10_1300e_rh_p12_d456_v3_demo_on_stewart_real",
+}
+"""The same with wrist mount v3_demo (``arms.RB10_1300E_RH_P12_D456_V3_DEMO_CFG``)."""
 
-def rb10_on_stewart_v2_cfg(version: str = "sim") -> ArticulationCfg:
-    """The RB10 wrist assembly (``arms.RB10_1300E_RH_P12_D456_CFG``) on a v2 Stewart version, one articulation.
+RB10_V2_RA_ON_STEWART_V2_USD = {
+    "stable": "rb10_1300e_rh_p12_d456_v2_ra_on_stewart_sim",
+    "sim": "rb10_1300e_rh_p12_d456_v2_ra_on_stewart_sim",
+    "real": "rb10_1300e_rh_p12_d456_v2_ra_on_stewart_real",
+}
+"""The same with wrist mount v2_ra (``arms.RB10_1300E_RH_P12_D456_V2_RA_CFG``)."""
+
+
+def rb10_on_stewart_v2_cfg(version: str = "sim", mount: str = "v2") -> ArticulationCfg:
+    """The RB10 wrist assembly on a v2 Stewart version, one articulation. ``mount``: ``"v2"``
+    (``arms.RB10_1300E_RH_P12_D456_CFG``), ``"v3_demo"`` (``RB10_1300E_RH_P12_D456_V3_DEMO_CFG``) or ``"v2_ra"``
+    (``RB10_1300E_RH_P12_D456_V2_RA_CFG``).
 
     The arm base (``link0``) sits on the top plate's ``arm_mount`` frame. Joints: the platform's (``sim``: ``top_*``,
     ``real``: ``leg_*`` and the passive leg joints), the six arm joints and the gripper. Prim paths below the robot
     prim are the assembly's (``arms.RB10_1300E_RH_P12_D456_PRIM_PATHS``); the platform is under ``Base``.
     Drive the platform with ``stewart_v2.sim_joint_targets`` / ``real_leg_targets`` + ``real_leg_velocity_targets``.
     """
-    from .arms import RB10_1300E_RH_P12_D456_CFG
+    from .arms import (
+        RB10_1300E_RH_P12_D456_CFG,
+        RB10_1300E_RH_P12_D456_V2_RA_CFG,
+        RB10_1300E_RH_P12_D456_V3_DEMO_CFG,
+    )
     from .stewart_v2 import stewart_v2_cfg
 
-    if version not in RB10_ON_STEWART_V2_USD:
-        raise ValueError(f"unknown Stewart version {version!r}, expected one of {tuple(RB10_ON_STEWART_V2_USD)}")
-    return mounted_robot_cfg(RB10_1300E_RH_P12_D456_CFG, stewart_v2_cfg(version), RB10_ON_STEWART_V2_USD[version])
+    arm_cfg, usds = {
+        "v2": (RB10_1300E_RH_P12_D456_CFG, RB10_ON_STEWART_V2_USD),
+        "v3_demo": (RB10_1300E_RH_P12_D456_V3_DEMO_CFG, RB10_V3_DEMO_ON_STEWART_V2_USD),
+        "v2_ra": (RB10_1300E_RH_P12_D456_V2_RA_CFG, RB10_V2_RA_ON_STEWART_V2_USD),
+    }[mount]
+    if version not in usds:
+        raise ValueError(f"unknown Stewart version {version!r}, expected one of {tuple(usds)}")
+    return mounted_robot_cfg(arm_cfg, stewart_v2_cfg(version), usds[version])

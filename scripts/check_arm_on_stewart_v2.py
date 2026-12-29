@@ -17,7 +17,7 @@ Usage (from the repository root):
 
     uv run --extra isaacsim python scripts/check_arm_on_stewart_v2.py --backend isaacsim_physx --version sim
     uv run python scripts/check_arm_on_stewart_v2.py --backend newton_mjwarp --version real
-    # --version stable | sim | real
+    # --version stable | sim | real; --mount v3_demo | v2_ra for the other wrist mounts (37.759 kg)
 """
 
 import argparse
@@ -29,6 +29,7 @@ from isaaclab.app import add_launcher_args, launch_simulation
 parser = argparse.ArgumentParser(description="Check the RB10 wrist assembly on the v2 Stewart platform.")
 parser.add_argument("--backend", default="isaacsim_physx", choices=["isaacsim_physx", "newton_mjwarp"])
 parser.add_argument("--version", default="sim", choices=["stable", "sim", "real"])
+parser.add_argument("--mount", default="v2", choices=["v2", "v3_demo", "v2_ra"], help="wrist mount of the arm assembly")
 add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.physics = args_cli.backend
@@ -48,13 +49,20 @@ from drone_grasp_rl.assets.arms import (  # noqa: E402
     RB10_1300E_HOME_JOINT_POS,
     RB10_1300E_JOINT_NAMES,
     RB10_1300E_RH_P12_D456_URDF_PATH,
+    RB10_1300E_RH_P12_D456_V2_RA_URDF_PATH,
+    RB10_1300E_RH_P12_D456_V3_DEMO_URDF_PATH,
 )
 from drone_grasp_rl.assets.grippers import GRIPPER_JOINT_NAME, GRIPPER_MIMIC_JOINT_NAMES  # noqa: E402
 from drone_grasp_rl.assets.mounted import rb10_on_stewart_v2_cfg  # noqa: E402
 from drone_grasp_rl.physics import PHYSICS_VARIANT, SIM_DT, DroneGraspPhysicsCfg  # noqa: E402
 
 physics_cfg = getattr(DroneGraspPhysicsCfg(), args_cli.backend)
-robot_cfg = rb10_on_stewart_v2_cfg(args_cli.version)
+robot_cfg = rb10_on_stewart_v2_cfg(args_cli.version, args_cli.mount)
+ASM_URDF = {
+    "v2": RB10_1300E_RH_P12_D456_URDF_PATH,
+    "v3_demo": RB10_1300E_RH_P12_D456_V3_DEMO_URDF_PATH,
+    "v2_ra": RB10_1300E_RH_P12_D456_V2_RA_URDF_PATH,
+}[args_cli.mount]
 robot_cfg.spawn.variants = {"Physics": PHYSICS_VARIANT[args_cli.backend]}
 LIMITS = {  # (rest / react, track) position [m] and angle [deg]
     "stable": ((1e-3, 0.05), (1e-3, 0.05)),
@@ -120,9 +128,9 @@ def main():
 
         # 2. mass
         masses = robot.data.body_mass.torch[0].cpu().numpy()
-        asm = {lk.get("name") for lk in ET.parse(RB10_1300E_RH_P12_D456_URDF_PATH).getroot().iter("link")}
+        asm = {lk.get("name") for lk in ET.parse(ASM_URDF).getroot().iter("link")}
         arm_mass = float(sum(m for n, m in zip(bn, masses, strict=True) if n in asm))
-        ref = urdf_total_mass(RB10_1300E_RH_P12_D456_URDF_PATH)
+        ref = urdf_total_mass(ASM_URDF)
         results.append(
             (
                 "mass",

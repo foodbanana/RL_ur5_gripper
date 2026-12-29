@@ -71,7 +71,7 @@ RB10_1300E_RATED_TORQUE = {
 """Rated (continuous) joint torque [N·m] (same source). Not enforced; checks report time above it."""
 
 RB10_1300E_MAX_VELOCITY = 3.14159
-"""Joint speed limit [rad/s] = 180 deg/s, all joints (RB10-1300 manual v3.2.1, Appendix A)."""
+"""Joint speed limit [rad/s] = 180 deg/s, all joints (RB10-1300 manual v3_demo.2.1, Appendix A)."""
 
 RB10_1300E_GEAR_RATIO = 100.0
 """Joint gear ratio (Rainbow Robotics support). The rotor inertia is not published, so no armature is set."""
@@ -197,3 +197,59 @@ RB10_1300E_RH_P12_D456_CFG = RB10_1300E_CFG.replace(
 )
 """v2 arm assembly, base fixed at the spawn pose (the Stewart top plate later), home pose, gripper open. Arm drives
 from :data:`RB10_1300E_ACTUATORS`, gripper drives from ``grippers.RH_P12_RN_A_ACTUATORS`` (leader ``rh_r1_joint``)."""
+
+
+# --- wrist mount v3_demo: the same assembly with the D456 upside down and its straight USB-C plug -------------------
+
+RB10_1300E_RH_P12_D456_V3_DEMO_USD_PATH = (
+    DRONE_GRASP_RL_ASSETS_DIR
+    / "robots/rb10_1300e_rh_p12_d456_v3_demo/rb10_1300e_rh_p12_d456_v3_demo/rb10_1300e_rh_p12_d456_v3_demo.usda"
+)
+"""Assembly USD: ``scripts/build_arm_assembly_urdf.py --mount v3_demo``, then
+``scripts/convert_assets.py --assets rb10_1300e_rh_p12_d456_v3_demo``."""
+
+RB10_1300E_RH_P12_D456_V3_DEMO_URDF_PATH = (
+    DRONE_GRASP_RL_ASSETS_DIR / "source/rb10_1300e_rh_p12_d456_v3_demo/urdf/rb10_1300e_rh_p12_d456_v3_demo.urdf"
+)
+"""Generated source URDF of the v3_demo assembly (root link ``link0``)."""
+
+RB10_1300E_RH_P12_D456_V3_DEMO_TOOL_MASS = 0.6640
+"""[kg] on the flange: mount v3_demo 0.0400 (estimate) + bracket 0.080 + gripper 0.416 + D456 0.116 + USB-C plug 0.012
+(generic)."""
+
+RB10_1300E_RH_P12_D456_V3_DEMO_CFG = RB10_1300E_RH_P12_D456_CFG.replace(
+    spawn=RB10_1300E_RH_P12_D456_CFG.spawn.replace(usd_path=str(RB10_1300E_RH_P12_D456_V3_DEMO_USD_PATH)),
+)
+"""v2 arm assembly with wrist mount v3_demo (``assets/wrist_mount_v3_demo.py``): same links, joints, prim paths
+(:data:`RB10_1300E_RH_P12_D456_PRIM_PATHS`), drives and initial state. The D456 is rotated 180 deg about its optical
+axis (its bottom-face USB-C receptacle looks away from the tool axis), so ``wrist_camera_color_optical_frame`` sits
+where v2's does, rotated 180 deg about its z: the raw image is v2's turned 180 deg (fingers at the top), and the depth
+origin (left imager) is on the other side of the color lens. The ``wrist_camera`` body also carries the plug
+envelope (collider, generic size) and ``wrist_mount`` the plug cradle."""
+
+
+# --- wrist mount v2_ra: v2 with a channel for a right-angle USB-C plug (camera and view as v2) --------------------
+
+RB10_1300E_RH_P12_D456_V2_RA_USD_PATH = (
+    DRONE_GRASP_RL_ASSETS_DIR
+    / "robots/rb10_1300e_rh_p12_d456_v2_ra/rb10_1300e_rh_p12_d456_v2_ra/rb10_1300e_rh_p12_d456_v2_ra.usda"
+)
+"""Assembly USD: ``scripts/build_arm_assembly_urdf.py --mount v2_ra``, then
+``scripts/convert_assets.py --assets rb10_1300e_rh_p12_d456_v2_ra``."""
+
+RB10_1300E_RH_P12_D456_V2_RA_URDF_PATH = (
+    DRONE_GRASP_RL_ASSETS_DIR / "source/rb10_1300e_rh_p12_d456_v2_ra/urdf/rb10_1300e_rh_p12_d456_v2_ra.urdf"
+)
+"""Generated source URDF of the v2_ra assembly (root link ``link0``)."""
+
+RB10_1300E_RH_P12_D456_V2_RA_TOOL_MASS = 0.6639
+"""[kg] on the flange: mount v2_ra 0.0419 (estimate) + bracket 0.080 + gripper 0.416 + D456 0.116 + right-angle plug
+0.010 (generic)."""
+
+RB10_1300E_RH_P12_D456_V2_RA_CFG = RB10_1300E_RH_P12_D456_CFG.replace(
+    spawn=RB10_1300E_RH_P12_D456_CFG.spawn.replace(usd_path=str(RB10_1300E_RH_P12_D456_V2_RA_USD_PATH)),
+)
+"""v2 arm assembly with wrist mount v2_ra (``assets/wrist_mount_v2_ra.py``): v2's mount with a channel for a
+right-angle USB-C plug, the D456 upright exactly as on v2 (same camera pose, view and images as
+:data:`RB10_1300E_RH_P12_D456_CFG`). Same links, joints, prim paths, drives and initial state; the ``wrist_camera``
+body also carries the plug head (collider, generic size)."""

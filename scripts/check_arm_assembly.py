@@ -1,9 +1,10 @@
-"""Check the v2 arm assembly (``assets/arms.py`` ``RB10_1300E_RH_P12_D456_CFG``): RB10 + wrist mount v2 + gripper
+"""Check the v2 arm assembly (``assets/arms.py`` ``RB10_1300E_RH_P12_D456_CFG``; ``--mount v3_demo``: the D456 upside
+down on wrist mount v3_demo, ``--mount v2_ra``: v2 with a right-angle USB-C channel): RB10 + wrist mount + gripper
 bracket + RH-P12-RN(A) + D456, base fixed at the world origin. Prints PASS/FAIL (INFO is not graded):
 
 1. names     six arm joints, the gripper leader and its three mimic followers; the mount, bracket, gripper and
              camera bodies
-2. mass      total mass equals the generated URDF (37.750 kg; on the flange 0.655 kg)
+2. mass      total mass equals the generated URDF (v2 37.750 kg, on the flange 0.655 kg; v3_demo and v2_ra 0.664 kg)
 3. frames    gripper TCP (``rh_p12_rn_base`` + 0.11 m) and the camera body (``wrist_camera``) vs URDF forward
              kinematics at three held poses: < 1 mm, < 0.2 deg
 4. clear     no finger inside the camera body box, gripper open and closed (geometry, from the colliders; the
@@ -18,6 +19,7 @@ Usage (from the repository root):
 
     uv run --extra isaacsim python scripts/check_arm_assembly.py --backend isaacsim_physx
     uv run python scripts/check_arm_assembly.py --backend newton_mjwarp
+    uv run --extra isaacsim python scripts/check_arm_assembly.py --backend isaacsim_physx --mount v3_demo
 """
 
 import argparse
@@ -27,6 +29,7 @@ from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description="Check the v2 arm assembly.")
 parser.add_argument("--backend", default="isaacsim_physx", choices=["isaacsim_physx", "newton_mjwarp"])
+parser.add_argument("--mount", default="v2", choices=["v2", "v3_demo", "v2_ra"], help="wrist mount of the assembly")
 add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.physics = args_cli.backend
@@ -46,6 +49,12 @@ from drone_grasp_rl.assets.arms import (  # noqa: E402
     RB10_1300E_RH_P12_D456_CFG,
     RB10_1300E_RH_P12_D456_TOOL_MASS,
     RB10_1300E_RH_P12_D456_URDF_PATH,
+    RB10_1300E_RH_P12_D456_V2_RA_CFG,
+    RB10_1300E_RH_P12_D456_V2_RA_TOOL_MASS,
+    RB10_1300E_RH_P12_D456_V2_RA_URDF_PATH,
+    RB10_1300E_RH_P12_D456_V3_DEMO_CFG,
+    RB10_1300E_RH_P12_D456_V3_DEMO_TOOL_MASS,
+    RB10_1300E_RH_P12_D456_V3_DEMO_URDF_PATH,
 )
 from drone_grasp_rl.assets.grippers import (  # noqa: E402
     FINGER_BODY_NAMES,
@@ -64,7 +73,20 @@ STRETCHED = [0, 90, 0, 0, 0, 0]
 HOME = [0, 0, 90, 0, 90, 0]
 
 physics_cfg = getattr(DroneGraspPhysicsCfg(), args_cli.backend)
-robot_cfg = replace(RB10_1300E_RH_P12_D456_CFG, prim_path="{ENV_REGEX_NS}/Robot")
+ASM_CFG, ASM_TOOL_MASS, ASM_URDF = {
+    "v2": (RB10_1300E_RH_P12_D456_CFG, RB10_1300E_RH_P12_D456_TOOL_MASS, RB10_1300E_RH_P12_D456_URDF_PATH),
+    "v3_demo": (
+        RB10_1300E_RH_P12_D456_V3_DEMO_CFG,
+        RB10_1300E_RH_P12_D456_V3_DEMO_TOOL_MASS,
+        RB10_1300E_RH_P12_D456_V3_DEMO_URDF_PATH,
+    ),
+    "v2_ra": (
+        RB10_1300E_RH_P12_D456_V2_RA_CFG,
+        RB10_1300E_RH_P12_D456_V2_RA_TOOL_MASS,
+        RB10_1300E_RH_P12_D456_V2_RA_URDF_PATH,
+    ),
+}[args_cli.mount]
+robot_cfg = replace(ASM_CFG, prim_path="{ENV_REGEX_NS}/Robot")
 robot_cfg.spawn.variants = {"Physics": PHYSICS_VARIANT[args_cli.backend]}
 
 
@@ -89,10 +111,10 @@ def finger_camera_gap(q_grip: float) -> float:
 
     import trimesh  # after the app is up (an early import crashed Kit at startup)
 
-    root = ET.parse(RB10_1300E_RH_P12_D456_URDF_PATH).getroot()
+    root = ET.parse(ASM_URDF).getroot()
     links = {lk.get("name"): lk for lk in root.iter("link")}
     q = {GRIPPER_JOINT_NAME: q_grip, **{j: q_grip for j in GRIPPER_MIMIC_JOINT_NAMES}}
-    t_cam = urdf_fk(RB10_1300E_RH_P12_D456_URDF_PATH, q, "wrist_camera")
+    t_cam = urdf_fk(ASM_URDF, q, "wrist_camera")
     box = links["wrist_camera"].find("collision")
     size = np.array(list(map(float, box.find("geometry/box").get("size").split())))
     center = np.array(list(map(float, box.find("origin").get("xyz").split())))
@@ -100,10 +122,10 @@ def finger_camera_gap(q_grip: float) -> float:
     for name in FINGER_BODY_NAMES:
         col = links[name].find("collision")
         mesh = col.find("geometry/mesh")
-        path = (RB10_1300E_RH_P12_D456_URDF_PATH.parent / mesh.get("filename")).resolve()
+        path = (ASM_URDF.parent / mesh.get("filename")).resolve()
         m = trimesh.load(path, force="mesh")
         m.apply_scale(float(mesh.get("scale", "1 1 1").split()[0]))
-        t = np.linalg.inv(t_cam) @ urdf_fk(RB10_1300E_RH_P12_D456_URDF_PATH, q, name)
+        t = np.linalg.inv(t_cam) @ urdf_fk(ASM_URDF, q, name)
         pts = np.asarray(m.vertices) @ t[:3, :3].T + t[:3, 3] - center  # in the box frame
         d = np.maximum(np.abs(pts) - size / 2, 0.0)
         gap = min(gap, float(np.linalg.norm(d, axis=1).min()))
@@ -134,12 +156,12 @@ def main():
 
         # 2. mass
         masses = robot.data.body_mass.torch[0].cpu().numpy()
-        total, ref = float(masses.sum()), urdf_total_mass(RB10_1300E_RH_P12_D456_URDF_PATH)
+        total, ref = float(masses.sum()), urdf_total_mass(ASM_URDF)
         tool = float(sum(masses[bn.index(n)] for n in TOOL_BODIES))
         results.append(
             (
                 "mass",
-                abs(total - ref) < 1e-3 and abs(tool - RB10_1300E_RH_P12_D456_TOOL_MASS) < 1e-3,
+                abs(total - ref) < 1e-3 and abs(tool - ASM_TOOL_MASS) < 1e-3,
                 f"sim {total:.4f} kg, urdf {ref:.4f} kg; on the flange {tool:.4f} kg",
             )
         )
@@ -188,7 +210,7 @@ def main():
             t0 = np.linalg.inv(pose_of("link0"))
             for name, off in (("rh_p12_rn_base", TCP_OFFSET_POS), ("wrist_camera", (0.0, 0.0, 0.0))):
                 t_sim = t0 @ pose_of(name)
-                t_ref = urdf_fk(RB10_1300E_RH_P12_D456_URDF_PATH, q, name)
+                t_ref = urdf_fk(ASM_URDF, q, name)
                 p_sim = (t_sim @ np.array([*off, 1.0]))[:3]
                 p_ref = (t_ref @ np.array([*off, 1.0]))[:3]
                 r_err = t_sim[:3, :3].T @ t_ref[:3, :3]

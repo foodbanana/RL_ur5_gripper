@@ -375,6 +375,19 @@ v2는 처음부터 새로 학습하므로 필수는 아니지만, v2 설계 근�
   치수 `assets/wrist_mount_v2.py`, 출력 `assets/data/source/wrist_mount_v2/`(STEP, STL, 충돌판 STL, 미리보기).
   플랜지 쪽은 v1과 같다(RB10 플랜지도 ISO 9409-1-50-4-M6). 10° 기울어진 면에 D435i M3 ×2(간격 45, 구멍 중심 x −32.5)와
   D456 M4 ×2(간격 95, 구멍 중심 x +11.5)를 뚫어, 어느 카메라든 컬러 렌즈가 그리퍼 중심선(x = 0)에 온다.
+- **마운트 v3_demo (2026-12-29, 인쇄 전, 미확정 데모, v2 에셋은 그대로)**: D456의 USB-C 단자는 아랫면에 있다(데이터시트 Fig. 10-15). v2는
+  카메라가 정방향이라 아랫면이 공구축을 향하고, 일자형 플러그는 그리퍼 브래킷(약 17 mm)과 link6(약 26 mm)에 막힌다.
+  v3_demo는 카메라를 광축 기준 180° 돌려 달아 단자가 바깥을 향한다: `tools/cad/wrist_mount_v3_demo.py`, `assets/wrist_mount_v3_demo.py`,
+  `assets/data/source/wrist_mount_v3_demo/`. 컬러 렌즈 위치·광축은 v2와 같고 원본 영상만 180° 돌아가며, 깊이 기준(왼쪽 IR)은
+  렌즈 반대편으로 간다. 플러그 받침(케이블 타이 구멍 2개)이 당김을 받고, 플러그 + 2 mm × 60 mm 금지 구역이 마운트·그리퍼·
+  팔과 겹치지 않음을 검사한다. 합본 `rb10_1300e_rh_p12_d456_v3_demo`(플러그를 카메라 몸체의 충돌체로 포함, 일반 치수),
+  `arms.RB10_1300E_RH_P12_D456_V3_DEMO_CFG`, Stewart 위 `mounted.rb10_on_stewart_v2_cfg(version, mount="v3_demo")`. D456 전용.
+- **마운트 v2_ra (2026-12-29, 인쇄 전, ㄱ자 케이블용)**: v2 마운트에 ㄱ자(좌/우 꺾임) USB-C 플러그 머리가 들어갈 홈 하나만
+  판 것. 카메라 자세·영상·두 카메라 구멍은 v2와 똑같아(광학 프레임 차이 0) 기존 정책을 그대로 쓸 수 있다. 케이블은 카메라
+  긴 쪽을 따라 바깥 끝(마운트 −x)으로 빠진다. 홈 = 일반 치수 머리(12 × 9 mm, 34 mm 길이) + 1 mm, 판 끝까지 이어진 케이블
+  길, 아래 재료 7.3 mm: `tools/cad/wrist_mount_v2_ra.py`, `assets/wrist_mount_v2_ra.py`, `assets/data/source/wrist_mount_v2_ra/`.
+  합본 `rb10_1300e_rh_p12_d456_v2_ra`(플러그 머리를 카메라 몸체 충돌체로 포함), `arms.RB10_1300E_RH_P12_D456_V2_RA_CFG`,
+  Stewart 위 `mount="v2_ra"`. 플러그 머리와 브래킷 3.6 mm, link6 5.6 mm: 실제 케이블 치수로 다시 확인.
 
 ### 4.4 드론
 
