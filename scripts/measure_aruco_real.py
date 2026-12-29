@@ -11,14 +11,15 @@ One call is one shot: hold the geometry still (camera on its mount, sticker or d
 frames, and give the geometry on the command line::
 
     # A. range: camera front glass to sticker center along the optical axis [cm], sticker tilt from facing the camera
-    uv run --no-project --with pyrealsense2 --with numpy --with opencv-python-headless \\
+    uv run --no-project --with pyrealsense2 --with numpy --with opencv-python \\
         python scripts/measure_aruco_real.py --part range --dist-cm 30 --angle-deg 0
     # B. fingers: wrist camera with the gripper, TCP to the grasp point [cm], opening (open / half / closed / mm)
     ... --part fingers --tcp-cm 5 --opening open
     # C. motion: the camera moved by hand during the shot (free label, e.g. speed and distance)
     ... --part motion --label hand-0.3mps-25cm
 
-``--preview`` first shows the live image with the detection drawn (any key: take the shot; needs a display).
+``--preview`` first shows the live image with the detection drawn and a cross at the optical axis (any key: take
+the shot). It needs a display and ``opencv-python`` (``opencv-python-headless`` has no windows; fine without it).
 Each shot appends one line to ``outputs/real_aruco/<serial>.jsonl`` and saves the first, middle and last frame plus
 up to three missed frames as PNG in ``outputs/real_aruco/<serial>/``. A camera serial other than the wrist D456 of
 ``assets/cameras.py`` is reported as a warning.
@@ -28,6 +29,7 @@ import argparse
 import datetime
 import json
 import pathlib
+import re
 import sys
 
 import numpy as np
@@ -102,16 +104,24 @@ def frame(pipe):
 def preview(pipe, detector, k, dist):
     import cv2
 
+    if re.search(r"GUI:\s+NONE", cv2.getBuildInformation()):
+        sys.exit("--preview needs windows: run with 'uv run --with opencv-python' (not opencv-python-headless)")
+    cx, cy = int(round(k[0, 2])), int(round(k[1, 2]))
     while True:
         rgb, _ = frame(pipe)
-        c, d, _, side = detect(detector, rgb, k, dist)
+        c, d, z, side = detect(detector, rgb, k, dist)
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        cv2.drawMarker(bgr, (cx, cy), (255, 255, 0), cv2.MARKER_CROSS, 60, 2)  # optical axis
         if c is not None:
             cv2.polylines(bgr, [c.astype(np.int32)], True, (0, 255, 0), 2)
-            text = f"id 0  {100 * d:.1f} cm  {side:.0f} px" if d is not None else "id 0"
+            text = "id 0"
+            if d is not None:
+                off = np.degrees(np.arccos(min(1.0, z / d)))
+                text = f"id 0  {100 * d:.1f} cm  {side:.0f} px  off axis {off:.0f} deg"
         else:
             text = "not detected"
-        cv2.putText(bgr, text + "   (any key: take the shot)", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
+        cv2.putText(bgr, text, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
+        cv2.putText(bgr, "any key: take the shot", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
         cv2.imshow("measure_aruco_real", cv2.resize(bgr, (WIDTH // 2, HEIGHT // 2)))
         if cv2.waitKey(1) != -1:
             cv2.destroyAllWindows()
