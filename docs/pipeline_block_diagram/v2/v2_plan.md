@@ -327,6 +327,7 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
   - [ ] Ours와 표 1의 학습 student(9, 7-R)에 PPO(시작 전에 critic만 먼저 학습)
   - [ ] 평가: 15칸 × 256 에피소드, 성공 영역, 예측 오차 개입, 지연·마커 끊김 스윕, 추종 시험 r(f)
   - [ ] 시간이 남으면 부록 후보: 4, 5, 7-F, 9′, 11, (4) Xu식, (1⁺)
+  - [ ] 엔진을 바꾼 sim2sim(Isaac 안, 사용자 제안 12/29): 같은 과제를 `physics=newton_mjwarp`로 평가(`src/drone_grasp_rl/physics.py`의 기존 Newton 설정; v1 UR5 + Iris에서 PhysX teacher 3/128 → 접촉 설정 고친 뒤 95–97 %). teacher 먼저, student는 Newton 물리에서 손목 카메라 렌더링 확인 뒤. RB10 + SPRY+의 Newton 접촉은 아직 확인 안 함. 결과는 접촉 설정과 함께 보고. Gazebo sim2sim(Step 4)과 따로: 이쪽은 물리 차이만, Gazebo는 전체 파이프라인
 - 끝나는 조건: 표 I·II, 그림 3·4의 숫자.
 - 논문: V 실험, 초록과 서론의 대표 숫자.
 
