@@ -50,22 +50,25 @@ def make_detector():
 
 
 def detect(detector, rgb, k, dist):
-    """Marker id 0 in one RGB frame: (corners (4, 2) or None, distance [m] or None, camera z [m] or None, side [px])."""
+    """Marker id 0 in one RGB frame: (corners (4, 2) or None, distance [m] or None, camera z [m] or None, side [px],
+    view angle [deg] or None: between the marker normal and the line of sight, 0 = facing the camera)."""
     import cv2
 
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     corners, ids, _ = detector.detectMarkers(gray)
     if ids is None or MARKER_ID not in ids.ravel():
-        return None, None, None, None
+        return None, None, None, None, None
     c = corners[list(ids.ravel()).index(MARKER_ID)].reshape(4, 2).astype(np.float64)
     h = BLACK_SIDE_M / 2
     obj = np.array([[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]], dtype=np.float64)
-    ok, _, tvec = cv2.solvePnP(obj, c, k, dist, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+    ok, rvec, tvec = cv2.solvePnP(obj, c, k, dist, flags=cv2.SOLVEPNP_IPPE_SQUARE)
     side = float(np.mean(np.linalg.norm(c - np.roll(c, 1, axis=0), axis=1)))
     if not ok:
-        return c, None, None, side
+        return c, None, None, side, None
     t = tvec.ravel()
-    return c, float(np.linalg.norm(t)), float(t[2]), side
+    normal = cv2.Rodrigues(rvec)[0][:, 2]
+    view = float(np.degrees(np.arccos(np.clip(-normal @ t / np.linalg.norm(t), -1.0, 1.0))))
+    return c, float(np.linalg.norm(t)), float(t[2]), side, view
 
 
 def start(serial):
@@ -109,7 +112,7 @@ def preview(pipe, detector, k, dist):
     cx, cy = int(round(k[0, 2])), int(round(k[1, 2]))
     while True:
         rgb, _ = frame(pipe)
-        c, d, z, side = detect(detector, rgb, k, dist)
+        c, d, z, side, view = detect(detector, rgb, k, dist)
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         cv2.drawMarker(bgr, (cx, cy), (255, 255, 0), cv2.MARKER_CROSS, 60, 2)  # optical axis
         if c is not None:
@@ -117,7 +120,7 @@ def preview(pipe, detector, k, dist):
             text = "id 0"
             if d is not None:
                 off = np.degrees(np.arccos(min(1.0, z / d)))
-                text = f"id 0  {100 * d:.1f} cm  {side:.0f} px  off axis {off:.0f} deg"
+                text = f"id 0  {100 * d:.1f} cm  {side:.0f} px  off axis {off:.0f} deg  tilt {view:.0f} deg"
         else:
             text = "not detected"
         cv2.putText(bgr, text, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
@@ -194,6 +197,7 @@ def main():
         "pnp_dist_mm": None if pnp is None else [1000 * v for v in pnp],
         "pnp_z_mm": None if stats([d[2] for d in dets]) is None else [1000 * v for v in stats([d[2] for d in dets])],
         "side_px": stats([d[3] for d in dets]),
+        "view_deg": stats([d[4] for d in dets]),
         "exposure_us": stats([m.get("exposure_us") for m in metas]),
         "gain": stats([m.get("gain") for m in metas]),
         "shot": tag,
@@ -215,6 +219,8 @@ def main():
 
     geo = {"range": f"{args.dist_cm} cm, {args.angle_deg} deg", "fingers": f"TCP {args.tcp_cm} cm, {args.opening}"}
     d = "-" if pnp is None else f"{pnp[1] * 100:.1f} cm"
+    if result["view_deg"] is not None:
+        d += f", tilt {result['view_deg'][1]:.0f} deg"
     print(f"{args.part} ({geo.get(args.part, args.label)}): detected {100 * rate:.0f} % of {args.frames}, PnP {d}")
     print(f"saved {out / (info['serial'] + '.jsonl')} and {len(keep)} images in {out / info['serial']}")
     return 0
