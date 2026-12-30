@@ -72,6 +72,15 @@ VIEW_DETECT_640 = ((0.20, 1.0), (0.25, 0.5), (0.35, 0.5), (0.40, 0.0))
 0/8 from 40 cm; "reliable to ~20 cm")."""
 VIEW_BIAS_640 = tuple((d, 2.0 * e) for d, e in VIEW_BIAS_1280)
 """Alternative for 640 x 480: twice the 1280 medians (half the resolution, an assumption)."""
+VIEW_BLUR_D456 = ((0.1, 1.0), (0.2, 0.94), (0.3, 0.76), (0.4, 0.32), (0.6, 0.08), (math.inf, 0.0))
+"""Motion blur (evaluation probe, off by default): per frame ArUco detection probability against the marker's image
+speed as an equivalent lateral speed at its depth [m/s] (upper bin edge, probability), from the real D456 at 1280 x 800,
+30 fps, indoor auto exposure (an estimated 15-20 ms), metronome-paced hand motion at 25 cm
+(``docs/d456_real_measurement.md`` 3.5: 100 / 94 / 76 / 32 / 8 / 0 % in 0.1 m/s bins). The blur in marker widths is
+that speed times the exposure over the marker size, so the table holds at any distance; ``view_blur_exposure`` scales
+the speed for another exposure (0.25: a quarter of it, e.g. bright daylight or a fixed short exposure)."""
+VIEW_BLURS = {"d456": VIEW_BLUR_D456}
+"""Names for ``view_blur`` (a hydra override can pass ``view_blur=d456``)."""
 FINGER_MASK_DIR = __import__("pathlib").Path(__file__).parent / "data"
 
 
@@ -83,6 +92,13 @@ def _piecewise(x: torch.Tensor, pts: tuple[tuple[float, float], ...]) -> torch.T
     x0, x1, y0, y1 = xs[i - 1], xs[i], ys[i - 1], ys[i]
     f = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0)
     return y0 + f * (y1 - y0)
+
+
+def _step_table(x: torch.Tensor, table: tuple[tuple[float, float], ...]) -> torch.Tensor:
+    """Value of the bin of ``x`` in ``table`` ((upper edge, value), ... ascending; the last value beyond the edges)."""
+    edges = torch.tensor([e for e, _ in table], device=x.device, dtype=x.dtype)
+    vals = torch.tensor([v for _, v in table], device=x.device, dtype=x.dtype)
+    return vals[torch.bucketize(x, edges, right=True).clamp(max=len(table) - 1)]
 
 
 def _uniform(lo: float, hi: float, n: int, device) -> torch.Tensor:
@@ -230,6 +246,9 @@ class drone_estimate(_SteppedTerm):
     image; the 16:10 stream sees a little more vertically).
     :attr:`s_artificial` marks the envs whose student-only loss (the random losses above, not the view) is on this
     step, for the image term (hide the sticker sometimes then).
+    Motion blur (evaluation probe of the realistic view, ``view_blur`` None = off, e.g. :data:`VIEW_BLUR_D456`): the
+    marker is also lost on a frame with the probability of the table at its image speed since the previous frame
+    (0 on an episode's first frame), drawn per frame.
     """
 
     def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
@@ -259,6 +278,9 @@ class drone_estimate(_SteppedTerm):
         self.detect_u = torch.zeros(n, device=dev)
         self.bias_k = torch.zeros(n, device=dev)
         self.s_artificial = torch.zeros(n, dtype=torch.bool, device=dev)
+        self._blur_prev = torch.zeros(n, 3, device=dev)  # marker u / fx, v / fy, depth on the previous frame
+        self._blur_has_prev = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.blur_speed = torch.zeros(n, device=dev)  # equivalent lateral image speed now [m/s] (blur probe on)
         if self.realistic != "off":
             import numpy as np
 
@@ -330,6 +352,7 @@ class drone_estimate(_SteppedTerm):
             self.s_held[ids] = 0.0
             self.s_age[ids] = 0.0
             self.s_artificial[ids] = False
+        self._blur_has_prev[ids] = False
         self._invalidate()
 
     def marker_view(self) -> tuple[torch.Tensor, ...]:
@@ -401,8 +424,20 @@ class drone_estimate(_SteppedTerm):
             self.occluded |= e_b.norm(dim=-1) < self.p["view_occlude_dist"]
             seen = seen & ~self.occluded
         if self.realistic != "off":
-            depth = self.marker_view()[0]
+            depth, u_px, v_px = self.marker_view()[:3]
             detect = _piecewise(depth, self.p["view_detect"]) > self.detect_u
+            if self.p["view_blur"] is not None:
+                img = torch.stack([u_px / self._intr[0], v_px / self._intr[1], depth], dim=-1)
+                prev = self._blur_prev
+                speed = torch.hypot(img[:, 0] - prev[:, 0], img[:, 1] - prev[:, 1]) * 0.5 * (img[:, 2] + prev[:, 2])
+                speed = torch.where(self._blur_has_prev, speed / self.dt, torch.zeros_like(speed))
+                self.blur_speed = speed
+                table = self.p["view_blur"]
+                table = VIEW_BLURS[table] if isinstance(table, str) else table
+                p_det = _step_table(speed * self.p["view_blur_exposure"], table)
+                detect = detect & (torch.rand_like(p_det) < p_det)
+                self._blur_prev = img
+                self._blur_has_prev[:] = True
             seen_r = (seen & detect & ~self.finger_occluded()).float()[:, None]
         else:
             seen_r = seen.float()[:, None]
@@ -448,6 +483,8 @@ class drone_estimate(_SteppedTerm):
         view_finger_mask: str = "wrist_finger_depth_rh_p12_d456.npz",
         view_detect: tuple[tuple[float, float], ...] = VIEW_DETECT_1280,
         view_bias: tuple[tuple[float, float], ...] = VIEW_BIAS_1280,
+        view_blur: str | tuple[tuple[float, float], ...] | None = None,
+        view_blur_exposure: float = 1.0,
         action_name: str = "arm_action",
         gripper_action: str = "gripper_action",
         judge_term: str = "grasp_success",
