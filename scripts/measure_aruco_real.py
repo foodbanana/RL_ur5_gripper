@@ -15,14 +15,16 @@ frames, and give the geometry on the command line::
         python scripts/measure_aruco_real.py --part range --dist-cm 30 --angle-deg 0
     # B. fingers: wrist camera with the gripper, TCP to the grasp point [cm], opening (open / half / closed / mm)
     ... --part fingers --tcp-cm 5 --opening open
-    # C. motion: the camera moved by hand during the shot (free label, e.g. speed and distance)
+    # C. motion: the camera moved by hand during the shot (free label, e.g. speed and distance); the actual speed is
+    # measured from the detected frames (PnP position change between frames 1-2 apart, in m/s)
     ... --part motion --label hand-0.3mps-25cm
 
 ``--preview`` first shows the live image with the detection drawn and a cross at the optical axis (any key: take
 the shot). It needs a display and ``opencv-python`` (``opencv-python-headless`` has no windows; fine without it).
 Each shot appends one line to ``outputs/real_aruco/<serial>.jsonl`` and saves the first, middle and last frame plus
-up to three missed frames as PNG in ``outputs/real_aruco/<serial>/``. A camera serial other than the wrist D456 of
-``assets/cameras.py`` is reported as a warning.
+up to three missed frames as PNG in ``outputs/real_aruco/<serial>/``, plus the per-frame record
+``<shot>_<part>_frames.json`` (frame time [ms], marker center [px], marker position in the camera frame [m] or null).
+A camera serial other than the wrist D456 of ``assets/cameras.py`` is reported as a warning.
 """
 
 import argparse
@@ -101,7 +103,36 @@ def frame(pipe):
                       ("gain", rs.frame_metadata_value.gain_level)):  # fmt: skip
         if f.supports_frame_metadata(key):
             meta[name] = int(f.get_frame_metadata(key))
+    meta["t_ms"] = float(f.get_timestamp())
     return np.asanyarray(f.get_data()).copy(), meta
+
+
+def per_frame(dets, metas, k):
+    """Per-frame record: time [ms], marker center [px] and its position in the camera frame [m] (the PnP distance
+    along the ray through the center) or None, and the camera-to-marker speeds [m/s] and image speeds [px/s] between
+    detected frames at most 2 frames apart."""
+    kinv = np.linalg.inv(k)
+    rows = []
+    for (c, d, _z, _side, _view), m in zip(dets, metas, strict=True):
+        uv = pos = None
+        if c is not None:
+            uv = c.mean(axis=0)
+            if d is not None:
+                ray = kinv @ np.array([uv[0], uv[1], 1.0])
+                pos = d * ray / np.linalg.norm(ray)
+        rows.append({"t_ms": m["t_ms"], "uv": None if uv is None else uv.tolist(),
+                     "pos_m": None if pos is None else pos.tolist()})  # fmt: skip
+    speed, img_speed = [], []
+    for i, a in enumerate(rows):
+        for b in rows[i + 1 : i + 3]:
+            dt = (b["t_ms"] - a["t_ms"]) / 1000.0
+            if dt <= 0 or a["uv"] is None or b["uv"] is None:
+                continue
+            img_speed.append(float(np.linalg.norm(np.subtract(b["uv"], a["uv"]))) / dt)
+            if a["pos_m"] is not None and b["pos_m"] is not None:
+                speed.append(float(np.linalg.norm(np.subtract(b["pos_m"], a["pos_m"]))) / dt)
+            break
+    return rows, speed, img_speed
 
 
 def preview(pipe, detector, k, dist):
@@ -182,6 +213,7 @@ def main():
     found = [d[0] is not None for d in dets]
     rate = float(np.mean(found))
     pnp = stats([d[1] for d in dets])
+    rows, speed, img_speed = per_frame(dets, metas, k)
     now = datetime.datetime.now()
     tag = now.strftime("%Y%m%d-%H%M%S")
     result = {
@@ -200,6 +232,8 @@ def main():
         "view_deg": stats([d[4] for d in dets]),
         "exposure_us": stats([m.get("exposure_us") for m in metas]),
         "gain": stats([m.get("gain") for m in metas]),
+        "speed_mps": stats(speed),
+        "image_speed_pxps": stats(img_speed),
         "shot": tag,
         **info,
     }
@@ -210,6 +244,8 @@ def main():
     (out / info["serial"]).mkdir(parents=True, exist_ok=True)
     with open(out / f"{info['serial']}.jsonl", "a") as f:
         f.write(json.dumps(result) + "\n")
+    with open(out / info["serial"] / f"{tag}_{args.part}_frames.json", "w") as f:
+        json.dump(rows, f)
     keep = {0: "first", args.frames // 2: "mid", args.frames - 1: "last"}
     for i in [i for i, ok in enumerate(found) if not ok][:3]:
         keep.setdefault(i, f"miss{i}")
@@ -222,6 +258,9 @@ def main():
     if result["view_deg"] is not None:
         d += f", tilt {result['view_deg'][1]:.0f} deg"
     print(f"{args.part} ({geo.get(args.part, args.label)}): detected {100 * rate:.0f} % of {args.frames}, PnP {d}")
+    if result["speed_mps"] is not None:
+        sp = result["speed_mps"]
+        print(f"speed between detected frames [m/s]: median {sp[1]:.2f}, p90 {sp[2]:.2f} (missed frames not counted)")
     print(f"saved {out / (info['serial'] + '.jsonl')} and {len(keep)} images in {out / info['serial']}")
     return 0
 
