@@ -12,8 +12,12 @@ Per finished episode one ``<out>/env<i>_ep<k>.npz`` (``np.savez_compressed``, fl
   ``student_future``, ``student_image`` (T, 4, 96, 128), ``student_memory``, ...), raw: before the model's
   normalizers, as the network gets them; ``actions`` (T, 4): the model output (distribution mean), before the env
   clips or scales it
-- ``gru_h_in`` / ``gru_h_out`` (T, layers, hidden): the recurrent state before / after the step (zero at the
-  episode's first step; the policy is reset when the env reports done), if the model is recurrent
+- the recurrent state before / after the step (zero at the episode's first step; the policy is reset when the env
+  reports done), in the model's own layout with a batch of one: ``gru_h_in`` / ``gru_h_out`` (T, layers, 1, hidden)
+  for a GRU (``StudentModel`` with ``gru_groups``, candidate 7-R ``CnnGruModel``), ``frame_buf_in`` /
+  ``frame_buf_out`` (T, 1, frames, d) float32 and ``frame_valid_in`` / ``frame_valid_out`` (T, 1, frames) bool for
+  candidate 9 (``FrameAttentionModel``: the past frame tokens, oldest first, and their valid mask). Dumps made before
+  2026-12-30 (``v2_rvii_augmd/parity``) have ``gru_h_*`` as (T, layers, hidden)
 - ``episode_step`` (T,) int; ``raw_steps`` (R,) int: the steps with a raw camera frame, ``raw_rgb`` (R, H, W, 3)
   uint8 and ``raw_depth`` (R, H, W) float32 [m] (``distance_to_image_plane``, inf where nothing is hit): the
   rendered frame the ``student_image`` of that step was made from
@@ -57,10 +61,15 @@ parser.add_argument("--agent", default="rsl_rl_gru_m_cfg_entry_point")
 parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--out", required=True)
 parser.add_argument("--num_envs", type=int, default=2)
-parser.add_argument("--episodes", type=int, default=4, help="finished episodes to save (all envs together)")
+parser.add_argument(
+    "--episodes", type=int, default=4, help="finished episodes to save, spread evenly over the envs (2 envs: 2 each)"
+)
 parser.add_argument("--raw_every", type=int, default=10, help="raw camera frame every this many episode steps")
 parser.add_argument("--camera", default="wrist_cam")
 parser.add_argument("--seed", type=int, default=2)
+parser.add_argument(
+    "--tf32", action="store_true", help="allow TF32 matmuls / convolutions (off: plain float32, batch-size independent)"
+)
 add_launcher_args(parser)
 args_cli, hydra_args = setup_preset_cli(parser, sys.argv[1:])
 sys.argv = [sys.argv[0]] + hydra_args
@@ -69,6 +78,24 @@ sys.argv = [sys.argv[0]] + hydra_args
 def _np(x) -> np.ndarray:
     x = getattr(x, "torch", x)
     return x.detach().cpu().numpy()
+
+
+def _state(h_in, h_out, i: int) -> dict:
+    """Env ``i``'s recurrent state before / after the step, batch of one (see the module docstring)."""
+    if isinstance(h_out, tuple):  # candidate 9: (frame tokens (N, K, d), valid (N, K))
+        b_out, v_out = h_out
+        b_in, v_in = (torch.zeros_like(b_out), torch.zeros_like(v_out)) if h_in is None else h_in
+        return {
+            "frame_buf_in": _np(b_in[i : i + 1]).astype(np.float32),
+            "frame_buf_out": _np(b_out[i : i + 1]).astype(np.float32),
+            "frame_valid_in": _np(v_in[i : i + 1]).astype(bool),
+            "frame_valid_out": _np(v_out[i : i + 1]).astype(bool),
+        }
+    h0 = torch.zeros_like(h_out) if h_in is None else h_in  # GRU: (layers, N, hidden)
+    return {
+        "gru_h_in": _np(h0[:, i : i + 1]).astype(np.float32),
+        "gru_h_out": _np(h_out[:, i : i + 1]).astype(np.float32),
+    }
 
 
 def main():
@@ -83,6 +110,10 @@ def main():
 
     from drone_grasp_rl.assets.cameras import D456
 
+    # plain float32 by default: with TF32 the rounding depends on the kernel the batch size picks, so the recorded
+    # actions (2 envs) and a one-env replay or a CPU re-implementation would differ by ~1e-3
+    torch.backends.cuda.matmul.allow_tf32 = args_cli.tf32
+    torch.backends.cudnn.allow_tf32 = args_cli.tf32
     n = args_cli.num_envs
     env_cfg, agent_cfg = resolve_task_config(args_cli.task, args_cli.agent)
     env_cfg.scene.num_envs = n
@@ -138,7 +169,8 @@ def main():
         ep_step = [0] * n
         ep_count = [0] * n
         saved: list[str] = []
-        max_steps = (args_cli.episodes // n + 2) * (int(u.max_episode_length) + 5)
+        per_env = -(-args_cli.episodes // n)  # each env saves its first ceil(episodes / n) episodes
+        max_steps = (per_env + 2) * (int(u.max_episode_length) + 5)
 
         def push(i, key, val):
             buf[i].setdefault(key, []).append(val)
@@ -163,16 +195,15 @@ def main():
                     push(i, "actions", _np(act[i]).astype(np.float32))
                     push(i, "episode_step", ep_step[i])
                     if recurrent:
-                        h0 = torch.zeros_like(h_out) if h_in is None else h_in
-                        push(i, "gru_h_in", _np(h0[:, i]).astype(np.float32))
-                        push(i, "gru_h_out", _np(h_out[:, i]).astype(np.float32))
+                        for key, val in _state(h_in, h_out, i).items():
+                            push(i, key, val)
                 obs, _, dones, _ = env.step(act)
                 policy.reset(dones)
                 for i in range(n):
                     ep_step[i] += 1
                     if not bool(dones[i]):
                         continue
-                    if len(saved) < args_cli.episodes:
+                    if ep_count[i] < per_env and len(saved) < args_cli.episodes:
                         rec = {k: np.stack(v) for k, v in buf[i].items()}
                         rec["end_terms"] = np.array([t for t in tm.active_terms if bool(tm.get_term(t)[i])])
                         path = os.path.join(args_cli.out, f"env{i}_ep{ep_count[i]}.npz")
@@ -196,6 +227,8 @@ def main():
                     diffs.append(float((replay(td)[0].cpu() - torch.from_numpy(d["actions"][t])).abs().max()))
                 name = os.path.basename(path)
                 check["replay_max_abs_action_diff"][name] = max(diffs)
+                check.setdefault("replay_diff_first_step", {})[name] = diffs[0]
+                check.setdefault("replay_diff_argmax_step", {})[name] = int(np.argmax(diffs))
                 img = d["student_image"][d["raw_steps"]]
                 rgb = d["raw_rgb"].astype(np.float32).transpose(0, 3, 1, 2) / 255.0
                 z = d["raw_depth"]
