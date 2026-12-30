@@ -128,6 +128,16 @@ gym.register(
 )
 
 gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Yaw-ResidualMPC-A9-Rule-RV",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2YawResidualMpcA9RuleRvEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:TeacherPPORunnerCfg",
+    },
+)
+
+gym.register(
     id="DroneGraspRl-V2-Grasp-RB10-Yaw-ResidualMPC-A9",
     entry_point="isaaclab.envs:ManagerBasedRLEnv",
     disable_env_checker=True,
@@ -280,6 +290,20 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentTrajAttnRunnerCfg",
         "rsl_rl_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureRunnerCfg",
         "rsl_rl_gru_m_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentGruFutureMRunnerCfg",
+    },
+)
+
+# the realistic-view (ii) recipe on candidates 7, 7-R and 9 (sticker rendered, no predictor slot)
+gym.register(
+    id="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw-Student-NoFutTeacher-Aruco",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:GraspV2StabYawStudentNoFutTeacherArucoEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnRunnerCfg",
+        "rsl_rl_attn_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentAttnRunnerCfg",
+        "rsl_rl_frames_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentFrameAttnRunnerCfg",
+        "rsl_rl_cnn_gru_cfg_entry_point": f"{__name__}.agents.rsl_rl_student_cfg:StudentCnnGruRunnerCfg",
     },
 )
 

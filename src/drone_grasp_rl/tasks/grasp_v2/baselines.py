@@ -532,4 +532,24 @@ TUNED_MPC_GRASP_A9 = dict(
 """(3+) values chosen by ``scripts/tune_baselines.py --arm_extra joint_acc_limit=9.0`` (joint limits 1.5 rad/s, 9
 rad/s^2; same budget; option (a) on). Confirm (seed 2, full grid, 256 per cell): 40.5 % over the seen cells."""
 
+TUNED_MPC_GRASP_A9_RV = dict(
+    below=0.117658,
+    r_xy=0.00843705,
+    r_z=0.0371636,
+    rise_time=0.48427,
+    r_c=0.0109474,
+    k_steps=3,
+    v_max=0.0345469,
+    horizon=0.944993,
+    w_u=0.0316548,
+    w_du=0.0104035,
+    window_weight=14.4013,
+    window=0.465034,
+    w_v=0.224867,
+    t_star_max=0.750507,
+)
+"""(3+) values re-tuned under the realistic marker view (``drone_estimate(realistic="all")``, 1.5/9, L2 IMU; same
+budget and sample as :data:`TUNED_MPC_GRASP_A9`, ``outputs/tune_baselines/mpc_grasp_stab-yaw_a9_imu_rv``: trial 11
+of 41, option (a) off). Confirm (seed 2, full grid, 256 per cell, realistic view): 30.9 % over the seen cells."""
+
 BASELINES = {b.name: b for b in (PidBaseline, MpcBaseline, GraspMpcBaseline, GraspMpcExplore, GraspMpcQ)}

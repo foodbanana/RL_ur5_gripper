@@ -972,6 +972,16 @@ class GraspV2StabYawStudentFutureNoFutTeacherArucoEnvCfg(GraspV2StabYawStudentFu
         use_aruco_drone(self)
 
 
+@configclass
+class GraspV2StabYawStudentNoFutTeacherArucoEnvCfg(GraspV2StabYawStudentNoFutTeacherEnvCfg):
+    """:class:`GraspV2StabYawStudentNoFutTeacherEnvCfg` (candidates 1, 7, 7-R, 9) with the sticker rendered
+    (:func:`use_aruco_drone`), for the realistic-view (ii) recipe on the other image students."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        use_aruco_drone(self)
+
+
 RESIDUAL_MAX = 0.03
 """(3R): largest shift of the inner MPC's target per axis [m]."""
 
@@ -1021,6 +1031,23 @@ class GraspV2YawResidualMpcA9RuleEnvCfg(GraspV2YawResidualMpcA9EnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.actions.gripper_action = mdp.gripper_residual_from(self.actions.gripper_action)
+
+
+@configclass
+class GraspV2YawResidualMpcA9RuleRvEnvCfg(GraspV2StabYawEnvCfg):
+    """(3R) under the realistic marker view (``drone_estimate(realistic="all")``: the residual policy and its inner
+    MPC both see it), built on the (3+) re-tuned under that view (``TUNED_MPC_GRASP_A9_RV``, option (a) off, as that
+    tuning chose); close command as a residual on the inner close rule, as in
+    :class:`GraspV2YawResidualMpcA9RuleEnvCfg`. With a zero residual it is the realistic-view (3+) row."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        from .baselines import TUNED_MPC_GRASP_A9_RV
+
+        self.actions.arm_action.joint_acc_limit = 9.0
+        use_residual_mpc(self, mpc_params=TUNED_MPC_GRASP_A9_RV, stabilize=False)
+        self.actions.gripper_action = mdp.gripper_residual_from(self.actions.gripper_action)
+        self.observations.policy.drone.params["realistic"] = "all"
 
 
 def use_start_region_v2(cfg: GraspV2EnvCfg):
