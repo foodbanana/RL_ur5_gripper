@@ -65,6 +65,7 @@ SWEEPS = {
     "pred_scale": ((0.5, 0.75, 1.0, 1.25, 1.5), "x", "predicted base motion scale"),
     "pred_delay": ((0, 1, 2, 3), "steps", "forecast delay in policy steps (33 ms each)"),
     "pred_hold": ((0.0, 1.0), "x", "forecast scale 0 (the base pose of now at every tau: no forecast) and 1"),
+    "pred_rbias": ((0.0, 2.0, 4.0, 8.0, 16.0), "deg", "predicted base roll / pitch / yaw bias at tau = 1.5 s"),
 }
 TRACK_T0 = 3.0  # tracking test: error statistics from this episode time on [s]
 
@@ -567,6 +568,7 @@ def main():
                     "pred_scale": {"scale": lv},
                     "pred_delay": {"delay": lv},
                     "pred_hold": {"scale": lv},
+                    "pred_rbias": {"rot_bias": d * torch.deg2rad(lv)[:, None]},
                 }[sw]
                 _sensor_term(u, "future").set_intervention(**kw)
         if args_cli.track:

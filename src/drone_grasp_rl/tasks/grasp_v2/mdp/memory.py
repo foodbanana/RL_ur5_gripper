@@ -52,7 +52,10 @@ class candidate_tokens(_SteppedTerm):
             self.features.reset(m)
         self._invalidate()
 
-    def __call__(self, env, q_path: str = "") -> torch.Tensor:
+    def __call__(self, env, q_path: str = "", probe: str = "none") -> torch.Tensor:
+        """``probe`` (evaluation only, review B7, 2026-12-31): ``none``; ``qd_zero`` / ``qs_zero`` set q^D / q^S to 0;
+        ``qd_shuffle`` / ``qs_shuffle`` permute them over the candidates, a new permutation every step; ``qd_mean``
+        gives every candidate the mean q^D of the nine (the timing kept, which candidate removed)."""
         n, k = env.num_envs, self.k
         if not hasattr(env, "observation_manager"):  # shape probe while the managers are built
             return torch.zeros(n, k * M_TOKEN_FEATURES, device=env.device)
@@ -76,10 +79,25 @@ class candidate_tokens(_SteppedTerm):
         with torch.no_grad():
             q_d = self.q.prob(feats.reshape(n * k, -1)).view(n, k)
         e = d[:, None, :3] + off
+        q_s = self.q_s[None].expand(n, k)
+        if probe != "none":
+            perm = torch.rand(n, k, device=env.device).argsort(dim=1)
+            if probe == "qd_zero":
+                q_d = torch.zeros_like(q_d)
+            elif probe == "qs_zero":
+                q_s = torch.zeros_like(q_s)
+            elif probe == "qd_shuffle":
+                q_d = q_d.gather(1, perm)
+            elif probe == "qs_shuffle":
+                q_s = q_s.gather(1, perm)
+            elif probe == "qd_mean":
+                q_d = q_d.mean(dim=1, keepdim=True).expand(n, k)
+            else:
+                raise ValueError(f"unknown memory probe {probe!r}")
         tokens = torch.cat(
             [
                 e,
-                self.q_s[None, :, None].expand(n, k, 1),
+                q_s[..., None],
                 q_d[..., None],
                 self.cand_x[None, :, None].expand(n, k, 1),
                 self.cand_z[None, :, None].expand(n, k, 1),

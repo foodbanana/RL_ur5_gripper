@@ -889,7 +889,7 @@ def use_student(
     class MemoryCfg(ObsGroup):
         """(N, 9 x 7): the grasp-candidate tokens of M (:class:`mdp.candidate_tokens`); used by the +M candidates."""
 
-        tokens = ObsTerm(func=mdp.candidate_tokens)
+        tokens = ObsTerm(func=mdp.candidate_tokens, params={"probe": "none"})  # probe: evaluation only (memory.py)
 
         def __post_init__(self):
             self.enable_corruption = False

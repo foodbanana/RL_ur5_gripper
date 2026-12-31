@@ -121,6 +121,7 @@ class predicted_future(_SteppedTerm):
         bias: torch.Tensor | None = None,
         scale: torch.Tensor | None = None,
         delay: torch.Tensor | None = None,
+        rot_bias: torch.Tensor | None = None,
     ) -> None:
         """Prediction-error intervention (evaluation only, design "예측 오차 개입"), per env, on the predicted base
         trajectory, so ``e(tau)`` and the predicted base pose carry the same error (whoever reads either gets it):
@@ -129,7 +130,10 @@ class predicted_future(_SteppedTerm):
           tau = 0, growing over the horizon as a predictor's error does), fresh every step;
         - ``bias`` (N, 3) [m]: fixed offset of the predicted base position (rest frame), ``bias * tau / horizon``;
         - ``scale`` (N,): predicted change from tau = 0 times ``scale`` (all six channels);
-        - ``delay`` (N,) [policy steps, 0..3]: the forecast made that many steps ago, read at the same absolute time.
+        - ``delay`` (N,) [policy steps, 0..3]: the forecast made that many steps ago, read at the same absolute time;
+        - ``rot_bias`` (N, 3) [rad]: fixed offset of the predicted roll, pitch, yaw, ``rot_bias * tau / horizon``. With
+          the target holding the base rotation is all of the forecast that enters ``e(tau)`` (review A1, 2026-12-31),
+          so this error reaches every method's ``e(tau)``, held or not.
         """
         n, dev = self.num_envs, self.device
         self.iv = {
@@ -137,6 +141,7 @@ class predicted_future(_SteppedTerm):
             "bias": bias if bias is not None else torch.zeros(n, 3, device=dev),
             "scale": scale if scale is not None else torch.ones(n, device=dev),
             "delay": (delay if delay is not None else torch.zeros(n, device=dev)).long().clamp(0, 3),
+            "rot_bias": rot_bias if rot_bias is not None else torch.zeros(n, 3, device=dev),
         }
 
     def _forecast(self, seq: torch.Tensor, taus: torch.Tensor, base_lag: float, n: int) -> torch.Tensor:
@@ -154,7 +159,7 @@ class predicted_future(_SteppedTerm):
         pose = now + iv["scale"][:, None, None] * (pose - now)
         w = (taus / float(self.p["horizon"]))[None, :, None]  # (1, J, 1)
         pos = pose[..., :3] + w * (iv["bias"][:, None] + iv["noise"][:, None, None] * torch.randn_like(pose[..., :3]))
-        return torch.cat([pos, pose[..., 3:]], dim=-1)
+        return torch.cat([pos, pose[..., 3:] + w * iv["rot_bias"][:, None]], dim=-1)
 
     def reset(self, env_ids=None):
         ids = self._ids(env_ids)
