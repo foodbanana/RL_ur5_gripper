@@ -380,7 +380,7 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
       - 예측 회전 편향(`pred_rbias`, 16°까지): Ours·Ours (ii) 평평, MPC·(3R) 최대 편향에서 1.5–6점. B8 작은 1.5 Hz sweep: 모두 평평(Ours 82–91, (3⁺) 73–83). B2 두 칸 더(eval_hold14): 학습 정책 그대로, (3⁺) −16(작은 1.5 Hz), −9(큰 0.5 Hz).
       - (ii) ablation Unseen·Dropout(eval_hold13): 고정 query 82.4 / 84.2, 이미지 없음 54.2 / 51.8(Ours (ii) 83.6 / 83.8).
       - 결정(사용자 12/31 밤, 추천대로 승인): E1 주 결과 = 배포 정책 (ii)(현실적 시야 절을 System Comparison 바로 뒤로), E2 제목 유지·중심 메시지 '예측은 MPC에만 필요', E3 (ii)는 의도된 정보 비대칭(Weihs 2021), E4 'which'(후보 품질)를 기여에서 뺌(Q 세부는 부록 E), E5 student 간 1–2점은 동률로 읽음, E6 배 기록 재생을 앞으로(빠른 칸 = 스트레스 시험).
-      - 원고 반영: 초록·서론·기여·결론 다시 씀, F1–F14 반영(F6 'Teacher' + asymmetric actor-critic, F7 그림 2·Method 이름 image/candidates/memory, F11 shaping 주장 낮춤 + Grześ 2017), 새 인용 4편(Pinto, Akinola, Weihs, Grześ). 남은 것: G12 이름 정리(8쪽 줄일 때), G8 마커 보임 비율, B10 새 seed 재평가, IROS 양식·익명화·주석 제거.
+      - 원고 반영: 초록·서론·기여·결론 다시 씀, F1–F14 반영(F6 'Teacher' + asymmetric actor-critic, F7 그림 2·Method 이름 image/candidates/memory, F11 shaping 주장 낮춤 + Grześ 2017), 새 인용 4편(Pinto, Akinola, Weihs, Grześ). G8(마커 보임 비율 세 곳은 세는 구간이 다름: 부록 D 30 %는 옛 측정 teacher의 10 cm 안 전체 step, t9는 닫기 전 15 cm 안 94–98 %·닫은 뒤 39 %, 현실적 시야는 손가락 가림 비율; Teacher 절의 '마지막 약 4 cm에서 영상 밖'을 이 실측에 맞게 고침), Weihs arXiv DOI 추가(Grześ는 DOI 없음, 565–573쪽 확인), 그림 1 자리표시에서 'selected grasp candidate' 뺌. 남은 것: G12 이름 정리(8쪽 줄일 때), B10 새 seed 재평가(실물 전 카메라 흔들림·현장 배경 재학습 여부가 정해진 뒤 한 번), IROS 양식·익명화·주석 제거.
       - 서버 대기: eval_hold8((ii) ablation 8+M·6) → 9(B2 예측 끔, `--sweep pred_hold`) → 10(B4–B6) → 12(예측 회전 편향 `pred_rbias`, B7 memory probe, B8 작은 1.5 Hz sweep); C2 이어 학습(`v2_o9ft_base`, `v2_o9ft_drone`, `true_future` `base_future`) → eval_hold11. 스크립트는 `scripts/server/step3/`.
     - 기본 substep 4(480 Hz)에서 t9 66.3 → 11.5 %: 그리퍼는 맞게 멈추나(0.60 rad) 손 안에서 드론이 흔들려(std 0.7–2.6 mm, PhysX 0.02–0.5) 손가락 각속도가 judge stall 0.05 rad/s를 넘나듦 → 대부분 닫기 timeout. substep 8·16(8/칸) 34.4·55.2, 32·64·128(64/칸) 59.2·62.4·63.9 → 64–128에서 수렴, PhysX와 2–4점. 평가 때 `env.sim.physics.num_substeps=64`로 씀(PhysX에 맞춘 값이 아니라 결과가 더 바뀌지 않는 값). `physics.py` 기본 4는 v1 과제에도 쓰여 그대로 둠.
     - 짝 평가(seed 2, 64/칸, 현실적 보임, scratchpad batch1.sh): Ours (ii) PhysX 64.2 / Newton 65.8, (3⁺) 32.0 / 41.0, (3) 30.6 / 38.9, PID 17.2 / 25.1. 비교군은 Newton에서 파지 실패·충돌이 줄어 8–9점 오름(무른 접촉이 큰 닫힘 오차를 봐줌, 가설). 최선 MPC와 차이 32 → 25점. 남음: 9·7-R·(3R)-RV 짝 평가, 비교군이 오르는 이유 확인.
@@ -428,6 +428,8 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
 **2026-12-30 동기화**: 중심 주장(12/27 사용자 결정), (3R) 0 초기화, student 이미지 augmd와 지름길 학습, 증류 손실 Huber 확정, 현실적 마커 보임 (ii), D456 실측과 흐림 probe, Step 1 teacher 항목(seed 셋, 보상 leave-one-out, 드론 속도, (S), oracle9)을 tex §1.4 `sec:sync1230`에 넣고 PDF를 다시 빌드함.
 
 **2026-12-31 동기화**: 평가 판정에서 멈춤 조건을 뺀 결정(12/30 밤 사용자)과 그 뒤 결과(새 판정의 시스템 비교, 구조 차이가 마커가 보이면 줄고 끊김·현실적 시야에서 남는 것, (ii) 9·7-R·(3R)-RV와 시야 요소 probe, 예측·지연·드리프트, Newton/MuJoCo Warp 엔진 확인, Step 1 teacher 항목)를 tex §1.5 `sec:sync1231`에 넣고 PDF를 다시 빌드함. 남은 student probe 재평가(`eval_hold6/7`)는 12/31 아침 끝나 논문에 넣고 §1.5 9번 문단(남은 재평가 결과)에 더함.
+
+**2026-12-31 밤 동기화**: 논문 결정 E1–E6(주 결과 = 배포 정책 (ii), 중심 메시지 '예측은 MPC에만 필요', 후보 품질을 기여에서 뺌), 예측 끔·드론 속도·참 미래 분해(B1·B2·C2), 배포 student probe(이미지·고정 query·15 cm 안 마커 제거·memory 품질·GRU 상태), 원고 반영 내용을 tex `sec:sync1231b`에 넣고 PDF 다시 빌드.
 
 코드가 `v2_structure_design.tex`와 달라진 점을 모아 둔다. 서버 teacher 학습 같은 결과로 확정되면 관문·Step 끝에 한꺼번에 tex에 넣고 PDF를 다시 빌드한다(짧은 시험마다 고치지 않는다).
 
