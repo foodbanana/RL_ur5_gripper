@@ -600,7 +600,7 @@ def pipeline_figure(path):
         13.85,
         6.45,
         "recipe: image augmentation (unseen\nbackgrounds, color, noise, occlusion)\n"
-        "+ marker losses for the student only\n(beyond 15 cm, p ~ U(0.02, 0.06) per step)",
+        "+ marker losses for the student only\n(beyond 10 cm, p ~ U(0.02, 0.06) per step)",
         size=8.6,
     )
     text(
