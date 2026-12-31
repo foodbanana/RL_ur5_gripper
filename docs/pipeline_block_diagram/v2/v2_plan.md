@@ -376,9 +376,9 @@ Step S → Step 0 (관문 0) → Step 1 (관문 1) → Step 2a (관문 2) → St
 ### Step 4. 확장
 
 - 할 일
-  - [ ] L1 대 L2: Ours, (3⁺), (3R) (서버)
+  - [x] L1 대 L2: Ours, (3⁺), (3R) (서버) → 새 판정 재평가(12/30–31)로 끝남, 논문 V-B 'Base input level' 문단
   - [x] ~~장비 교체 비교: UR5 + 0.75배 Iris(또는 Mavic 3)로 teacher, Ours, 강한 비교군 1–2개를 구조 그대로 다시 학습(서버)~~ → **하지 않음(사용자 12/31 "UR5 열은 안 함")**. 논문 tab:l1l2의 UR5 열, 'Embodiment' 제목, 평가 절의 팔 교체 문장을 뺌(초안, 옛 내용은 주석)
-  - [ ] Gazebo sim2sim(데스크탑). vrx_ws에 RB10과 SPRY+가 들어간 뒤. 실물이 늦어질 때의 대안도 된다
+  - [x] Gazebo sim2sim(데스크탑). vrx_ws에 RB10과 SPRY+가 들어간 뒤. 실물이 늦어질 때의 대안도 된다 → (ii) student 3개 끝남(12/31, 아래), 논문 'A different simulator' 문단
     - **(ii) student 3개 결과(12/31 오후, Gazebo 세션 → 사용자가 붙여 줌; 설정은 `~/vrx_ws/src/gazebo_ocean_sim2sim/docs/rl_policy.md` 14절, 읽기만)**: 배치 8곳(A 2 학습 상자 안, B 2 상자 밖·처음에 보임, C 2 필터 상자 천장 z 1.00 위 5–8 cm = 파도가 내려 줄 때만 닿음, D 2 처음에 마커 안 보임) × {잔잔, 파도 gain 0.3(heave 봉우리 약 100 mm = Isaac big, 피치 1.1°, 주기 4.9 s)} × {`L2_deploy` + ArUco(배포 입력), `L1` + Isaac 측정 모델} = 학생마다 32회. Gazebo 노드에 평가 판정 옵션(`-p judge:=eval`, 기본은 학습 판정) 추가, 빈 닫기 47건은 범위에 0.37–0.40 s만 머물러 확정 안 됨. 결과(학습 판정 → 평가 판정): Ours-C `v2_rvii_augmd` 26 → 26/32(ArUco 13/16, 모델 13/16), 7-R 23 → 23(10/16, 13/16), 9 21 → 21(9/16, 12/16) = Isaac 현실적 시야 순서(70.1 / 66.9 / 64.3)와 같음. 학습 판정에서 Ours 실패는 모두 C(천장 위). x80(그리퍼 앞, 잔잔에서 마커 검출 0장): 9·7-R은 18–24 cm에서 멈춤, Ours는 4번 모두 잡음. 평가 판정에서 확정이 0.44 s 빨라짐(닫기 → 확정 1.43–1.47 s, 이전 1.57–2.43), 닫는 중 드론 이동 2.1 → 0.1 cm(끌어당김이 확정 뒤로). 잔잔 48회 중 2회 바뀜(둘 다 9, 실패 → 성공), 파도 48회 중 10회 양쪽으로 바뀜(주로 C, 닫을 때 파도 위상), 9는 확정이 빨라져 유지 중 slip·opened 2회. 동등성: 행동 약 1e-4 상대, 닫기 결정 같음, 입력+망 7.6–9 ms/step(CPU). 논문 sim2sim 절 'A different simulator' 문단(\todo{Gazebo pipeline} 자리), refs에 Gazebo(Koenig 2004)·VRX(Bingham 2019) 추가. 접근 속도 상한은 채택 안 함(Gazebo 요청 없음)
 - 끝나는 조건: 표 III.
 
