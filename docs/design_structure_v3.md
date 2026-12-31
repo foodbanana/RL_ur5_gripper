@@ -33,19 +33,83 @@
 
 
 
-- teacher 구조
-  - 최종 teacher = t9 (`-Stab-Yaw-NoFuture` + 관절 가속 한계 9 rad/s² + L2 IMU)
-  - actor : MLP 56 → 256 → 128 → 64 → 4 (ELU, 입력 정규화, 가우시안 std 초기 0.5)
-    - 입력 56 : 팔·그리퍼 상태 20 / 드론 추정 13 / 베이스 측정 14 / 그리퍼–드론 yaw 오차 2 / 지난 행동·판정 단계 7
-    - student도 잴 수 있는 값만 (드론·베이스는 측정 모델을 거친 값 : 잡음, 지연, 끊김)
-  - 출력 4 : TCP 위치 증분 3 (step당 최대 1.5 cm) + 그리퍼 닫기 1 (한 번 닫으면 유지)
-    - 그 아래는 학습 안 하는 층 (120 Hz) : yaw 규칙 → (a) 붙잡기 → 안전 필터 → IK → PD
-  - critic : 106 (actor 입력 56 + 특권 참값 50) → 256 → 128 → 64 → V, 학습 때만
-  - 없는 것 : 예측기 미래 입력, 기억(이력), 이미지
+- 최종 teacher 구조
+  - 그림 : ![v2 teacher 입력과 출력](pipeline_block_diagram/v3/v2_teacher_io.png)
+  - 이름 : t9
+  - `-Stab-Yaw-NoFuture` + 관절 가속 한계 9 rad/s² + L2 IMU
+  - 구조 : MLP[56,256,128,64,4]
+    - Actor critic 구조의 actor MLP
+    - ELU, 입력 정규화, 가우시안 std 초기 0.5
+      - 입력 정규화 : 입력 칸마다 이동 평균·표준편차로 나눔 (학습 중 갱신)
+      - 학습 때는 평균 + std로 행동을 뽑고, 평가·배포 때는 평균만 씀
+  - 입력[56] : student도 잴 수 있는 값만
+    - 팔 그리퍼 상태[20] : 시뮬 참값 (실물에선 엔코더, FK)
+      - arm_joint_pos[6] : 팔 관절각
+      - arm_joint_vel[6] : 팔 관절 속도
+      - gripper_pos[1] : 그리퍼 관절각
+      - gripper_closing[1] : 닫기 명령이 걸렸는지 (0/1)
+      - tcp_pos[3] : 측정 TCP 위치 (link0)
+      - tcp_target[3] : 안전 필터를 거친 TCP 목표 (link0)
+    - 드론 추정[13] : 손목 D456 ArUco 측정 모델 (지연 33–80 ms, 잡음, 끊김, 시야)
+      - e^B[3] : 잡는 점 − TCP (link0)
+      - e^T[3] : 같은 값을 TCP 좌표로
+      - e^B 변화율[3]
+      - valid[1], age[1] : 지금 보이는지, 추정이 얼마나 오래됐는지 (지연 + 끊긴 시간)
+      - 드론 yaw[2] : (sin 2ψ, cos 2ψ), 허리는 180° 대칭
+      - 끊기면 마지막 추정값을 그대로 유지
+    - 베이스 측정[14] : 에피소드마다 L1 또는 L2 (반반)
+      - 중력 방향[3] (link0), yaw[1], 위치[3], 속도[3], 각속도[3] (자이로), 센서 모드[1] (0 = L1, 1 = L2)
+      - 위치·속도·yaw는 정지 좌표계 기준
+      - L1 mocap : 모두 측정 (지연 5–25 ms, 잡음)
+      - L2 IMU·AHRS : 자세 + heave·yaw (가속도·각속도 적분 후 고역 통과), surge·sway = 0
+    - 그리퍼 드론 yaw 오차[2]
+      - (sin 2d, cos 2d) : yaw 규칙 층이 손가락을 드론 허리에 맞췄는지
+    - 내부상태[7]
+      - 저번 step action[4]
+      - phase[3] : 판정 단계 one-hot (접근 / 닫는 중 / 유지)
+
+  - 출력[4]
+    - a_xyz[3]
+      - TCP 위치 증분 (step당 최대 1.5 cm)
+      - clip(−1, 1) × 1.5 cm → 30 Hz라서 최대 0.45 m/s
+      - link0 좌표, 직전 목표에 더함
+    - a_grip[1]
+      - 그리퍼 닫기 1 (한 번 닫으면 유지)
+      - −1.16 아래면 닫기 명령, 에피소드당 한 번 (다시 열기·재시도 없음)
+
+  - 행동 규칙 층 [120hz]
+    - teacher actor MLP의 출력이 가는 곳, 학습 안 함
+    - yaw 규칙 → (a) 붙잡기 → 안전 필터 → IK → PD
+      - yaw 규칙 : 그리퍼 yaw를 드론 yaw 추정에 맞춤 (2 rad/s, 닫기 명령 뒤 멈춤)
+      - (a) 붙잡기 : TCP 목표를 정지 좌표계에 붙잡아 둠 (베이스가 흔들려도 목표가 같이 흔들리지 않게)
+      - 안전 필터 : 작업 공간 상자, 프로펠러 금지 구 (반지름 + 3 cm), 리시 cap
+      - IK → 관절 한계 1.5 rad/s, 9 rad/s²
+
+  - 구조에 없는 것 :
+    - 예측기 미래 입력
+      - 관문 1에서 미래 입력이 없는 teacher가 모든 조건에서 더 좋았음
+    - 기억(이력)
+    - 이미지 (드론 추정만 받음, 이미지는 student가 받음)
+
+  - critic
+    - 구조 : MLP[106,256,128,64,1]
+      - 출력 1 = 상태 가치 V(s) (스칼라)
+      - 학습 때 PPO advantage 계산에만 쓰고 배포 안 함
+    - 106 : actor 입력 56 + 특권 참값 50
+    - privileged 입력값[50] : 측정 모델을 안 거친 참값
+      - 드론 참값[15] : 위치 3, 속도 3, yaw 2, 자세(쿼터니언) 4, 각속도 3 (link0)
+      - 잡는 점의 TCP 좌표[3] : 판정이 쓰는 값
+      - 베이스 참값[21] : rpy 3, 각속도 3, 선속도 3, Stewart 운동 명령과 그 속도 12
+      - 그 에피소드에 뽑힌 측정 오차[6] : 마커 지연, 마커 잡음 배율, 마커 끊김 확률, mocap 지연, IMU 지연, L2 여부
+      - 드론 접촉력[3], 남은 시간[1], curriculum 단계[1]
+    - 비대칭 actor-critic : actor는 측정값만, critic은 참값까지 → 가치 추정이 정확해져 학습이 안정적
+
   - 학습 : PPO, 30 Hz, γ 0.995, 4096 env × 24 step × 3000회
+    - 물리 120 Hz, decimation 4
+    - lr 1e-4 (adaptive, KL 0.01), clip 0.2, entropy 0.003, 5 epoch × 4 minibatch
   - 코드 : `tasks/grasp_v2/env_cfg.py` `ObservationsCfg`, `agents/rsl_rl_ppo_cfg.py` `TeacherPPORunnerCfg`
-  - 그림 : 
-    ![v2 teacher 입력과 출력](pipeline_block_diagram/v3/v2_teacher_io.png)
+
+
 
 
 - student 구조
