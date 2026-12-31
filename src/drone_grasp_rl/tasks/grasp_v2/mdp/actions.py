@@ -83,18 +83,6 @@ class TcpIncrementAction(ActionTerm):
     ``stabilize``) by ``yaw_cmd`` from its reset orientation, which follows the drone yaw of the drone estimate modulo
     180 deg (the waist grip is symmetric) at most ``yaw_rate``, and holds once the gripper closes. The waist candidate
     trials (``scripts/grasp_candidates.py``) dropped from 78 % at yaw 0 to 64-68 % at +-10 deg and 25-27 % at +-20 deg.
-
-    Approach-speed cap (``approach_cap_dist`` > 0, default off; 2026-12-31 after the approach-speed trace: Ours (ii)
-    entered the last 5 cm at a median peak of 36 cm/s relative to the drone and braked within 0.1 s): before step 2,
-    the part of the increment along the drone direction of the drone estimate (``yaw_term``'s ``e^B``, the student-side
-    estimate when it exists: the one a deployed robot has, held during marker losses) that moves the TCP toward the
-    drone is limited to ``approach_cap_speed`` x step time once the estimated distance is below ``approach_cap_dist``;
-    over ``approach_cap_ramp`` beyond that distance the limit rises linearly to the per-axis step limit. Increments
-    across or away from the drone, and the base-motion cancellation of ``stabilize``, are untouched. The removed
-    length [m] is kept in :attr:`approach_clip` (not in :attr:`cartesian_clip`, so the safety-filter penalty is
-    unchanged). Evaluation only so far (Ours (ii) without retraining, realistic view, 3 seeds x 64 per cell): 0.10 m,
-    0.20 m/s, ramp 0.10 m kept the success (70.4 vs 69.7 % over the seen moving cells) and halved the peak speed
-    relative to the drone in the last 5 cm (median 17.8 vs 35.8 cm/s).
     """
 
     cfg: TcpIncrementActionCfg
@@ -133,8 +121,6 @@ class TcpIncrementAction(ActionTerm):
         self.prev_exec_action = torch.zeros(n, 3, device=dev)
         self.joint_lag = torch.zeros(n, device=dev)
         self.ik_error = torch.zeros(n, device=dev)
-        self.approach_clip = torch.zeros(n, device=dev)
-        """Length the approach-speed cap removed from the last increment [m], (N,)."""
         # propeller keep-out: hub positions in the drone body frame
         self._drone = None
         if cfg.prop_keepout_radius > 0.0:
@@ -268,50 +254,17 @@ class TcpIncrementAction(ActionTerm):
         self.rot_target_s = torch.where(m[:, None, None], rot @ self.rot_target, self.rot_target_s)
 
     # -- yaw rule layer --
-    def _drone_term(self):
-        """The policy's drone estimate term ``yaw_term`` (None while the observation manager is being built)."""
-        if self._yaw_term is None:
-            om = getattr(self._env, "observation_manager", None)
-            if om is None:  # the observation manager sizes its terms before it exists
-                return None
-            names = om.active_terms["policy"]
-            self._yaw_term = om._group_obs_term_cfgs["policy"][names.index(self.cfg.yaw_term)].func
-        return self._yaw_term
-
     def drone_yaw_estimate(self) -> torch.Tensor:
         """Drone yaw estimate relative to the arm base [rad], mod 180 deg, (N,): the last two outputs (sin 2psi,
         cos 2psi) of the policy term ``yaw_term`` (zeros before the first detection: psi 0)."""
-        term = self._drone_term()
-        if term is None:
-            return torch.zeros(self.num_envs, device=self.device)
-        out = term.out
+        if self._yaw_term is None:
+            om = getattr(self._env, "observation_manager", None)
+            if om is None:  # the observation manager sizes its terms before it exists
+                return torch.zeros(self.num_envs, device=self.device)
+            names = om.active_terms["policy"]
+            self._yaw_term = om._group_obs_term_cfgs["policy"][names.index(self.cfg.yaw_term)].func
+        out = self._yaw_term.out
         return 0.5 * torch.atan2(out[:, -2], out[:, -1])
-
-    def _cap_approach(self, inc: torch.Tensor) -> torch.Tensor:
-        """Approach-speed cap on the increment ``inc`` [m], (N, 3) (class docstring)."""
-        cfg = self.cfg
-        term = self._drone_term()
-        out = None if term is None else getattr(term, "out_student", None)
-        if out is None:
-            out = None if term is None else term.out
-        if out is None:
-            self.approach_clip.zero_()
-            return inc
-        e_b = out[:, :3]  # grasp point minus TCP, base frame (zeros before the first detection)
-        d = e_b.norm(dim=-1)
-        u = e_b / d.clamp(min=1e-6)[:, None]
-        v_full = cfg.max_step / self._step_dt
-        frac = (
-            ((d - cfg.approach_cap_dist) / cfg.approach_cap_ramp).clamp(0.0, 1.0)
-            if cfg.approach_cap_ramp > 0.0
-            else (d > cfg.approach_cap_dist).float()
-        )
-        lim = (cfg.approach_cap_speed + frac * (v_full - cfg.approach_cap_speed)) * self._step_dt
-        along = (inc * u).sum(-1)
-        cut = torch.where(d > 1e-3, (along - lim).clamp(min=0.0), torch.zeros_like(d))
-        cut = torch.where(frac < 1.0, cut, torch.zeros_like(cut))
-        self.approach_clip = cut
-        return inc - cut[:, None] * u
 
     def yaw_error(self) -> torch.Tensor:
         """Drone yaw estimate minus the measured TCP yaw about base z since the reset [rad], wrapped to (-90, 90] deg
@@ -358,10 +311,7 @@ class TcpIncrementAction(ActionTerm):
             rot_tgt = rot_t @ self.rot_target_s
         else:
             rot_tgt = self.rot_target
-        inc = a * cfg.max_step
-        if cfg.approach_cap_dist > 0.0:
-            inc = self._cap_approach(inc)
-        req = self.pos_target + inc
+        req = self.pos_target + a * cfg.max_step
         p = torch.maximum(torch.minimum(req, self._ws_hi), self._ws_lo)
         if self._drone is not None:
             hubs = self._prop_hubs_b()  # (N, H, 3)
@@ -488,7 +438,6 @@ class TcpIncrementAction(ActionTerm):
         self.prev_exec_action[ids] = 0.0
         self.joint_lag[ids] = 0.0
         self.ik_error[ids] = 0.0
-        self.approach_clip[ids] = 0.0
 
 
 @configclass
@@ -558,13 +507,6 @@ class TcpIncrementActionCfg(ActionTermCfg):
     """Policy observation term with the drone yaw (``mdp.drone_estimate``: sin 2psi, cos 2psi of the drone yaw relative
     to the base)."""
     gripper_action: str = "gripper_action"
-    approach_cap_dist: float = 0.0
-    """Approach-speed cap (class docstring): estimated TCP-to-grasp-point distance [m] within which the increment
-    toward the drone is limited to ``approach_cap_speed``; 0 turns it off."""
-    approach_cap_speed: float = 0.15
-    """Largest TCP speed toward the drone within ``approach_cap_dist`` [m/s]."""
-    approach_cap_ramp: float = 0.0
-    """Band beyond ``approach_cap_dist`` [m] over which the limit rises linearly to the step limit; 0: a step."""
 
 
 class StewartV2Motion(ActionTerm):
