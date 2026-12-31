@@ -172,6 +172,14 @@ parser.add_argument(
     "--hold_policy_s of the hold the arm gets zero increments and the close command (a rest-frame hold, standing in "
     "for a post-grasp hold mode). Reports the share still held at --hold_marks",
 )
+parser.add_argument(
+    "--gru_probe",
+    choices=("none", "zero", "shuffle"),
+    default="none",
+    help="recurrent-state probe for learned policies (2026-12-31): before every policy step set the hidden state of "
+    "each RNN in the policy to zero ('zero') or to that of a random other environment ('shuffle', a new permutation "
+    "each step), so the recurrence sees the current input but no memory of its own episode",
+)
 parser.add_argument("--hold_policy_s", type=float, default=1.0)
 parser.add_argument("--hold_marks", type=float, nargs="*", default=[1.0, 3.0, 5.0])
 parser.add_argument(
@@ -633,6 +641,14 @@ def main():
             cf = CloseFeatures(u)
             feat_close = torch.zeros(n, N_FEATURES, device=dev)
             aim_of = getattr(policy, "_aim", None)
+        rnns = []
+        if args_cli.gru_probe != "none":
+            from rsl_rl.modules import RNN
+
+            rnns = [m for m in policy.modules() if isinstance(m, RNN)] if args_cli.controller == "policy" else []
+            if not rnns:
+                raise ValueError("--gru_probe needs a learned policy with a recurrent layer")
+            print(f"[gru_probe] {args_cli.gru_probe} on {len(rnns)} RNN module(s)")
         obs = env.get_observations()
         max_steps = int(u.max_episode_length) + 5
         with torch.inference_mode():
@@ -640,6 +656,13 @@ def main():
                 if cf is not None:  # the state the close decision is made on
                     cf.update()
                     f_pre = cf(aim_of().expand(n, 3) if aim_of is not None else None)
+                if rnns:  # --gru_probe
+                    perm = torch.randperm(n, device=dev) if args_cli.gru_probe == "shuffle" else None
+                    for m in rnns:
+                        if perm is None:
+                            m.hidden_state = None  # the next step starts from zeros
+                        elif m.hidden_state is not None:
+                            m.hidden_state = m.hidden_state[:, perm].contiguous()
                 act = policy(obs)
                 if args_cli.hold_time is not None:  # past the trained hold: rest-frame hold, gripper closed
                     late = (judge.phase == mdp.HOLDING) & (held_tilt.k.float() * u.step_dt >= args_cli.hold_policy_s)
@@ -924,6 +947,7 @@ def main():
             "baseline_params": args_cli.baseline_params,
             "task": args_cli.task,
             "level": args_cli.level,
+            "gru_probe": args_cli.gru_probe,
             "episodes_per_cell": k,
             "A80": a80,
             "f50_hz": f50s,
