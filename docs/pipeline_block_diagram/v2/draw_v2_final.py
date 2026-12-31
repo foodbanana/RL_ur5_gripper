@@ -355,11 +355,135 @@ def episode_figure(path):
 
 
 # ================================================================ figure 2
+def node(ax, x, y, w, h, s, fc="white", ec=EDGE, size=8.0, weight="normal", lw=1.6):
+    box(ax, x, y, w, h, fc=fc, ec=ec, lw=lw, r=0.1, z=2)
+    text(ax, x + w / 2, y + h / 2, s, size=size, weight=weight, ls=1.28)
+
+
+def path(ax, pts, color=INK, lw=1.8, ms=12):
+    """Polyline through ``pts`` with an arrowhead on the last segment."""
+    if len(pts) > 2:
+        ax.plot(*zip(*pts[:-1], strict=True), color=color, lw=lw, zorder=4, solid_joinstyle="miter")
+    arrow(ax, *pts[-2], *pts[-1], color=color, lw=lw, ms=ms)
+
+
+def student_structure(ax):
+    """The Ours-C student network (``rl.student_models.StudentModel``, ``StudentGruFutureMRunnerCfg``): inputs,
+    encoders, GRU over the forecast, query, two cross-attention blocks, MLP head (y from -1.35 to 4.25)."""
+    box(ax, 4.5, -1.35, 19.7, 5.6, fc=BG, ec=INK, lw=2.0, r=0.22, z=0)
+    text(ax, 4.8, 3.9, "Student policy structure (Ours-C, trained in Step 2)", size=11.5, weight="bold", ha="left")
+    text(
+        ax,
+        23.95,
+        3.9,
+        "every candidate shares the CNN stem, query input, history summary and head · one pass per step (30 Hz)",
+        size=7.8,
+        color=MUTED,
+        style="italic",
+        ha="right",
+    )
+    # inputs
+    xi, wi, hi = 4.8, 3.4, 0.7
+    rows = {"img": 3.05, "state": 2.15, "hist": 1.35, "fut": 0.45, "mem": -0.6}
+    node(ax, xi, rows["img"] - hi / 2, wi, hi, "Wrist RGB-D image\n4 × 96 × 128", fc="#e4eefa", ec=BLUE)
+    node(ax, xi, rows["state"] - hi / 2, wi, hi, "State: marker estimate, base\nL1/L2, arm, forecast base pose")
+    node(ax, xi, rows["hist"] - hi / 2, wi, hi, "History, last 0.5 s\n15 steps × 37", fc="#fbe8d5", ec=ORANGE)
+    node(
+        ax,
+        xi,
+        rows["fut"] - hi / 2,
+        wi,
+        hi,
+        "Forecast ê(τ), AR predictor\n16 times × 3, τ ≤ 1.5 s",
+        fc="#f1f0fb",
+        ec=PURPLE,
+    )
+    node(ax, xi, rows["mem"] - hi / 2, wi, hi, "Grasp candidates M\n9 waist points × 7", fc="#e5f3e6", ec=GREEN)
+    # encoders
+    xb, wb = 8.6, 3.1
+    node(
+        ax,
+        xb,
+        2.6,
+        wb,
+        0.9,
+        "CNN stem: 3 convs, stride 2\n→ 192 tokens (8×8 px each)\n+ position (u, v), depth",
+        fc=PANEL,
+    )
+    node(ax, xb, 1.05, wb, 0.6, "1D CNN over time\n→ summary, 64", fc=PANEL)
+    node(ax, xb, -0.9, wb, 0.6, "linear → one 64-d token\nper candidate", fc=PANEL)
+    for k in ("img", "hist", "mem"):
+        arrow(ax, xi + wi, rows[k], xb, rows[k], lw=1.8, ms=12)
+    # GRU over the forecast (when)
+    node(ax, 12.1, -0.15, 2.5, 1.15, "GRU, 64  (when)\ninput: state,\nhistory summary, ê(τ)", fc="#f1f0fb", ec=PURPLE)
+    arrow(ax, xi + wi, rows["fut"], 12.1, rows["fut"], color=PURPLE, lw=1.8, ms=12)
+    # query
+    node(
+        ax,
+        15.0,
+        0.2,
+        2.35,
+        2.3,
+        "query input q_in =\n[state, history\nsummary, GRU state]\n\n→ Linear + LayerNorm\n→ query, 64-d",
+        fc="white",
+        ec=INK,
+    )
+    arrow(ax, xi + wi, rows["state"], 15.0, rows["state"], lw=1.8, ms=12)
+    arrow(ax, xb + wb, rows["hist"], 15.0, rows["hist"], lw=1.8, ms=12)
+    arrow(ax, 14.6, rows["fut"], 15.0, rows["fut"], color=PURPLE, lw=1.8, ms=12)
+    # cross-attention blocks
+    node(
+        ax,
+        17.8,
+        2.55,
+        2.65,
+        1.0,
+        "cross-attention 1\n8 heads, width 64\nquery → image tokens\n(where)",
+        fc="#dff1ee",
+        ec=TEAL,
+    )
+    node(
+        ax,
+        17.8,
+        -1.1,
+        2.65,
+        1.1,
+        "cross-attention 2\n8 heads, width 64\nquery → candidate\ntokens (which)",
+        fc="#dff1ee",
+        ec=TEAL,
+    )
+    arrow(ax, xb + wb, rows["img"], 17.8, rows["img"], color=BLUE, lw=1.8, ms=12)
+    text(ax, 14.75, rows["img"] + 0.17, "192 tokens × 64", size=7.6, color=MUTED, style="italic")
+    arrow(ax, xb + wb, rows["mem"], 17.8, rows["mem"], color=GREEN, lw=1.8, ms=12)
+    text(ax, 13.4, rows["mem"] - 0.17, "9 tokens × 64", size=7.6, color=MUTED, style="italic")
+    path(ax, [(17.35, 2.3), (19.12, 2.3), (19.12, 2.55)])
+    path(ax, [(17.35, 0.4), (19.12, 0.4), (19.12, 0.0)])
+    # head and output
+    node(ax, 21.0, 0.75, 2.9, 1.3, "MLP head\n256-128-64, ELU\non [q_in, z_img, z_mem]", fc="white", ec=INK, size=8.3)
+    arrow(ax, 17.35, 1.35, 21.0, 1.35, lw=1.8, ms=12)
+    path(ax, [(20.45, rows["img"]), (22.45, rows["img"]), (22.45, 2.05)])
+    text(ax, 21.45, rows["img"] + 0.17, "z_img", size=7.8, color=MUTED, style="italic")
+    path(ax, [(20.45, -0.55), (20.75, -0.55), (20.75, 0.95), (21.0, 0.95)])
+    text(ax, 20.6, 0.25, "z_mem", size=7.8, color=MUTED, style="italic", ha="right")
+    node(
+        ax,
+        21.0,
+        -1.1,
+        2.9,
+        1.3,
+        "action, 4-d:\nTCP increment (3)\n+ close (1)\n→ action rules → robot",
+        fc="#e5f3e6",
+        ec=GREEN,
+    )
+    arrow(ax, 22.45, 0.75, 22.45, 0.2, lw=1.8, ms=12)
+
+
 def pipeline_figure(path):
-    fig = plt.figure(figsize=(16, 10.6), dpi=180)
+    H = 5.9  # the student-structure panel's band; the evaluation strip moves down by H
+    fig = plt.figure(figsize=(16, (16.96 + H) * 0.625), dpi=180)
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(0, 25.6)
-    ax.set_ylim(0, 16.96)
+    ax.set_ylim(-H, 16.96)
     ax.axis("off")
 
     text(ax, 0.5, 16.45, "v2 training pipeline (final, 2026-12-31)", size=17, weight="bold", ha="left")
@@ -368,7 +492,7 @@ def pipeline_figure(path):
 
     # inputs: icon, title and body left-aligned; a bus feeds the teacher and the student
     ins = [
-        (15.0, "Manipulator & gripper", "RB10-1300E + RH-P12-RN\n(main); UR5: sim swap,\nplanned", None),
+        (15.0, "Manipulator & gripper", "RB10-1300E (6-DoF)\n+ RH-P12-RN gripper\n(1-DoF)", None),
         (13.05, "Drone", "SPRY+ (Iris: v1 only)", "exact pose & velocity"),
         (
             11.1,
@@ -466,8 +590,8 @@ def pipeline_figure(path):
         ax,
         13.85,
         9.85,
-        "Ours-C: one state query attends to\n• image tokens (where)\n"
-        "• 9 grasp-candidate tokens, memory M (which)\n• GRU over the forecast ê(τ) (when)\n→ MLP head",
+        "Ours-C (structure in the panel below):\none state query reads\n• image tokens (where)\n"
+        "• 9 grasp-candidate tokens, memory M (which)\n• GRU over the forecast ê(τ) (when)",
         size=9.0,
     )
     text(ax, 13.85, 7.75, "loss: Huber on the teacher's mean action\n(TCP increment + close output)", size=9.0)
@@ -509,7 +633,7 @@ def pipeline_figure(path):
     text(ax, 19.3, 7.05, "Deployable policy", size=10.5, weight="bold")
     text(ax, 19.3, 6.25, "student + AR predictor\n+ action rules\nonboard sensors only, 30 Hz", size=8.6)
     ax.plot([21.3, 24.6], [8.0, 8.0], color=INK, lw=2.2)
-    arrow(ax, 24.6, 8.0, 24.6, 4.35)
+    arrow(ax, 24.6, 8.0, 24.6, 4.35 - H)
     text(ax, 24.45, 6.3, "evaluated in", size=8.6, color=MUTED, style="italic", ha="right")
 
     # baselines
@@ -529,7 +653,9 @@ def pipeline_figure(path):
     )
 
     # evaluation
-    box(ax, 4.5, 0.35, 20.65, 3.95, fc=BG, ec=EDGE, lw=2, ls=(0, (5, 3)), r=0.25, z=0)
+    student_structure(ax)
+
+    box(ax, 4.5, 0.35 - H, 20.65, 3.95, fc=BG, ec=EDGE, lw=2, ls=(0, (5, 3)), r=0.25, z=0)
     evs = [
         (
             "Isaac Lab · PhysX",
@@ -565,14 +691,14 @@ def pipeline_figure(path):
     ew = [5.6, 4.6, 4.6, 4.6]
     x0 = 4.8
     for (head, ec, fc, ls, body), wdt in zip(evs, ew, strict=True):
-        box(ax, x0, 1.05, wdt, 2.55, fc=fc, ec=ec, lw=2.3, ls=ls, r=0.12)
-        text(ax, x0 + wdt / 2, 3.25, head, size=10.5, weight="bold")
-        text(ax, x0 + wdt / 2, 2.1, body, size=8.4)
+        box(ax, x0, 1.05 - H, wdt, 2.55, fc=fc, ec=ec, lw=2.3, ls=ls, r=0.12)
+        text(ax, x0 + wdt / 2, 3.25 - H, head, size=10.5, weight="bold")
+        text(ax, x0 + wdt / 2, 2.1 - H, body, size=8.4)
         x0 += wdt + 0.3
     text(
         ax,
         4.8,
-        0.65,
+        0.65 - H,
         "Evaluation: the same deployable policy in simulation, two sim2sim checks, and on the real "
         "robot · v2 results use one arm × one drone (RB10-1300E + SPRY+)",
         size=9.6,
