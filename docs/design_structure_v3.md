@@ -8,6 +8,24 @@
 ## v2 정리
 - 드론 시작 상자
   - 드론이 학습 및 평가 때 spawn되는 지역
+  - 범위 : 드론 몸체가 아니라 **잡는 점**(허리 가운데보다 7.8 mm 아래) 기준
+    - link0 좌표, 플랫폼 영점 자세 = 정지 좌표계
+    - x 0.45–0.65, y −0.20–0.20, z 0.70–0.80 m (20 × 40 × 10 cm)
+    - 드론 yaw ±90° 무작위 (`-Yaw` 과제)
+  - 스폰 순서 (베이스가 흔들리는 경우)
+    - ① 잡는 점을 상자 안에서 균등 추출 → 드론을 세계의 그 자리에 정지 상태로 놓음
+    - ② 베이스 warm start : 흔들림 한가운데(무작위 위상)에서 시작
+    - ③ 드론은 베이스를 따라 옮기지 않음 (떠 있는 드론은 베이스를 모름)
+    - ④ 팔은 시작 관절각으로 리셋 → 베이스와 함께 기울어짐
+    - 결과 : 팔 기준 드론 위치가 뽑은 점에서 벗어남 (아래 기울어진 그림 예 : 약 11 cm)
+  - 이렇게 정한 이유 (C3, 팔 정지, 1.5 s 안에 충돌·프로펠러 접촉으로 끝난 비율)
+    - 드론을 베이스와 함께 옮김 10 % / 제자리 5.9 % (채택) / 정지에서 1 s 램프 2.4 %
+    - 램프는 뺌 : teacher가 베이스가 잠잠한 0.5 s 안에 닫는 편법이 생김
+  - 도달 여유
+    - 안쪽 경계(조작성 조건)까지 2.8 cm
+    - C3 흔들림 중 드론이 도달 영역 안에 있는 시간 : 평균 91 % (상자에서 나쁜 쪽 10 % 위치는 65 %)
+    - 15 cm 바깥 상자 옵션(`use_start_region_v2`)은 성공률 차이가 없어 안 씀
+  - 코드 : `env_cfg.GRASP_REGION`, `mdp/drone.py` `reset_drone_in_region`, `mdp/actions.py` `StewartV2Motion._warm_start`
   - 그림 : 
     ![v2 드론 시작 상자](pipeline_block_diagram/v3/v2_drone_start_box.png)
   - 그림 (베이스가 기울어진 경우) : 
@@ -72,6 +90,8 @@
 
 
 ## 참고: RB10-1300E 도달 영역
+출처 : https://rainbowrobotics.github.io/rb_cobot_docs/manual/product_introduction/robot_workarea
+
 ![RB10-1300E 도달 영역](pipeline_block_diagram/v3/RB10-1300E_reachable_area.png)
 
 ![RB10-1300E 도달 영역 (A·B 설명, 기울인 시점·정면 시점)](pipeline_block_diagram/v3/RB10-1300E_reachable_area_2.png)
