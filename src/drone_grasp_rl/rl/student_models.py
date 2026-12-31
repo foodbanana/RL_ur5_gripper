@@ -14,6 +14,9 @@ with their encoders, one block per list of token groups, MLP head on [query inpu
   RSL-RL distillation update steps through time without padded batches; PPO fine-tuning would need the unpadding).
 - :class:`FrameAttentionModel` (candidate 9, DQ-Net style) and :class:`CnnGruModel` (candidate 7-R, DextrAH-G style):
   recurrent variants of candidate 7's pooled image block.
+- ``fixed_query`` (candidate 6 form, ablation "- state conditioning"): every attention block reads its tokens with
+  one learned vector q* (1 x d_model, random near zero at the start, trained like the other weights) instead of the
+  query built from the state, so where it looks depends on the tokens only; the state still reaches the head.
 - ``aux_block`` (image auxiliary loss, design countermeasure to shortcut learning): a decoder reads that block's
   tokens through its own attention pooling (a learned score per token, independent of the query and so of the marker
   estimate) and predicts ``aux_dim`` values (the drone center in the camera frame); the output is kept in
@@ -61,6 +64,7 @@ class StudentModel(TokenAttentionModel):
         block_modes: per attention block, ``"attn"`` or ``"pool"`` (default all ``"attn"``).
         gru_groups: 1D groups filtered by the GRU (candidate 2-R), or None.
         gru_hidden: GRU width.
+        fixed_query: read every block with a learned constant query q* instead of the state query.
     """
 
     def __init__(
@@ -86,6 +90,7 @@ class StudentModel(TokenAttentionModel):
         history_zero_init: bool = False,
         aux_block: int | None = None,
         aux_dim: int = 3,
+        fixed_query: bool = False,
     ) -> None:
         self.history_group = history_group
         self.history_dim = history_dim if history_group else 0
@@ -127,6 +132,10 @@ class StudentModel(TokenAttentionModel):
             self.rnn = RNN(self.obs_dim + self.history_dim + sum(self.gru_dims), gru_hidden, 1, "gru")
         q_dim = self.obs_dim + self.history_dim + self.gru_hidden
         self.query = nn.Sequential(nn.Linear(q_dim, d_model), nn.LayerNorm(d_model))
+        self.fixed_query = fixed_query
+        if fixed_query:
+            del self.query  # no state query at all, so no unused weights in the checkpoint
+            self.query_vec = nn.Parameter(0.02 * torch.randn(1, 1, d_model))
         self.aux_block = aux_block
         self.aux_out: torch.Tensor | None = None
         if aux_block is not None:
@@ -150,7 +159,7 @@ class StudentModel(TokenAttentionModel):
             g = self.gru_normalizer(torch.cat([obs[k] for k in self.gru_groups], dim=-1))
             parts.append(self.rnn(torch.cat(parts + [g], dim=-1), None, hidden_state).squeeze(0))
         qi = torch.cat(parts, dim=-1)
-        q = self.query(qi).unsqueeze(1)
+        q = self.query_vec.expand(qi.shape[0], -1, -1) if self.fixed_query else self.query(qi).unsqueeze(1)
         outs, weights = [qi], []
         layers = zip(
             self.blocks,

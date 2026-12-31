@@ -84,6 +84,7 @@ class StudentModelCfg(RslRlMLPModelCfg):
     gru_hidden: int = 64
     aux_block: int | None = None
     aux_dim: int = 3
+    fixed_query: bool = False
 
 
 def _teacher() -> RslRlMLPModelCfg:
@@ -194,6 +195,32 @@ class StudentGruFutureMRunnerCfg(StudentGruFutureRunnerCfg):
     def __post_init__(self):
         super().__post_init__()
         _with_memory(self)
+
+
+@configclass
+class StudentGruMNoImageRunnerCfg(StudentGruFutureMRunnerCfg):
+    """Ablation "- image" (design candidate 8 + M): Ours-C without the image block; the drone is known from the marker
+    estimate only (the camera still renders in the task, the student does not read it)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        student = [g for g in self.obs_groups["student"] if g != "student_image"]
+        self.obs_groups = {**self.obs_groups, "student": student}
+        keep = [i for i, b in enumerate(self.student.attention_blocks) if b != ["student_image"]]
+        self.student.token_groups = {k: v for k, v in self.student.token_groups.items() if k != "student_image"}
+        self.student.attention_blocks = [self.student.attention_blocks[i] for i in keep]
+        self.student.block_modes = [self.student.block_modes[i] for i in keep]
+
+
+@configclass
+class StudentGruMFixedQueryRunnerCfg(StudentGruFutureMRunnerCfg):
+    """Ablation "- state conditioning" (design candidate 6 form): Ours-C with one learned constant query q* for the
+    image and candidate blocks instead of the state query; the state, history summary and GRU state still go to the
+    head."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.student.fixed_query = True
 
 
 @configclass
