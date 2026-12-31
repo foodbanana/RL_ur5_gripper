@@ -64,6 +64,7 @@ SWEEPS = {
     "pred_bias": ((0.0, 0.01, 0.02, 0.04, 0.08), "m", "predicted base position bias at tau = 1.5 s"),
     "pred_scale": ((0.5, 0.75, 1.0, 1.25, 1.5), "x", "predicted base motion scale"),
     "pred_delay": ((0, 1, 2, 3), "steps", "forecast delay in policy steps (33 ms each)"),
+    "pred_hold": ((0.0, 1.0), "x", "forecast scale 0 (the base pose of now at every tau: no forecast) and 1"),
 }
 TRACK_T0 = 3.0  # tracking test: error statistics from this episode time on [s]
 
@@ -565,6 +566,7 @@ def main():
                     "pred_bias": {"bias": d * lv[:, None]},
                     "pred_scale": {"scale": lv},
                     "pred_delay": {"delay": lv},
+                    "pred_hold": {"scale": lv},
                 }[sw]
                 _sensor_term(u, "future").set_intervention(**kw)
         if args_cli.track:
