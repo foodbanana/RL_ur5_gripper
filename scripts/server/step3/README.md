@@ -65,6 +65,7 @@ bash scripts/server/step3/desk_newton_batch4.sh
 | `eval_hold12.sh` | 서버 | 예측 회전 편향(`--sweep pred_rbias`, 붙잡기를 켠 방법에도 e(τ)에 들어감), memory probe(q^D·q^S 0·섞기·평균, 검토 B7), 작은 1.5 Hz 칸 예측 sweep(검토 B8) | V-C, V-D, 그림 4 |
 | `eval_hold13.sh` | 서버 | (ii) ablation 8+M·6의 narrowband·끊김(현실적 시야) | 표 VI |
 | `eval_hold14.sh` | 서버 | B2(예측 끔)를 작은 1.5 Hz·큰 0.5 Hz 칸에서: Ours, Ours (ii), (3⁺) | 예측 의존 절 |
+| `eval_hold15.sh` | 서버 | GRU 상태 probe(`--gru_probe` none/zero/shuffle) 격자: Ours, Ours (ii). 대기열과 나란히 | ablation 절 |
 | `desk_newton_batch1–3.sh` | 데스크탑 | PhysX 대 MuJoCo(Newton, 64 substep) 짝 평가, 학습 판정(멈춤 조건 있음) | V-H(옛 판정 숫자) |
 | `desk_newton_batch4.sh` | 데스크탑 | 같은 짝 평가, 평가 판정, 재조정한 비교군 | V-H |
 | `desk_newton_batch5.sh` | 데스크탑 | teacher를 MuJoCo 4–128 substep으로 | V-H(substep 결과) |
