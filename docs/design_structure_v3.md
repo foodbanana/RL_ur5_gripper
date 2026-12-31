@@ -30,9 +30,22 @@
     ![v2 드론 시작 상자](pipeline_block_diagram/v3/v2_drone_start_box.png)
   - 그림 (베이스가 기울어진 경우) : 
     ![v2 드론 시작 상자, 베이스 기울어짐](pipeline_block_diagram/v3/v2_drone_start_box_tilted.png)
-  -  
+
+
 
 - teacher 구조
+  - 최종 teacher = t9 (`-Stab-Yaw-NoFuture` + 관절 가속 한계 9 rad/s² + L2 IMU)
+  - actor : MLP 56 → 256 → 128 → 64 → 4 (ELU, 입력 정규화, 가우시안 std 초기 0.5)
+    - 입력 56 : 팔·그리퍼 상태 20 / 드론 추정 13 / 베이스 측정 14 / 그리퍼–드론 yaw 오차 2 / 지난 행동·판정 단계 7
+    - student도 잴 수 있는 값만 (드론·베이스는 측정 모델을 거친 값 : 잡음, 지연, 끊김)
+  - 출력 4 : TCP 위치 증분 3 (step당 최대 1.5 cm) + 그리퍼 닫기 1 (한 번 닫으면 유지)
+    - 그 아래는 학습 안 하는 층 (120 Hz) : yaw 규칙 → (a) 붙잡기 → 안전 필터 → IK → PD
+  - critic : 106 (actor 입력 56 + 특권 참값 50) → 256 → 128 → 64 → V, 학습 때만
+  - 없는 것 : 예측기 미래 입력, 기억(이력), 이미지
+  - 학습 : PPO, 30 Hz, γ 0.995, 4096 env × 24 step × 3000회
+  - 코드 : `tasks/grasp_v2/env_cfg.py` `ObservationsCfg`, `agents/rsl_rl_ppo_cfg.py` `TeacherPPORunnerCfg`
+  - 그림 : 
+    ![v2 teacher 입력과 출력](pipeline_block_diagram/v3/v2_teacher_io.png)
 
 
 - student 구조
