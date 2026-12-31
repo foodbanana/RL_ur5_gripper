@@ -31,6 +31,7 @@ setsid nohup bash scripts/server/step3/eval_hold.sh > outputs/server_runs/evals/
 ```
 
 - 뒤 스크립트 일부는 앞 스크립트 로그의 `DONE eval_holdN` 줄을 기다렸다가 시작한다(eval_hold4·5 → 3, eval_hold7 → 6, eval_hold9 → 8, eval_hold10 → 9, eval_hold12 → 10, eval_hold13 → 12, eval_hold14 → 13).
+- eval_hold16은 기다리지 않는다. 부분 이름(`ideal`, `rv`)을 인자로 주고, 로그는 `eval_hold16_<부분>.log`로 둔다.
 - 그래서 로그 이름을 위와 같이 `outputs/server_runs/evals/<스크립트 이름>.log`로 둔다.
 - eval_hold2·8·11은 학습이 끝나기를 기다린다. 기준은 `outputs/server_runs/<run>.pid`의 프로세스 그룹이다.
 
@@ -66,6 +67,7 @@ bash scripts/server/step3/desk_newton_batch4.sh
 | `eval_hold13.sh` | 서버 | (ii) ablation 8+M·6의 narrowband·끊김(현실적 시야) | 표 VI |
 | `eval_hold14.sh` | 서버 | B2(예측 끔)를 작은 1.5 Hz·큰 0.5 Hz 칸에서: Ours, Ours (ii), (3⁺) | 예측 의존 절 |
 | `eval_hold15.sh` | 서버 | GRU 상태 probe(`--gru_probe` none/zero/shuffle) 격자: Ours, Ours (ii). 대기열과 나란히 | ablation 절 |
+| `eval_hold16.sh ideal` / `eval_hold16.sh rv` | 서버 | 검토 B10: 시스템 표·L1/L2 표(ideal, 56회)와 현실적 시야 표(rv, 40회)의 모든 행을 처음 쓰는 평가 seed 3로 다시. 두 부분은 GPU 1에서 나란히 돌릴 수 있음(같은 run 이름 없음). 이름 끝 `_s3` | 새 seed 확인 문장 |
 | `desk_newton_batch1–3.sh` | 데스크탑 | PhysX 대 MuJoCo(Newton, 64 substep) 짝 평가, 학습 판정(멈춤 조건 있음) | V-H(옛 판정 숫자) |
 | `desk_newton_batch4.sh` | 데스크탑 | 같은 짝 평가, 평가 판정, 재조정한 비교군 | V-H |
 | `desk_newton_batch5.sh` | 데스크탑 | teacher를 MuJoCo 4–128 substep으로 | V-H(substep 결과) |
