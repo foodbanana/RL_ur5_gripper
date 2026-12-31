@@ -47,10 +47,17 @@ with the waist middle as the fingers met it (23 of 34 succeeded) and nearly neve
 26); the grid gave 0 / -4 / -8 / -12 mm: still 56 / 72 / 81 / 84 %, moving mean 43.8 / 46.4 / 50.5 / 48.7 %. The
 pad geometry explains it (``env_cfg.PAD_ABOVE_TCP``, 7.8 mm), and the task's grasp point now includes it, so the
 default is 0 (the numbers above were taken with the waist middle as the grasp point and ``grasp_dz`` -8 mm).
+
+Drone motion (option ``vel_decay`` > 0, review B1, 2026-12-31): the slot holds the drone still in the rest frame over
+the horizon, so the hovering drone's own drift (up to 5 cm, 0.05-0.5 Hz) enters the plans only as the held point
+catches up. With the option the drone point of e(tau) moves along an estimate of the drone's velocity over the rest
+frame (the estimate's rate of e^B, the TCP velocity and the slot's base motion; :meth:`_Baseline._drone_motion`),
+levelling off after ``vel_decay``; ``vel_tau`` filters the velocity. Off (0) by default: e(tau) is the slot's.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import torch
@@ -95,6 +102,10 @@ class BaselineCfg:
     # (3+) with the close by the grasp quality network Q of M (mpc_grasp_q)
     q_path: str = ""
     q_thresh: float = 0.5
+    # drone motion (option, review B1; module notes): the slot's held drone point carried along the drone's own
+    # velocity, which levels off after ``vel_decay`` [s]; 0 = off (the slot's e(tau) as before)
+    vel_decay: float = 0.0
+    vel_tau: float = 0.15  # low-pass time constant of the velocity estimate [s]
     extra: dict = field(default_factory=dict)
 
 
@@ -149,6 +160,12 @@ class _Baseline:
         self._judge = get_judge(self.env)
         self.rate = torch.zeros(self.n, 3, device=self.dev)  # low-passed rate of the method's error [m/s]
         self.fresh = torch.ones(self.n, dtype=torch.bool, device=self.dev)
+        # drone motion option (cfg.vel_decay > 0), see _drone_motion
+        self.v_drone = torch.zeros(self.n, 3, device=self.dev)  # drone velocity over the rest frame, base axes [m/s]
+        self.s_held = torch.zeros(self.n, 3, device=self.dev)  # shift of the drone point when the fingers stopped
+        self._p_hist = torch.zeros(self.n, 8, 3, device=self.dev)  # TCP in the frame e(tau) holds it in, newest last
+        self._b_hist = torch.zeros(self.n, 8, 3, device=self.dev)  # base-induced velocity at the grasp point
+        self._v_fresh = torch.ones(self.n, dtype=torch.bool, device=self.dev)
 
     # -- inputs --
     def _drone(self):
@@ -167,7 +184,9 @@ class _Baseline:
         j = int(round(1.5 / TAU_STEP)) + 1
         grid = fut[:, : 3 * j].view(self.n, j, 3)
         has = fut[:, -1] > 0.5
-        e_b = self._drone()[:, :3]
+        d = self._drone()
+        e_b = d[:, :3]
+        raw = grid
         grid = torch.where(has[:, None, None], grid, e_b[:, None].expand_as(grid))
         angle = self._judge.gripper_angle()
         stopped = self.close & ~self.fresh & (angle > 0.1) & ((angle - self.prev_angle).abs() < 0.05 * self.dt)
@@ -175,8 +194,65 @@ class _Baseline:
         self.held |= stopped
         self.g_close = torch.where(self.held[:, None], self.g_close, term.drone_r)
         grid = grid + (self.g_close - term.drone_r)[:, None]
+        if self.cfg.vel_decay > 0.0:
+            grid = grid + self._drone_motion(raw, has, d, term)
         self.fresh[:] = False
         return grid, has
+
+    def _drone_motion(self, raw: torch.Tensor, has: torch.Tensor, d: torch.Tensor, term) -> torch.Tensor:
+        """Shift (N, J, 3) of the drone point of e(tau) along the drone's own velocity (option ``vel_decay``).
+
+        Frames: e(tau) is the grasp point in the base frame predicted for t + tau minus the TCP of now, with the drone
+        point held still in the measured rest frame (``future.predicted_future``; L2: the level frame, no surge and
+        sway). The drone's velocity over that frame, in base axes, is ``v = de^B/dt + w + b``: the estimate's rate of
+        e^B (seen from the moving base frame), ``w`` the TCP velocity in the frame e(tau) holds the TCP in (base frame;
+        with option (a) the measured rest frame of the arm's stabilization, turned into base axes), and ``b`` the
+        velocity of a rest-fixed point at the grasp point as the base carries it, minus the slope of the slot's e(tau)
+        over its first 0.1 s (so the base motion is the slot's). All three at the estimate's capture time (``age``
+        ago): ``w`` by a central difference of the TCP history, ``b`` from the forecast made 0.05 s before it (the
+        slope over [0, 0.1 s] is that of its middle). Per fresh estimate ``v`` is low-passed with ``vel_tau``; during
+        a loss and once the fingers stopped it stays.
+
+        The held point is where the drone was ``L = age + drone_tau - dt / 2`` ago (estimate delay plus the lag of
+        the slot's first-order hold), so at t + tau the drone is at ``held + v g(tau)``, ``g = T (1 - exp(-(tau + L) /
+        T))``, ``T = vel_decay``: constant velocity at first, levelling off at ``v T`` (the drift's velocity turns over
+        within a second; a loss only lengthens ``L``, so the shift stays bounded). The shift is added in the base frame
+        of now (the base turns by at most 6 deg, as for the frozen point). Once the fingers stop, the shift of tau = 0
+        at that moment is kept for every tau (the drone point frozen there, see :meth:`_future`)."""
+        c, dt = self.cfg, self.dt
+        kmax = self._p_hist.shape[1]
+        tcp, _ = self.arm.tcp_pose_b()
+        rot = None
+        if self.arm.cfg.stabilize:  # e(tau) holds the TCP of now in the measured rest frame
+            t, rot = self.arm._base_in_rest()
+            p = (rot @ tcp[..., None])[..., 0] + t
+        else:
+            p = tcp
+        b = torch.where(has[:, None], -(raw[:, 1] - raw[:, 0]) / TAU_STEP, torch.zeros_like(tcp))
+        new = self._v_fresh[:, None, None]
+        roll_p = torch.cat([self._p_hist[:, 1:], p[:, None]], 1)
+        roll_b = torch.cat([self._b_hist[:, 1:], b[:, None]], 1)
+        self._p_hist = torch.where(new, p[:, None].expand_as(self._p_hist), roll_p)
+        self._b_hist = torch.where(new, b[:, None].expand_as(self._b_hist), roll_b)
+        age = d[:, 10]
+        rows = torch.arange(self.n, device=self.dev)
+        k = (age / dt).round().long().clamp(1, kmax - 2)  # capture step: index -1 - k
+        w = (self._p_hist[rows, -k] - self._p_hist[rows, -k - 2]) / (2.0 * dt)
+        if rot is not None:
+            w = (rot.transpose(-1, -2) @ w[..., None])[..., 0]
+        kb = ((age + 0.5 * TAU_STEP) / dt).round().long().clamp(0, kmax - 1)
+        v_raw = d[:, 6:9] + w + self._b_hist[rows, -1 - kb]
+        valid = (d[:, 9] > 0.5) & ~self._v_fresh & ~self.held
+        a = 1.0 - math.exp(-dt / max(c.vel_tau, 1e-6))
+        self.v_drone = torch.where(self._v_fresh[:, None], torch.zeros_like(self.v_drone), self.v_drone)
+        self.v_drone = torch.where(valid[:, None], self.v_drone + a * (v_raw - self.v_drone), self.v_drone)
+        self._v_fresh[:] = False
+        lag = float(term.p.get("drone_tau", 0.15)) - 0.5 * dt if term.p.get("drone_model", "hold") == "hold" else 0.0
+        taus = torch.arange(raw.shape[1], device=self.dev, dtype=torch.float32) * TAU_STEP
+        g = c.vel_decay * (1.0 - torch.exp(-(taus[None] + (age + lag)[:, None]) / c.vel_decay))  # (N, J)
+        shift = self.v_drone[:, None] * g[..., None]
+        self.s_held = torch.where(self.held[:, None], self.s_held, shift[:, 0])
+        return torch.where(self.held[:, None, None], self.s_held[:, None].expand_as(shift), shift)
 
     def _offset(self) -> torch.Tensor:
         """Approach offset added to the grasp point: ``below`` until the TCP may go up, then shrinking to zero over
@@ -238,6 +314,7 @@ class _Baseline:
         self.r2_count[ids] = 0
         self.fresh[ids] = True
         self.held[ids] = False
+        self._v_fresh[ids] = True
 
     def __call__(self, obs=None) -> torch.Tensor:
         raise NotImplementedError

@@ -17,6 +17,13 @@ Usage (from the repository root; on the server after ``source scripts/server/env
     # main-experiment input model (9 rad/s^2, L2 with the IMU heave and yaw), same draws as before (--search_seed 0):
     uv run --no-sync python scripts/tune_baselines.py --controller mpc_grasp --name mpc_grasp_stab-yaw_a9_imu \\
         --arm_extra joint_acc_limit=9.0 --hydra_extra env.observations.policy.base.params.l2_imu=true
+    # with the drone-motion option of the MPCs (review B1): the same draws plus its two parameters from a stream of
+    # their own (trial i = trial i of the run without --vel + vel_decay, vel_tau); trial 0 and the confirm default
+    # add VEL_DEFAULT
+    uv run --no-sync python scripts/tune_baselines.py --controller mpc_grasp --vel \\
+        --name mpc_grasp_vel_stab-yaw_a9_imu_hold --arm_extra joint_acc_limit=9.0 \\
+        --hydra_extra env.observations.policy.base.params.l2_imu=true \\
+        env.terminations.grasp_success.params.stall_speed=1000.0
 """
 
 from __future__ import annotations
@@ -52,9 +59,15 @@ SPACES["mpc_grasp"] = {
     "w_v": (0.03, 0.3, "log"),
     "t_star_max": (0.2, 0.8, "lin"),
 }
+# drone-motion option (BaselineCfg.vel_decay > 0): extrapolation time constant from near off (30 ms: at most 3 mm at
+# 10 cm/s) to about a constant velocity over the plan, and the velocity filter
+VEL_SPACE = {"vel_decay": (0.03, 1.5, "log"), "vel_tau": (0.03, 0.5, "log")}
+VEL_DEFAULT = {"vel_decay": 0.3}  # trial 0 and the confirm default with --vel (vel_tau keeps its default 0.15 s)
+VEL_SEED_OFFSET = 1000  # the option's draws: random.Random(search_seed + this), so the other draws stay as without
 
 parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 parser.add_argument("--controller", choices=tuple(SPACES), required=True)
+parser.add_argument("--vel", action="store_true", help="also tune the drone-motion option (VEL_SPACE)")
 parser.add_argument("--task", default="DroneGraspRl-V2-Grasp-RB10-Stab-Yaw")
 parser.add_argument("--trials", type=int, default=40, help="random trials after trial 0 (the defaults)")
 parser.add_argument("--envs_per_cell", type=int, default=64)
@@ -77,7 +90,7 @@ parser.add_argument(
 args = parser.parse_args()
 
 
-def draw(rng: random.Random, space: dict) -> dict:
+def draw(rng: random.Random, space: dict, stabilize: bool = True) -> dict:
     out = {}
     for key, (lo, hi, kind) in space.items():
         if kind == "log":
@@ -86,7 +99,8 @@ def draw(rng: random.Random, space: dict) -> dict:
             out[key] = rng.randint(lo, hi)
         else:
             out[key] = rng.uniform(lo, hi)
-    out["stabilize"] = rng.random() < 0.5
+    if stabilize:
+        out["stabilize"] = rng.random() < 0.5
     return out
 
 
@@ -108,7 +122,8 @@ def confirm(out_dir: str) -> None:
     with open(os.path.join(out_dir, "best.json")) as fh:
         best = json.load(fh)
     res = {}
-    for label, params in (("default", {"stabilize": False}), ("best", best["params"])):
+    default = {"stabilize": False, **(VEL_DEFAULT if args.vel else {})}
+    for label, params in (("default", default), ("best", best["params"])):
         name = f"tune/{os.path.basename(out_dir)}/confirm_{label}_s{args.confirm_seed}"
         out = subprocess.run(
             eval_cmd(params, "full", args.confirm_envs, args.confirm_seed, name), capture_output=True, text=True
@@ -157,6 +172,12 @@ def main():
             done = [json.loads(line) for line in fh if line.strip()]
     rng = random.Random(args.search_seed)
     draws = [{"stabilize": False}] + [draw(rng, space) for _ in range(args.trials)]  # trial 0: the defaults
+    if args.vel:
+        rng_v = random.Random(args.search_seed + VEL_SEED_OFFSET)
+        draws[0].update(VEL_DEFAULT)
+        for d in draws[1:]:
+            d.update(draw(rng_v, VEL_SPACE, stabilize=False))
+        space = {**space, **VEL_SPACE}
     with open(os.path.join(out_dir, "space.json"), "w") as fh:
         json.dump({"controller": args.controller, "task": args.task, "space": space, "args": vars(args)}, fh, indent=1)
     for i, params in enumerate(draws):
