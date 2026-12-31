@@ -41,6 +41,14 @@
   - stewart버전
 
 
+- policy 썽능 평가지표
+
+
+- 드론 파지 판정 기준 
+
+
+- 각종 판정 기준
+
 
 
 
@@ -128,12 +136,73 @@
 
 
 
-- student 구조
+- 최종 student 구조
+  - 그림 : ![v2 student 입력과 출력](pipeline_block_diagram/v3/v2_student_io.png)
+  - 이름 : Ours-C (ii), run `v2_rvii_augmd`
+    - 구조 이름 : 후보 2-R + M (2-R = 후보 1 + e(τ) 위 GRU, M = 허리 후보 토큰)
+  - `-Stab-Yaw-StudentF-NoFutTeacher-Aruco` + 관절 가속 한계 9 rad/s² + L2 IMU
+    - StudentF : student에게 예측기 미래 입력을 줌
+    - NoFutTeacher : teacher(t9)는 미래 입력 없음, 예측기는 student용으로만 돎
+    - Aruco : 드론에 ArUco 스티커를 그려 넣음 (이미지에 보임)
+  - 구조 : 상태 query + cross-attention 2개 (이미지, M) + GRU + MLP head[349,256,128,64,4]
+    - 매 step 지금 입력 + GRU 상태 (step마다 이어 감)
+    - ELU, 입력 정규화, 가우시안 std 초기 0.05 (증류라 std는 거의 안 씀)
+  - 입력 : 5 묶음
+    - 이미지[4 × 96 × 128]
+      - 손목 D456 RGB 3 + depth 1, 128 × 96 (depth는 최대 거리로 나눔, 없는 값 0)
+      - 학습 때 증강 : 배경, 색, 잡음, depth 구멍 (드론 모습은 그대로)
+    - student 상태[93]
+      - teacher actor 입력과 같은 56칸 (단, 마커 추정은 student용 : 현실적 보임 + 추가 끊김)
+      - 예측기 베이스 자세[36] : 6 시점 × (x, y, z, roll, pitch, yaw), 정지 좌표계
+      - held[1] : 예측기가 드론 점을 잡아 뒀는지
+    - 이력[15 × 37] : 지난 0.5 s (15 step)
+      - 드론 추정 13, 베이스 측정 14, TCP 위치 3, TCP 목표 3, 지난 행동 4
+    - 예측 e(τ)[16 × 3]
+      - τ = 0, 0.1, …, 1.5 s 뒤 잡는 점 − TCP 예측 (link0)
+      - AR(20) 모델을 베이스 측정 이력 (10 Hz, 8 s 창)에 매 step 다시 맞춰 앞으로 굴림
+      - 목표는 정지 좌표계에 붙잡혀 있고, 드론은 지금 자리에 있다고 보고 예측
+    - M 토큰[9 × 7] : 허리 후보 9개
+      - 후보 위치 : 드론 몸 x −8 / 0 / 8 mm × 높이 −15 / −5 / 5 mm
+      - 토큰 = 후보 오차 e_i[3] (e^B + 후보 오프셋), q^S[1], q^D[1], 후보 위치 x, z[2]
+      - q^S : 정지 베이스에서 스크립트로 잡아 본 성공률 (고정)
+      - q^D : 품질 망 Q가 지금 상황으로 매긴 품질 (매 step)
 
+  - 네트워크
+    - 이력 → 1D CNN (32, 32 stride 2) → 64
+    - GRU ③ 언제 : [상태 93 + 이력 64 + e(τ) 48] = 205 → hidden 64
+    - query 입력[221] = 상태 93 + 이력 64 + GRU 64 → Linear, LayerNorm → query 64
+    - 이미지 → CNN 줄기 (conv 3층, stride 2) → 8×8 패치 토큰 192개 × 64 (61 + 위치 u, v + 평균 depth)
+    - cross-attention ① 어디 : query가 이미지 토큰 192개를 봄 (8 heads) → 64
+    - M 토큰 → MLP (7 → 64 → 63) + 후보 번호 → 토큰 9개 × 64
+    - cross-attention ② 어느 : query가 후보 토큰 9개를 봄 (8 heads) → 64
+    - MLP head : [221 + 64 + 64] = 349 → 256 → 128 → 64 → 4
 
+  - 출력[4] : teacher와 같음
+    - a_xyz[3] : TCP 위치 증분 (step당 최대 1.5 cm)
+    - a_grip[1] : −1.16 아래면 닫기 (한 번 닫으면 유지)
+    - 배포 때는 평균만 씀
 
+  - 행동 규칙 층 [120hz] : teacher와 같음
+    - yaw 규칙 → (a) 붙잡기 → 안전 필터 → IK → PD
 
+  - teacher와 다른 점
+    - 이미지를 받음 → 마커가 끊기거나 가려질 때 이미지에서 드론을 찾음
+    - 기억이 있음 : 이력 0.5 s + GRU
+    - 예측기 미래 입력과 M 토큰을 받음 (teacher t9는 안 받음)
+    - critic 없음 (PPO 안 함)
 
+  - 학습 : t9에서 온라인 DAgger 증류 (PPO 없음)
+    - student가 움직이고, 지나간 상태마다 t9가 정답 행동을 붙임
+    - t9는 자기 입력 56칸을 봄 (이상적 보임의 마커 추정) → 정답은 그대로
+    - 손실 : student 평균 행동 대 t9 평균 행동, Huber
+    - 1024 env × 24 step × 1500회
+    - GRU라서 8 step씩 시간 순으로 역전파 (4 epoch, lr 3e-4)
+    - (ii) 방법 : 마커는 student에게만 어렵게
+      - 현실적 마커 보임 : 손가락 가림, 거리별 검출률, 거리별 위치 편향
+      - student만 추가 끊김 : step마다 U(0.02, 0.06) 확률, TCP–잡는 점 0.1 m 밖에서만
+      - 에피소드 50 %에서, 그 끊김 동안 이미지 속 스티커를 흐리거나 덮음
+      - 이미지 증강 (augmd) : 마커만 믿고 이미지를 안 읽는 지름길 학습을 막으려고
+  - 코드 : `rl/student_models.py` `StudentModel`, `agents/rsl_rl_student_cfg.py` `StudentGruFutureMRunnerCfg`, `env_cfg.py` `use_student`
 
 
 
@@ -162,6 +231,8 @@
 - 드론 에셋을 좀 더 
 
 - 드론 위치를 팔이 reachable & 카메라에 관측되는 지역의 다양한 영역으로 확대 
+  - 지금은 너무 드론 스폰 위치가 작아서 문제가 있다 
+  - 이 좁은 범위에서는 정책이 위치를 거의 외워서 풀 수 있다.
 
 
 - teacher 구조 후보
