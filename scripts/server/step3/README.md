@@ -30,7 +30,7 @@ mkdir -p outputs/server_runs/evals
 setsid nohup bash scripts/server/step3/eval_hold.sh > outputs/server_runs/evals/eval_hold.log 2>&1 &
 ```
 
-- 뒤 스크립트 일부는 앞 스크립트 로그의 `DONE eval_holdN` 줄을 기다렸다가 시작한다(eval_hold4·5 → 3, eval_hold7 → 6, eval_hold9 → 8, eval_hold10 → 9, eval_hold12 → 10).
+- 뒤 스크립트 일부는 앞 스크립트 로그의 `DONE eval_holdN` 줄을 기다렸다가 시작한다(eval_hold4·5 → 3, eval_hold7 → 6, eval_hold9 → 8, eval_hold10 → 9, eval_hold12 → 10, eval_hold13 → 12).
 - 그래서 로그 이름을 위와 같이 `outputs/server_runs/evals/<스크립트 이름>.log`로 둔다.
 - eval_hold2·8·11은 학습이 끝나기를 기다린다. 기준은 `outputs/server_runs/<run>.pid`의 프로세스 그룹이다.
 
@@ -63,6 +63,7 @@ bash scripts/server/step3/desk_newton_batch4.sh
 | `eval_hold10.sh` | 서버 | 15 cm 안 마커 제거(B4), 후보 1의 흐림·처음 보는 배경(B5), 표 VIII 빈 열과 9·7-R 배 기록(B6) | V-E, V-F, 표 IV, 표 VIII |
 | `eval_hold11.sh` | 서버 | 정답 미래를 베이스만·드론만으로 나눈 이어 학습 평가, 검토 C2 | V-C(What the future is worth) |
 | `eval_hold12.sh` | 서버 | 예측 회전 편향(`--sweep pred_rbias`, 붙잡기를 켠 방법에도 e(τ)에 들어감), memory probe(q^D·q^S 0·섞기·평균, 검토 B7), 작은 1.5 Hz 칸 예측 sweep(검토 B8) | V-C, V-D, 그림 4 |
+| `eval_hold13.sh` | 서버 | (ii) ablation 8+M·6의 narrowband·끊김(현실적 시야) | 표 VI |
 | `desk_newton_batch1–3.sh` | 데스크탑 | PhysX 대 MuJoCo(Newton, 64 substep) 짝 평가, 학습 판정(멈춤 조건 있음) | V-H(옛 판정 숫자) |
 | `desk_newton_batch4.sh` | 데스크탑 | 같은 짝 평가, 평가 판정, 재조정한 비교군 | V-H |
 | `desk_newton_batch5.sh` | 데스크탑 | teacher를 MuJoCo 4–128 substep으로 | V-H(substep 결과) |
