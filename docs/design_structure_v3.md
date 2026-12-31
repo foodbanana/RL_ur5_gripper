@@ -32,6 +32,14 @@
     ![v2 드론 시작 상자, 베이스 기울어짐](pipeline_block_diagram/v3/v2_drone_start_box_tilted.png)
 
 
+- 움직임 
+  - stewart버전
+
+
+
+
+
+
 
 - 최종 teacher 구조
   - 그림 : ![v2 teacher 입력과 출력](pipeline_block_diagram/v3/v2_teacher_io.png)
@@ -57,6 +65,9 @@
       - valid[1], age[1] : 지금 보이는지, 추정이 얼마나 오래됐는지 (지연 + 끊긴 시간)
       - 드론 yaw[2] : (sin 2ψ, cos 2ψ), 허리는 180° 대칭
       - 끊기면 마지막 추정값을 그대로 유지
+      - 잡는 점 = 드론 몸체 원점이 아니라 허리 곧은 구간 가운데보다 7.8 mm 아래 (몸체 좌표 (−4, 0, −8.3) mm)
+      - 그림 (잡는 점, e^B / e^T) : 
+        ![잡는 점과 e^B / e^T](pipeline_block_diagram/v3/v2_grasp_point_eB_eT.png)
     - 베이스 측정[14] : 에피소드마다 L1 또는 L2 (반반)
       - 중력 방향[3] (link0), yaw[1], 위치[3], 속도[3], 각속도[3] (자이로), 센서 모드[1] (0 = L1, 1 = L2)
       - 위치·속도·yaw는 정지 좌표계 기준
@@ -115,15 +126,6 @@
 - student 구조
 
 
-- policy 입력 
-  - 이미지
-
-  - depth 
-
-  - proprio
-
-
-  - imu 
 
 
 
